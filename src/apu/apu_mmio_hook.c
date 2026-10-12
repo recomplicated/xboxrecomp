@@ -191,3 +191,25 @@ bool apu_hook_handle_mmio_posix(void *ucv, uintptr_t fault_addr,
     return false;
 }
 #endif
+
+/* One APU register access without a fault: a mov at a constant address in
+ * the trapped window, from generated code (xbox_MmioRead/xbox_MmioWrite).
+ * The same model calls the fault handlers make, with the same counts and
+ * RECOMP_APU_TRACE_REGS lines on Windows; size is 1, 2 or 4. */
+uint32_t apu_hook_direct_rd(uint32_t off, int size)
+{
+#if defined(_WIN32)
+    return (uint32_t)apu_mmio_rd(g_apu_state, off, size);
+#else
+    return (uint32_t)mcpx_apu_mmio_read(g_apu_state, off, (unsigned)size);
+#endif
+}
+
+void apu_hook_direct_wr(uint32_t off, uint32_t v, int size)
+{
+#if defined(_WIN32)
+    apu_mmio_wr(g_apu_state, off, v, size);
+#else
+    mcpx_apu_mmio_write(g_apu_state, off, v, (unsigned)size);
+#endif
+}
