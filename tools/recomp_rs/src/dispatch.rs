@@ -70,7 +70,13 @@ impl Lifter {
 
         // ── Data movement, stack ──
         match m {
-            "mov" => return Some(self.lift_mov(ops)),
+            "mov" => {
+                // Control and debug registers have no host equivalent.
+                if ops.len() >= 2 && ops[..2].iter().any(|op| op.is_reg() && is_control_reg(op.reg_name())) {
+                    return Some(self.unimplemented(insn, "mov", ""));
+                }
+                return Some(self.lift_mov(ops));
+            }
             "movzx" => return self.lift_movzx(insn, ops),
             "movsx" => return self.lift_movsx(insn, ops),
             "lea" => return Some(self.lift_lea(ops)),
@@ -496,4 +502,10 @@ pub(crate) fn hex_bytes(s: &str) -> Vec<u8> {
     (0..s.len() / 2)
         .map_while(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok())
         .collect()
+}
+
+/// `[cd]r\d+`: cr0..cr4, dr0..dr7.
+fn is_control_reg(name: &str) -> bool {
+    let b = name.as_bytes();
+    b.len() >= 3 && (b[0] == b'c' || b[0] == b'd') && b[1] == b'r' && b[2..].iter().all(u8::is_ascii_digit)
 }
