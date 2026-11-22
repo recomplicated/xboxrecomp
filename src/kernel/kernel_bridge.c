@@ -91,11 +91,28 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va);
  * layer can catch it, because xbox_NtReadFile receives a host pointer and a
  * count and cannot know where the mapping ends.
  */
+/* Committed throughout in the RECOMP_EXT_VMA tracker: memory a title reserved
+ * and committed above the arena, where a large heap can live. */
+static int bridge_ext_vma_committed(uint32_t va, uint64_t end)
+{
+    uint32_t info[7];
+
+    while (va < end) {
+        if (!guest_vmem_query(va, info) || info[4] != 0x1000u /* MEM_COMMIT */)
+            return 0;
+        va = info[0] + info[3];
+    }
+    return 1;
+}
+
 static int bridge_va_mapped(uint32_t va, uint32_t bytes)
 {
     if (va < 0x1000)            /* page zero is deliberately unmapped */
         return 0;
-    return xbox_GuestMapped(va, bytes);
+    if (xbox_GuestMapped(va, bytes))
+        return 1;
+    return guest_vmem_active()
+        && bridge_ext_vma_committed(va, (uint64_t)va + bytes);
 }
 
 /* STATUS_ACCESS_VIOLATION is what NT answers for a user buffer it cannot
