@@ -4725,6 +4725,22 @@ static int bridge_async_io_enabled(void)
 }
 
 /* ── NtReadFile (ordinal 219, 8 args = 32 bytes) ──────── */
+/* A host buffer standing in for a guest buffer above the arena, or NULL to
+ * use the guest's own. A title with its own page-fault handler there (demand
+ * paging) keeps pages not present or protected, and may evict them at any
+ * time from another thread; the host kernel does not fault into that handler
+ * but fails with ERROR_NOACCESS, or writes into a page decommitted mid-read.
+ * Copying between this buffer and the guest's in user mode faults on this
+ * thread, page by page, where the title's handler runs. */
+static void *bridge_bounce(uint32_t va, uint32_t bytes)
+{
+    uint32_t info[7];
+
+    if (!bytes || !guest_vmem_active() || !guest_vmem_query(va, info))
+        return NULL;
+    return malloc(bytes);
+}
+
 static void bridge_NtReadFile(void)
 {
     HANDLE   handle    = bridge_resolve_handle(STACK_ARG(0));
@@ -4766,6 +4782,7 @@ static void bridge_NtReadFile(void)
                        bridge_handle_is_async(STACK_ARG(0));
         XBOX_FILE_POSITION_INFORMATION pos;
         XBOX_IO_STATUS_BLOCK pios;
+        void *bounce = bridge_bounce(buffer_va, length);
         if (keep_pos && xbox_NtQueryInformationFile(handle, &pios, &pos,
                 sizeof pos, XboxFilePositionInformation) != STATUS_SUCCESS)
             keep_pos = 0;
@@ -4773,7 +4790,7 @@ static void bridge_NtReadFile(void)
          * title's thread, so a sound waiting on its data starts late. */
         uint64_t t0 = xbox_HostNowNs(), ms;
         g_eax = (uint32_t)xbox_NtReadFile(handle, NULL, NULL, NULL, &ios,
-                    XBOX_TO_NATIVE(buffer_va), length, poff);
+                    bounce ? bounce : XBOX_TO_NATIVE(buffer_va), length, poff);
         ms = (xbox_HostNowNs() - t0) / 1000000;
         if (ms >= 5)
             apu_stats_event(APU_ST_SLOW_READ,
@@ -4782,6 +4799,11 @@ static void bridge_NtReadFile(void)
         if (keep_pos)
             xbox_NtSetInformationFile(handle, &pios, &pos, sizeof pos,
                                       XboxFilePositionInformation);
+        if (bounce) {
+            uint32_t got = (uint32_t)ios.Information;
+            memcpy(XBOX_TO_NATIVE(buffer_va), bounce, got < length ? got : length);
+            free(bounce);
+        }
     }
 
     /* What a read actually delivered. A decoder that rejects its input cannot
@@ -4868,8 +4890,14 @@ static void bridge_NtWriteFile(void)
         off.HighPart = (LONG)BRIDGE_MEM32(offset_va + 4);
         poff = &off;
     }
-    g_eax = (uint32_t)xbox_NtWriteFile(handle, NULL, NULL, NULL, &ios,
-                XBOX_TO_NATIVE(buffer_va), length, poff);
+    {
+        void *bounce = bridge_bounce(buffer_va, length);
+        if (bounce)
+            memcpy(bounce, XBOX_TO_NATIVE(buffer_va), length);
+        g_eax = (uint32_t)xbox_NtWriteFile(handle, NULL, NULL, NULL, &ios,
+                    bounce ? bounce : XBOX_TO_NATIVE(buffer_va), length, poff);
+        free(bounce);
+    }
     if ((g_eax >> 30) == 3u)                 /* as for a read */
         return;
     bridge_write_iostatus(iostatus, ios.Status, (uint32_t)ios.Information);
