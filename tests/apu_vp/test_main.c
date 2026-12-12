@@ -26,6 +26,7 @@
  *     the frame thread that is still open must show in its counter.
  *   - filter_*: the voice filter scaled its input down by its resonance and
  *     softened its band-pass term; the console's does neither (vp v6).
+ *   - decay_*: the amplitude decay fell about 8 % slower than the console's.
  *
  * Run with: ctest --test-dir <build> */
 #include "../../src/apu/apu_vp.c"
@@ -667,6 +668,32 @@ static void filter_matches_console(void)
     }
 }
 
+/* Amplitude decay at rate 32 towards sustain 0: the console's level is
+ * 255 exp(-t / 64) t frames in, so e^-1 of full at frame 64. */
+static void decay_matches_console(void)
+{
+    static MCPXAPUState d;
+    const uint16_t v = 100;
+    float level = 0.0f;
+
+    memset(s_ram, 0, RAM_SIZE);
+    memset(&d, 0, sizeof(d));
+    d.regs[NV_PAPU_VPVADDR] = VOICE_BASE;
+    set_voice_reg(v, NV_PAVS_VOICE_CFG_ENVA, 32);             /* decay 32, sustain 0 */
+    set_voice_reg(v, NV_PAVS_VOICE_PAR_STATE,
+                  NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE |
+                  (NV_PAVS_VOICE_PAR_STATE_EFCUR_DECAY << 28));
+    set_voice_reg(v, NV_PAVS_VOICE_CUR_ECNT, 32 * 16);
+    for (int t = 0; t <= 64; t++)
+        level = voice_step_envelope(
+            &d, v, NV_PAVS_VOICE_CFG_ENV0, NV_PAVS_VOICE_CFG_ENVA,
+            NV_PAVS_VOICE_TAR_LFO_ENV, NV_PAVS_VOICE_TAR_LFO_ENV_EA_RELEASERATE,
+            NV_PAVS_VOICE_PAR_OFFSET, NV_PAVS_VOICE_PAR_OFFSET_EALVL,
+            NV_PAVS_VOICE_CUR_ECNT_EACOUNT, NV_PAVS_VOICE_PAR_STATE_EACUR);
+    CHECK(fabsf(level - expf(-1.0f)) < 0.002f,
+          "decay level at frame 64 is %f, the console's %f", level, expf(-1.0f));
+}
+
 int main(void)
 {
     s_ram = (uint8_t *)calloc(1, RAM_SIZE);
@@ -684,6 +711,7 @@ int main(void)
     self_linked_idle_voice_is_cut_out();
     race_counters_see_each_race();
     filter_matches_console();
+    decay_matches_console();
 
     free(s_ram);
     if (s_failures) {
@@ -699,6 +727,6 @@ int main(void)
          "methods wait while the front end is trapped; "
          "a self-linked idle voice is cut out of its list; "
          "the race counters see each open race; "
-         "the voice filter matches the console.");
+         "the voice filter and decay match the console.");
     return 0;
 }

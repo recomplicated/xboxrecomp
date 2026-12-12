@@ -1059,8 +1059,10 @@ static float voice_step_envelope(MCPXAPUState *d, uint16_t v, uint32_t reg_0,
         if (decay_rate == 0) {
             value = 0.0f;
         } else {
-            value = 255.0f * powf(0.99988799f, (decay_rate * 16 - count) *
-                                                   4096.0f / decay_rate);
+            /* exp(-t / (2 rate)), t in frames since the decay began: the
+             * console's (measured). */
+            value = 255.0f * expf(-(float)(decay_rate * 16 - count) /
+                                  (2.0f * decay_rate));
         }
         bool ends = value <= (sustain_level + 0.2f) || (value > 255.0f);
         env_race_check(d, v, cur_mask, cur, count_mask, count, ends);
