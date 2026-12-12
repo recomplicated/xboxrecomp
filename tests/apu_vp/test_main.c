@@ -27,6 +27,8 @@
  *   - filter_*: the voice filter scaled its input down by its resonance and
  *     softened its band-pass term; the console's does neither (vp v6).
  *   - decay_*: the amplitude decay fell about 8 % slower than the console's.
+ *   - resampler_*: pitch interpolated between 2 samples; the console's
+ *     kernel is 8-point Lagrange.
  *
  * Run with: ctest --test-dir <build> */
 #include "../../src/apu/apu_vp.c"
@@ -694,6 +696,42 @@ static void decay_matches_console(void)
           "decay level at frame 64 is %f, the console's %f", level, expf(-1.0f));
 }
 
+/* The console's kernel halfway between two samples weighs nodes -3..4 as
+ * -5, 49, -245, 1225, 1225, -245, 49, -5 over 2048 (vp v6). A new voice's
+ * impulse played at half speed comes out as those weights, in that order
+ * backwards, between the impulse's own sample and silence. */
+static void resampler_matches_console(void)
+{
+    static const float half[8] = { -5, 49, -245, 1225, 1225, -245, 49, -5 };
+    float w[8], hist[8][2], pos, src[16][2], out[16][2];
+    int n;
+
+    lagrange8_weights(0.5f, w);
+    for (int k = 0; k < 8; k++)
+        CHECK(fabsf(w[k] - half[k] / 2048.0f) < 1e-6f,
+              "halfway weight of node %d is %f, the console's %f", k - 3, w[k],
+              half[k] / 2048.0f);
+
+    memset(hist, 0, sizeof(hist));
+    memset(src, 0, sizeof(src));
+    pos = 5.0f;                         /* a new voice, as voice_resample starts one */
+    src[0][0] = src[0][1] = 1.0f;
+    /* 9 outputs at step 0.5 take in the 5 pending samples and 4 more, as
+     * voice_resample's count floor(5 + 8 * 0.5) says. */
+    n = lagrange8_run(hist, &pos, (const float (*)[2])src, 9, out, 9, 0.5f);
+    CHECK(n == 9, "%d outputs from 9 samples, expected 9", n);
+    for (int i = 0; i < n; i++) {
+        float expect = (i & 1) ? half[3 - i / 2] / 2048.0f : (i == 0 ? 1.0f : 0.0f);
+        CHECK(fabsf(out[i][0] - expect) < 1e-6f && out[i][1] == out[i][0],
+              "output %d is %f, expected %f", i, out[i][0], expect);
+    }
+    CHECK(pos == 0.5f, "position %f after the run, expected 0.5 pending", pos);
+    for (int k = 0; k < 8; k++)
+        CHECK(hist[k][0] == 0.0f, "the impulse is still in the history, node %d", k - 3);
+    n = lagrange8_run(hist, &pos, (const float (*)[2])src, 0, out, 2, 0.5f);
+    CHECK(n == 1, "%d outputs with the source run out, expected 1", n);
+}
+
 int main(void)
 {
     s_ram = (uint8_t *)calloc(1, RAM_SIZE);
@@ -712,6 +750,7 @@ int main(void)
     race_counters_see_each_race();
     filter_matches_console();
     decay_matches_console();
+    resampler_matches_console();
 
     free(s_ram);
     if (s_failures) {
@@ -727,6 +766,6 @@ int main(void)
          "methods wait while the front end is trapped; "
          "a self-linked idle voice is cut out of its list; "
          "the race counters see each open race; "
-         "the voice filter and decay match the console.");
+         "the voice filter, decay and resampler match the console.");
     return 0;
 }

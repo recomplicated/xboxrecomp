@@ -1758,17 +1758,61 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
 }
 
 /* ============================================================
- * Voice resampling (linear interpolation in place of libsamplerate)
+ * Voice resampling (8-point Lagrange interpolation, the console's kernel)
  *
- * libsamplerate is stubbed; voice_resample below interpolates linearly
- * between source frames at the pitch's ratio, keeping its position and
- * the last frame across calls in the voice's filter state.
+ * libsamplerate is stubbed; voice_resample below interpolates between
+ * source frames at the pitch's ratio, keeping its position and the last
+ * eight frames across calls in the voice's filter state.
  * ============================================================ */
+
+/* Weights for the samples at nodes -3..4 of an output at u in [0,1) past
+ * node 0: 8-point Lagrange interpolation, as the console's (measured). */
+static void lagrange8_weights(float u, float w[8])
+{
+    static const float den[8] = { -5040, 720, -240, 144, -144, 240, -720, 5040 };
+    float pre[9], suf[9];
+
+    pre[0] = 1.0f;
+    for (int k = 0; k < 8; k++) pre[k + 1] = pre[k] * (u - (float)(k - 3));
+    suf[8] = 1.0f;
+    for (int k = 7; k >= 0; k--) suf[k] = suf[k + 1] * (u - (float)(k - 3));
+    for (int k = 0; k < 8; k++) w[k] = pre[k] * suf[k + 1] / den[k];
+}
+
+/* Up to n outputs, stepping `step` source samples each, from the history
+ * and `got` new source samples, which are all taken in when the outputs
+ * reach them. Returns the outputs made: fewer once the source runs out. */
+static int lagrange8_run(float hist[8][2], float *pos, const float src[][2],
+                         int got, float out[][2], int n, float step)
+{
+    int in = 0, o;
+
+    for (o = 0; o < n; o++) {
+        float w[8], l = 0.0f, r = 0.0f;
+        while (*pos >= 1.0f) {
+            if (in >= got) return o;
+            memmove(hist[0], hist[1], 7 * sizeof(hist[0]));
+            hist[7][0] = src[in][0];
+            hist[7][1] = src[in][1];
+            in++;
+            *pos -= 1.0f;
+        }
+        lagrange8_weights(*pos, w);
+        for (int k = 0; k < 8; k++) {
+            l += w[k] * hist[k][0];
+            r += w[k] * hist[k][1];
+        }
+        out[o][0] = l;
+        out[o][1] = r;
+        *pos += step;
+    }
+    return o;
+}
 
 static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
                           int requested_num, float rate)
 {
-    /* Linear interpolation in place of libsamplerate. `rate` is the output
+    /* Interpolation in place of libsamplerate. `rate` is the output
      * to source ratio the VP's pitch encodes (libsamplerate's src_ratio):
      * 1.088 for 44.1 kHz material at the 48 kHz frame rate, so
      * each output consumes 1/rate source samples. Fetching one source sample
@@ -1776,30 +1820,30 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
      * half high, 8.8 % too fast -- and drained each stream buffer faster than
      * the title filled it, which is where the periodic dropouts came from.
      *
-     * State per voice: the two source samples the output sits between
-     * (rs_last at 0, rs_next at 1) and the output's position rs_pos in
-     * [0,1). Source samples arrive from voice_get_samples in the voice's own
+     * State per voice: the source samples at nodes -3..4 around the output
+     * and the output's position rs_pos past node 0. A new voice starts on
+     * silence with one sample pending, so it plays 4 samples late (node 4,
+     * the newest, is the one fetched) and fetches, at pitch 1, exactly a
+     * frame's samples each frame from where the last frame stopped. Five
+     * pending made its first output its first sample, but fetched 36 the
+     * first frame: a voice that loops a 32-sample buffer rewritten every
+     * frame (DirectSound plays mixbins back through the GP's scratch) then
+     * played samples 4-31 and 0-3 of each frame, a click every frame.
+     * Source samples arrive from voice_get_samples in the voice's own
      * units; a shortfall (the voice ended or its stream ran dry) returns the
-     * outputs that could be made, and a fetch failure with nothing made is
-     * passed through as it was. */
+     * outputs that could be made, and keeps what was fetched. */
     MCPXAPUVoiceFilter *f = &d->vp.filters[v];
-    float src[NUM_SAMPLES_PER_FRAME * 4 + 2][2];
+    float src[NUM_SAMPLES_PER_FRAME * 4 + 6][2];
     const int max_src = (int)(sizeof(src) / sizeof(src[0]));
     float step;
-    int need, got, in, out;
+    int need, got, out;
 
     if (!(rate > 0.0f)) rate = 1.0f;
     step = 1.0f / rate;
 
     if (!f->rs_have) {
-        got = voice_get_samples(d, v, src, 2);
-        /* A first fetch that gets one sample returns no output and drops
-         * that sample: the next call fetches two afresh. A voice whose
-         * stream starts one sample at a time loses its first sample. */
-        if (got < 2) return got < 0 ? got : 0;
-        f->rs_last[0] = src[0][0]; f->rs_last[1] = src[0][1];
-        f->rs_next[0] = src[1][0]; f->rs_next[1] = src[1][1];
-        f->rs_pos = 0.0f;
+        memset(f->rs_hist, 0, sizeof(f->rs_hist));
+        f->rs_pos = 1.0f;
         f->rs_have = 1;
     }
 
@@ -1809,10 +1853,9 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
      * output's own step is left pending in rs_pos for the next call, so
      * nothing fetched here goes unused -- fetching floor(rs_pos + n * step)
      * instead over-read by up to one sample a frame, which was dropped: the
-     * music came out 3 % fast. A step above about 4.2 (rate below 0.24, a
-     * voice pitched more than two octaves up) wants more than the 130-frame
-     * buffer holds over 31 steps; make fewer outputs rather than lose
-     * source, so such a voice comes out short (and late) each frame. */
+     * music came out 3 % fast. 31 steps at the console's pitch ceiling
+     * (3.8125) and a new voice's pending sample fit the buffer; a
+     * larger step makes fewer outputs rather than lose source. */
     for (;;) {
         need = (int)floorf(f->rs_pos + (float)(requested_num - 1) * step);
         if (need <= max_src || requested_num <= 1) break;
@@ -1824,19 +1867,8 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
     got = need > 0 ? voice_get_samples(d, v, src, need) : 0;
     if (got < 0) got = 0;
 
-    for (in = 0, out = 0; out < requested_num; out++) {
-        while (f->rs_pos >= 1.0f) {
-            if (in >= got) goto done;
-            f->rs_last[0] = f->rs_next[0]; f->rs_last[1] = f->rs_next[1];
-            f->rs_next[0] = src[in][0];    f->rs_next[1] = src[in][1];
-            in++;
-            f->rs_pos -= 1.0f;
-        }
-        samples[out][0] = f->rs_last[0] + f->rs_pos * (f->rs_next[0] - f->rs_last[0]);
-        samples[out][1] = f->rs_last[1] + f->rs_pos * (f->rs_next[1] - f->rs_last[1]);
-        f->rs_pos += step;
-    }
-done:
+    out = lagrange8_run(f->rs_hist, &f->rs_pos, (const float (*)[2])src, got,
+                        samples, requested_num, step);
     if (out == 0 && got == 0) {
         /* Nothing new and nothing left to interpolate: the voice has stopped
          * or its stream is empty. voice_process treats 0 as an underrun and

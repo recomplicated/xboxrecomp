@@ -378,10 +378,10 @@ typedef struct MCPXAPUVoiceFilter {
     uint16_t voice;
     float resample_buf[NUM_SAMPLES_PER_FRAME * 2];
     SRC_STATE *resampler;
-    /* Linear-interpolation resampler state (voice_resample): the two source
-     * samples the output sits between, the output's position in [0,1)
-     * between them, and whether they have been fetched yet. */
-    float rs_last[2], rs_next[2], rs_pos;
+    /* Resampler state (voice_resample): the source samples at nodes -3..4
+     * around the output, the output's position past node 0, and whether the
+     * voice has started (until then the history is silence). */
+    float rs_hist[8][2], rs_pos;
     int   rs_have;
     sv_filter svf[2];
     HrtfFilter hrtf;
