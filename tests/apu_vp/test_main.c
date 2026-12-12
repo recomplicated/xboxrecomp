@@ -24,6 +24,8 @@
  *     reachable took every trap, and the idle voices after it never got one.
  *   - race_counters_*: not a fix. Each race between a title's method and
  *     the frame thread that is still open must show in its counter.
+ *   - filter_*: the voice filter scaled its input down by its resonance and
+ *     softened its band-pass term; the console's does neither (vp v6).
  *
  * Run with: ctest --test-dir <build> */
 #include "../../src/apu/apu_vp.c"
@@ -637,6 +639,34 @@ static void race_counters_see_each_race(void)
     memset((void *)apu_race, 0, sizeof(apu_race));
 }
 
+/* An impulse of 30000 through the voice low-pass at q 0x4000, against the
+ * console's output words (24-bit, a sample's int16 lands << 8). fc 0 makes
+ * the high-pass term saturate from the second sample. */
+static void filter_matches_console(void)
+{
+    static const struct { int16_t fc; int32_t words[12]; } ref[] = {
+        { -2048, { 3839180, 4401970, 2565290, 95534, -1548881, -1837694,
+                   -1105756, -79810, 623345, 766318, 475671, 49988 } },
+        { 0,     { 7679766, 6971180, -354085, -3662699, -1654444, 1004092,
+                   1329320, 162658, -583335, -373020, 105148, 239091 } },
+    };
+    for (size_t r = 0; r < sizeof(ref) / sizeof(ref[0]); r++) {
+        sv_filter sv;
+        memset(&sv, 0, sizeof(sv));
+        setup_svf(&sv, clampf(powf(2, ref[r].fc / 4096.0f), 0.003906f, 1.0f),
+                  0x4000 / (1.0f * 0x8000), F_LP);
+        for (int i = 0; i < 12; i++) {
+            float y = run_svf(&sv, i == 0 ? 30000 / 32768.0f : 0.0f) * 8388608.0f;
+            /* f differs from 2^(fc/4096) by up to 1e-4 on the console. */
+            if (fabsf(y - (float)ref[r].words[i]) > 8388.0f) {
+                CHECK(0, "fc %d sample %d is %.0f words, the console's %d",
+                      ref[r].fc, i, y, ref[r].words[i]);
+                break;
+            }
+        }
+    }
+}
+
 int main(void)
 {
     s_ram = (uint8_t *)calloc(1, RAM_SIZE);
@@ -653,6 +683,7 @@ int main(void)
     fe_methods_wait_while_trapped();
     self_linked_idle_voice_is_cut_out();
     race_counters_see_each_race();
+    filter_matches_console();
 
     free(s_ram);
     if (s_failures) {
@@ -667,6 +698,7 @@ int main(void)
          "a stream voice passes through an empty segment list; "
          "methods wait while the front end is trapped; "
          "a self-linked idle voice is cut out of its list; "
-         "the race counters see each open race.");
+         "the race counters see each open race; "
+         "the voice filter matches the console.");
     return 0;
 }

@@ -153,7 +153,6 @@ typedef struct DSPState {
 typedef struct {
     float f;
     float q;
-    float qnrm;
     float h;
     float b;
     float l;
@@ -165,7 +164,6 @@ typedef struct {
 static inline void setup_svf(sv_filter *sv, float fc, float q, int t) {
     sv->f = fc;
     sv->q = q;
-    sv->qnrm = (float)sqrt(sv->q / 2.0 + 0.01);
     switch (t) {
     case F_LP: sv->op = &(sv->l); break;
     case F_HP: sv->op = &(sv->h); break;
@@ -176,12 +174,12 @@ static inline void setup_svf(sv_filter *sv, float fc, float q, int t) {
 }
 
 static inline float run_svf(sv_filter *sv, float in) {
+    /* As the console's voice filter (measured): the input at full level, and
+     * the high-pass term saturating at full scale, as 24-bit words do. */
     float out;
-    in = sv->qnrm * in;
     for (int i = 0; i < F_R; i++) {
-        sv->b = flush_to_zero(sv->b - sv->b * sv->b * sv->b * 0.001f);
-        sv->h = flush_to_zero(in - sv->l - sv->q * sv->b);
-        sv->b = sv->b + sv->f * sv->h;
+        sv->h = flush_to_zero(fminf(fmaxf(in - sv->l - sv->q * sv->b, -1.0f), 1.0f));
+        sv->b = flush_to_zero(sv->b + sv->f * sv->h);
         sv->l = flush_to_zero(sv->l + sv->f * sv->b);
         sv->n = sv->l + sv->h;
         sv->p = sv->l - sv->h;
