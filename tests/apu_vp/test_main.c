@@ -29,6 +29,7 @@
  *   - decay_*: the amplitude decay fell about 8 % slower than the console's.
  *   - resampler_*: pitch interpolated between 2 samples; the console's
  *     kernel is 8-point Lagrange.
+ *   - pitch_*: pitch had no ceiling; the console's stops at 3.8125.
  *
  * Run with: ctest --test-dir <build> */
 #include "../../src/apu/apu_vp.c"
@@ -732,6 +733,19 @@ static void resampler_matches_console(void)
     CHECK(n == 1, "%d outputs with the source run out, expected 1", n);
 }
 
+/* Pitch doubles per 4096 up to the console's ceiling of 3.8125 source
+ * samples per output; above it the voice stays there. */
+static void pitch_stops_at_console_ceiling(void)
+{
+    CHECK(fabsf(voice_pitch_rate(4096.0f) - 0.5f) < 1e-6f,
+          "pitch 4096 rate %f, expected 0.5", voice_pitch_rate(4096.0f));
+    CHECK(fabsf(voice_pitch_rate(-4096.0f) - 2.0f) < 1e-5f,
+          "pitch -4096 rate %f, expected 2", voice_pitch_rate(-4096.0f));
+    CHECK(fabsf(voice_pitch_rate(32767.0f) - 1.0f / 3.8125f) < 1e-6f,
+          "pitch 32767 rate %f, expected the ceiling's %f",
+          voice_pitch_rate(32767.0f), 1.0f / 3.8125f);
+}
+
 int main(void)
 {
     s_ram = (uint8_t *)calloc(1, RAM_SIZE);
@@ -751,6 +765,7 @@ int main(void)
     filter_matches_console();
     decay_matches_console();
     resampler_matches_console();
+    pitch_stops_at_console_ceiling();
 
     free(s_ram);
     if (s_failures) {
@@ -766,6 +781,7 @@ int main(void)
          "methods wait while the front end is trapped; "
          "a self-linked idle voice is cut out of its list; "
          "the race counters see each open race; "
-         "the voice filter, decay and resampler match the console.");
+         "the voice filter, decay, resampler and pitch ceiling match the "
+         "console.");
     return 0;
 }

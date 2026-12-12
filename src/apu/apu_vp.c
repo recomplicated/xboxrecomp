@@ -1809,6 +1809,13 @@ static int lagrange8_run(float hist[8][2], float *pos, const float src[][2],
     return o;
 }
 
+/* Output to source ratio for a pitch in 1/4096 octaves: the console's
+ * voices play at most 3.8125 source samples per output (measured). */
+static float voice_pitch_rate(float pitch)
+{
+    return 1.0f / fminf(powf(2.0f, pitch / 4096.0f), 3.8125f);
+}
+
 static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
                           int requested_num, float rate)
 {
@@ -1918,7 +1925,7 @@ static void voice_process(MCPXAPUState *d,
                                          NV_PAVS_VOICE_TAR_PITCH_LINK_PITCH);
     int8_t ps = (int8_t)voice_get_mask(d, v, NV_PAVS_VOICE_CFG_ENV0,
                                         NV_PAVS_VOICE_CFG_ENV0_EF_PITCHSCALE);
-    float rate = 1.0f / powf(2.0f, (p + ps * 32 * ef_value) / 4096.0f);
+    float rate = voice_pitch_rate(p + ps * 32 * ef_value);
     dbg->rate = rate;
 
     /* Step amplitude envelope */
