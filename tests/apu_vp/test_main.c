@@ -697,6 +697,49 @@ static void decay_matches_console(void)
           "decay level at frame 64 is %f, the console's %f", level, expf(-1.0f));
 }
 
+/* A release falls from the held level as exp(-t / (2 rate)), t in frames
+ * since VOICE_RELEASE, and ends rate x 16 + 1 frames in (fe v3: tau / rate
+ * 1.98-2.00 at held levels 0xFF, 0x80, 0x40; idle 257 frames after a rate-16
+ * release). */
+static void release_matches_console(void)
+{
+    static MCPXAPUState d;
+    const uint16_t v = 100;
+    float level = 0.0f;
+    int frames = 0;
+
+    memset(s_ram, 0, RAM_SIZE);
+    memset(&d, 0, sizeof(d));
+    d.regs[NV_PAPU_VPVADDR] = VOICE_BASE;
+    set_voice_reg(v, NV_PAVS_VOICE_TAR_LFO_ENV, 16);         /* release 16 */
+    set_voice_reg(v, NV_PAVS_VOICE_PAR_OFFSET, 0x80u << 24); /* held at 0x80 */
+    set_voice_reg(v, NV_PAVS_VOICE_PAR_STATE,
+                  NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE |
+                  (NV_PAVS_VOICE_PAR_STATE_EFCUR_RELEASE << 28));
+    set_voice_reg(v, NV_PAVS_VOICE_CUR_ECNT, 16 * 16);
+    for (int t = 0; t <= 32; t++)
+        level = voice_step_envelope(
+            &d, v, NV_PAVS_VOICE_CFG_ENV0, NV_PAVS_VOICE_CFG_ENVA,
+            NV_PAVS_VOICE_TAR_LFO_ENV, NV_PAVS_VOICE_TAR_LFO_ENV_EA_RELEASERATE,
+            NV_PAVS_VOICE_PAR_OFFSET, NV_PAVS_VOICE_PAR_OFFSET_EALVL,
+            NV_PAVS_VOICE_CUR_ECNT_EACOUNT, NV_PAVS_VOICE_PAR_STATE_EACUR);
+    CHECK(fabsf(level - 128.0f / 255.0f * expf(-1.0f)) < 0.002f,
+          "release level at frame 32 is %f, the console's %f", level,
+          128.0f / 255.0f * expf(-1.0f));
+    frames = 33;
+    while (voice_get_mask(&d, v, NV_PAVS_VOICE_PAR_STATE, NV_PAVS_VOICE_PAR_STATE_EACUR) ==
+               NV_PAVS_VOICE_PAR_STATE_EFCUR_RELEASE && frames < 1000) {
+        voice_step_envelope(
+            &d, v, NV_PAVS_VOICE_CFG_ENV0, NV_PAVS_VOICE_CFG_ENVA,
+            NV_PAVS_VOICE_TAR_LFO_ENV, NV_PAVS_VOICE_TAR_LFO_ENV_EA_RELEASERATE,
+            NV_PAVS_VOICE_PAR_OFFSET, NV_PAVS_VOICE_PAR_OFFSET_EALVL,
+            NV_PAVS_VOICE_CUR_ECNT_EACOUNT, NV_PAVS_VOICE_PAR_STATE_EACUR);
+        frames++;
+    }
+    CHECK(frames == 16 * 16 + 1, "release ended after %d frames, the console's %d",
+          frames, 16 * 16 + 1);
+}
+
 /* The console's kernel halfway between two samples weighs nodes -3..4 as
  * -5, 49, -245, 1225, 1225, -245, 49, -5 over 2048 (vp v6). A new voice's
  * impulse played at half speed comes out as those weights, in that order
@@ -764,6 +807,7 @@ int main(void)
     race_counters_see_each_race();
     filter_matches_console();
     decay_matches_console();
+    release_matches_console();
     resampler_matches_console();
     pitch_stops_at_console_ceiling();
 
@@ -781,7 +825,7 @@ int main(void)
          "methods wait while the front end is trapped; "
          "a self-linked idle voice is cut out of its list; "
          "the race counters see each open race; "
-         "the voice filter, decay, resampler and pitch ceiling match the "
+         "the voice filter, decay, release, resampler and pitch ceiling match the "
          "console.");
     return 0;
 }

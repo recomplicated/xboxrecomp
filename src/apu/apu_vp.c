@@ -1097,9 +1097,11 @@ static float voice_step_envelope(MCPXAPUState *d, uint16_t v, uint32_t reg_0,
         if (count == 0) {
             voice_set_mask(d, v, NV_PAVS_VOICE_PAR_STATE, cur_mask, ++cur);
         } else {
-            float pos = clampf(1 - count / (release_rate * 16.0f), 0, 1);
+            /* exp(-t / (2 rate)) from the held level, t in frames since the
+             * release: the console's (measured), the decay's own law. */
             uint8_t lvl = (uint8_t)voice_get_mask(d, v, lvl_reg, lvl_mask);
-            value = powf((float)M_E, -6.91f * pos) * lvl;
+            value = expf(-(float)(release_rate * 16 - count) /
+                         (2.0f * release_rate)) * lvl;
             count--;
             voice_set_mask(d, v, NV_PAVS_VOICE_CUR_ECNT, count_mask, count);
         }
