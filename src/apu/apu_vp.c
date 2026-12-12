@@ -2443,14 +2443,19 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
             /* Under s_fe_lock: a title method is either done before the trap
              * or queued behind it (mcpx_apu_vp_write). */
             AcquireSRWLockExclusive(&s_fe_lock);
-            if (!fe_trapped(d)) {
-                /* Not idle: a title's VOICE_ON had listed it and not yet made
-                 * it active when the walk passed, or has made it active since. */
-                if ((d->regs[NV_PAPU_FETFORCE1] & NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE)
-                        && ((next_idle != 0xFFFF ? next_starting : first_starting)
-                            || voice_get_mask(d, pick, NV_PAVS_VOICE_PAR_STATE,
-                                              NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)))
-                    apu_race_note(d, APU_RACE_IDLE_ON, pick);
+            /* Not idle: a title's VOICE_ON had listed it and not yet made it
+             * active when the walk passed, or has made it active since. No
+             * trap then: DirectSound's routine would take a playing voice out
+             * of its list, linked to itself, and a buffer stopped later waits
+             * for ever for it to go idle (Burnout 3 hung in a race). The
+             * voice is walked again next frame. */
+            bool started = (next_idle != 0xFFFF ? next_starting : first_starting)
+                || voice_get_mask(d, pick, NV_PAVS_VOICE_PAR_STATE,
+                                  NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
+            if (!fe_trapped(d) && started
+                    && (d->regs[NV_PAPU_FETFORCE1] & NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE))
+                apu_race_note(d, APU_RACE_IDLE_ON, pick);
+            if (!fe_trapped(d) && !started) {
                 fe_method(d, SE2FE_IDLE_VOICE, pick);
                 d->vp.idle_trap_last = pick;
             }

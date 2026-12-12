@@ -608,10 +608,16 @@ static void race_counters_see_each_race(void)
     fe_method(d, NV1BA0_PIO_VOICE_ON, 7);
     CHECK(apu_race[APU_RACE_IDLE_ON] == 1, "idle trap on a starting voice: %ld",
           (long)apu_race[APU_RACE_IDLE_ON]);
-    CHECK(d->regs[NV_PAPU_FEDECPARAM] == 7
+    CHECK(!(d->regs[NV_PAPU_ISTS] & NV_PAPU_ISTS_FETINTSTS)
+          && d->vp.idle_trap_last == 0xFFFF
           && voice_get_mask(d, 7, NV_PAVS_VOICE_PAR_STATE,
                             NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE),
-          "the damage: voice 7 should be trapped as idle and active");
+          "voice 7 is active and must not be trapped as idle");
+    /* The next frame walks it as the active voice it is. */
+    mcpx_apu_vp_frame(d, s_rc_bins);
+    CHECK(!(d->regs[NV_PAPU_ISTS] & NV_PAPU_ISTS_FETINTSTS)
+          && apu_race[APU_RACE_IDLE_ON] == 1,
+          "the next frame should neither trap voice 7 nor count again");
 
     /* The title seeks while the frame thread fetches the voice's samples. */
     setup_adpcm_voice(d, 1);
