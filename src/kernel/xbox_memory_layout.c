@@ -1693,11 +1693,15 @@ static void pgraph_wr(void *dev, uint32_t off, uint64_t val, int size)
     pgraph_line();
 }
 
+static LONG pcrtc_write_veh(PEXCEPTION_POINTERS ep);
+
 static LONG CALLBACK pgraph_write_veh(PEXCEPTION_POINTERS ep)
 {
     DWORD code = ep->ExceptionRecord->ExceptionCode;
     DWORD old;
 
+    if (pcrtc_write_veh(ep) == EXCEPTION_CONTINUE_EXECUTION)
+        return EXCEPTION_CONTINUE_EXECUTION;
     if (code == EXCEPTION_SINGLE_STEP && s_pg_stepping) {
         s_pg_stepping = 0;
         if (s_pg_intr_write) {
@@ -1756,6 +1760,128 @@ static LONG CALLBACK pgraph_write_veh(PEXCEPTION_POINTERS ep)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+/* PCRTC_INTR is write-1-to-clear too, and its vblank bit, masked by
+ * PCRTC_INTR_EN, is the display's line in PMC_INTR_0. With traps on the
+ * PCRTC page is kept as the PGRAPH page is: the vblank latches the bit
+ * (xbox_Nv2aVblankLatch) and the title's write takes it down, and the line
+ * with it, at that instruction. A title that acknowledges the vblank in its
+ * interrupt routine then reads no vblank when a trap calls the routine a
+ * moment later; with the line left up for a deferred handler's write, such
+ * a title counted every vblank twice while it had flips queued. */
+#define PCRTC_PAGE             0x600000u
+#define PCRTC_INTR_OFF         0x100u
+#define PCRTC_INTR_EN_OFF      0x140u
+#define PCRTC_INTR_VBLANK      (1u << 0)
+#define PMC_INTR_PCRTC         (1u << 24)
+
+static char *g_pcrtc_page, *g_pcrtc_alias;
+static RECOMP_TLS int s_pc_stepping;
+static RECOMP_TLS uint32_t s_pc_intr_before;
+static RECOMP_TLS int s_pc_intr_write;
+
+#define PC_REG(off) (*(volatile uint32_t *)(g_pcrtc_page + (off)))
+#define PC_W(off) (*(volatile uint32_t *)((g_pcrtc_alias ? g_pcrtc_alias \
+                                                         : g_pcrtc_page) + (off)))
+
+/* Called with g_pgraph_cs held whenever PCRTC_INTR or its enable may have
+ * changed. */
+static void pcrtc_line(void)
+{
+    volatile LONG *pmc = (volatile LONG *)((char *)g_nv2a_memory + NV2A_ACK_PMC_INTR_0);
+
+    if (PC_REG(PCRTC_INTR_OFF) & PC_REG(PCRTC_INTR_EN_OFF) & PCRTC_INTR_VBLANK)
+        InterlockedOr(pmc, (LONG)PMC_INTR_PCRTC);
+    else
+        InterlockedAnd(pmc, (LONG)~PMC_INTR_PCRTC);
+}
+
+static uint64_t pcrtc_rd(void *dev, uint32_t off, int size)
+{
+    uint64_t v = 0;
+
+    (void)dev;
+    memcpy(&v, g_pcrtc_page + off, (size_t)size);
+    return v;
+}
+
+static void pcrtc_wr(void *dev, uint32_t off, uint64_t val, int size)
+{
+    uint32_t before = PC_REG(PCRTC_INTR_OFF);
+
+    (void)dev;
+    memcpy(g_pcrtc_alias + off, &val, (size_t)size);
+    if (off < PCRTC_INTR_OFF + 4 && off + (uint32_t)size > PCRTC_INTR_OFF)
+        PC_W(PCRTC_INTR_OFF) = before & ~PC_REG(PCRTC_INTR_OFF);
+    pcrtc_line();
+}
+
+/* The PCRTC page's part of pgraph_write_veh. */
+static LONG pcrtc_write_veh(PEXCEPTION_POINTERS ep)
+{
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    DWORD old;
+
+    if (code == EXCEPTION_SINGLE_STEP && s_pc_stepping) {
+        s_pc_stepping = 0;
+        if (s_pc_intr_write)
+            PC_W(PCRTC_INTR_OFF) = s_pc_intr_before & ~PC_REG(PCRTC_INTR_OFF);
+        pcrtc_line();
+        VirtualProtect(g_pcrtc_page, 0x1000, PAGE_READONLY, &old);
+        LeaveCriticalSection(&g_pgraph_cs);
+        ep->ContextRecord->EFlags &= ~0x100u;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if (g_pcrtc_page && code == EXCEPTION_ACCESS_VIOLATION
+            && ep->ExceptionRecord->ExceptionInformation[0] == 1) {
+        uintptr_t fault = ep->ExceptionRecord->ExceptionInformation[1];
+        uintptr_t base = (uintptr_t)g_pcrtc_page;
+
+        if (fault < base || fault >= base + 0x1000)
+            return EXCEPTION_CONTINUE_SEARCH;
+        if (g_pcrtc_alias && fault - base <= 0x1000 - 8) {
+            int done;
+
+            EnterCriticalSection(&g_pgraph_cs);
+            done = mmio_emulate(ep->ContextRecord, (uint32_t)(fault - base), NULL,
+                                pcrtc_rd, pcrtc_wr);
+            LeaveCriticalSection(&g_pgraph_cs);
+            if (done)
+                return EXCEPTION_CONTINUE_EXECUTION;
+        }
+        EnterCriticalSection(&g_pgraph_cs);
+        if (!VirtualProtect(g_pcrtc_page, 0x1000, PAGE_READWRITE, &old)) {
+            LeaveCriticalSection(&g_pgraph_cs);
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        s_pc_intr_write = fault + 4 > base + PCRTC_INTR_OFF
+                          && fault < base + PCRTC_INTR_OFF + 4;
+        s_pc_intr_before = PC_REG(PCRTC_INTR_OFF);
+        s_pc_stepping = 1;
+        ep->ContextRecord->EFlags |= 0x100u;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+/* The vblank: PCRTC_INTR's bit latched and the line raised. 0 when the page
+ * is not kept (traps off), and the caller sets the bits itself. */
+int xbox_Nv2aVblankLatch(void)
+{
+    DWORD old;
+
+    if (!xbox_Nv2aPgraphTrapOn() || !g_pcrtc_page)
+        return 0;
+    EnterCriticalSection(&g_pgraph_cs);
+    if (!g_pcrtc_alias)
+        VirtualProtect(g_pcrtc_page, 0x1000, PAGE_READWRITE, &old);
+    PC_W(PCRTC_INTR_OFF) = PC_REG(PCRTC_INTR_OFF) | PCRTC_INTR_VBLANK;
+    if (!g_pcrtc_alias)
+        VirtualProtect(g_pcrtc_page, 0x1000, PAGE_READONLY, &old);
+    pcrtc_line();
+    LeaveCriticalSection(&g_pgraph_cs);
+    return 1;
+}
+
 static void pgraph_trap_init(void)
 {
     const char *e = getenv("RECOMP_PGRAPH_TRAP");
@@ -1771,7 +1897,14 @@ static void pgraph_trap_init(void)
         /* First, before the title's crash reporter, as for AC'97. */
         if (AddVectoredExceptionHandler(1, pgraph_write_veh)
                 && VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old)) {
+            char *pcrtc = (char *)g_nv2a_memory + PCRTC_PAGE;
+
             on = 1;
+            if (g_nv2a_section)
+                g_pcrtc_alias = (char *)MapViewOfFile(g_nv2a_section, FILE_MAP_WRITE,
+                                                      0, PCRTC_PAGE, 0x1000);
+            if (VirtualProtect(pcrtc, 0x1000, PAGE_READONLY, &old))
+                g_pcrtc_page = pcrtc;
         }
         fprintf(stderr, "  [GPU] software-method traps %s\n",
                 !on ? "could not be armed"
@@ -1941,6 +2074,7 @@ int xbox_Nv2aFlipStall(void)
 void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param) { (void)method; (void)param; }
 int xbox_Nv2aFlipStall(void) { return -1; }
 int xbox_Nv2aPgraphTrapOn(void) { g_pgraph_trap_on = 0; return 0; }
+int xbox_Nv2aVblankLatch(void) { return 0; }
 int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
 {
     (void)trapped_addr; (void)data;

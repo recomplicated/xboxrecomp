@@ -3282,6 +3282,9 @@ static DWORD WINAPI kernel_vblank_ack_thread(LPVOID unused)
 }
 
 static volatile LONG g_vbl_ack_owned;
+/* PCRTC_INTR is write-1-to-clear (xbox_Nv2aVblankLatch): the title's own
+ * write takes the vblank down, so there is no ack to watch for. */
+static volatile LONG g_vbl_w1c;
 
 /* The nv2a-ack thread's backstop. While the vblank-ack thread runs it owns
  * the two vblank bits, and nv2a-ack leaves them, unless no ack has come for
@@ -3290,6 +3293,8 @@ static volatile LONG g_vbl_ack_owned;
  * did before the watch, so a DPC spinning on PMC_INTR_0 is let go. */
 int xbox_VblankAckHeld(void)
 {
+    if (g_vbl_w1c)
+        return 1;                   /* the bits are the title's to clear */
     if (!g_vbl_ack_owned)
         return 0;
     if (g_vbl_tick_busy)
@@ -3435,7 +3440,7 @@ static void kernel_vblank_deliver(void)
      * and with the watch armed only on a claim, nothing cleared it
      * until the nv2a-ack pass, hundreds of milliseconds under a heavy
      * push buffer. */
-    if (claimed >= 0)
+    if (claimed >= 0 && !g_vbl_w1c)
         kernel_vblank_arm(1);
     else
         InterlockedExchange(&g_vbl_tick_busy, 0);
@@ -3495,6 +3500,20 @@ static void kernel_vblank_raise(void)
         static int said;
         if (!said++)
             fprintf(stderr, "  [NV2A] vblank held: PCRTC_INTR_EN_0 off\n");
+        return;
+    }
+
+    if (xbox_Nv2aVblankLatch()) {
+        /* Latched whatever PMC_INTR_EN_0 says; masked, no ISR is called
+         * and the bit waits for whoever has the mask down. */
+        InterlockedExchange(&g_vbl_w1c, 1);
+        if (!InterlockedCompareExchange((volatile LONG *)&BRIDGE_MEM32(
+                XBOX_NV2A_REG_BASE + NV2A_PMC_INTR_EN_0), 0, 0)) {
+            InterlockedIncrement(&g_vbl_declined);
+            return;
+        }
+        InterlockedExchange(&g_vbl_tick_busy, 1);
+        xbox_IrqPost(XBOX_IRQ_VBLANK);
         return;
     }
 

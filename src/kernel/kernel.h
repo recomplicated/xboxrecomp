@@ -1391,6 +1391,10 @@ void xbox_VblankArmBits(volatile uint32_t *pcrtc_intr, volatile LONG *tick_busy,
  * PCRTC_INTR_0's vblank bit to the vblank-ack thread: it runs, and an ack
  * has come (or a vblank is being raised) within the last second. */
 int xbox_VblankAckHeld(void);
+/* With software-method traps on PCRTC_INTR is write-1-to-clear
+ * (xbox_memory_layout.c): latches the vblank's bit and raises its line, and
+ * returns 1. 0: traps off, and the vblank bits are the ack watch's. */
+int xbox_Nv2aVblankLatch(void);
 
 #ifdef __cplusplus
 }
