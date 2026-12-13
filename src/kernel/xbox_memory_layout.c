@@ -1757,163 +1757,118 @@ int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
 void xbox_Nv2aPgraphTrapWait(void) { }
 #endif
 
+/* The pushbuffer walks and the executor (nv2a_pb_scan.c, nv2a_pb_exec.c). */
+extern void nv2a_pb_scan(uint32_t put);
+extern void nv2a_pb_resync(uint32_t get);
+extern int  nv2a_pb_dma_walk(void);
+extern void nv2a_pb_scan_segment(uint32_t start_va, uint32_t end_va);
+extern int  nv2a_pb_scan_wrap(uint32_t start_va, uint32_t end_va);
+extern void nv2a_pb_scan_report(void);
+extern void nv2a_pb_exec_idle(void);
+extern void nv2a_pb_exec_idle_poll(void);
+
+/* DMA_PUT and DMA_GET hold physical addresses; the contiguous window is the
+ * physical-address view, which is where the walks read. */
+#define PB_VA(phys) (XBOX_CONTIG_BASE | ((phys) & 0x0FFFFFFFu))
+
+/* The walks' report under RECOMP_NV2A_TRACE, every RECOMP_PB_REPORT_MS
+ * (10 s; at least 100 ms). It is also when RECOMP_FB_DUMP writes a frame. */
+static void nv2a_walk_report(DWORD now_ms)
+{
+    static long report_ms = -1;
+    static DWORD last_report;
+
+    if (report_ms < 0) {
+        const char *e = getenv("RECOMP_PB_REPORT_MS");
+        report_ms = e ? atol(e) : 10000;
+        if (report_ms < 100) report_ms = 100;
+    }
+    if (s_nv2a_trace && now_ms - last_report > (uint64_t)report_ms) {
+        last_report = now_ms;
+        nv2a_pb_scan_report();
+    }
+}
+
+/* Execute what the title submitted up to `put`; `last_put` is where the
+ * last pass ended (0: none yet). */
+static void nv2a_walk_to(volatile uint32_t *regs, uint32_t put, uint32_t last_put,
+                         DWORD now_ms)
+{
+    static uint32_t get_written = 0xFFFFFFFFu;  /* GET as this left it */
+    volatile uint32_t *get =
+        (volatile uint32_t *)((char *)regs + NV2A_USER_DMA_GET);
+
+    if (nv2a_pb_dma_walk()) {
+        /* GET is ours to advance: when it is not what was written last, the
+         * title reset the ring. The first time it is where D3D started the
+         * ring, and walking from there keeps the device state sent before
+         * the first PUT. */
+        if (get_written == 0xFFFFFFFFu || *get != get_written)
+            nv2a_pb_resync(*get);
+        if (put != last_put)
+            nv2a_pb_scan(put);
+    } else {
+        /* The segment scan, the default: the bytes between the previous
+         * PUT and this one. PUT coming back below where it was is the
+         * ring's wrap: the scan follows the JUMP the title left there, and
+         * without one the ring is taken to start at the lowest PUT seen. */
+        static uint32_t put_lo;
+
+        if (!put_lo || put < put_lo)
+            put_lo = put;
+        if (last_put && put > last_put)
+            nv2a_pb_scan_segment(PB_VA(last_put), PB_VA(put));
+        else if (last_put && put < last_put
+                 && !nv2a_pb_scan_wrap(PB_VA(last_put), PB_VA(put))
+                 && put > put_lo)
+            nv2a_pb_scan_segment(PB_VA(put_lo), PB_VA(put));
+    }
+    nv2a_walk_report(now_ms);
+    /* Consumed only now that it has been executed: GET tells the title how
+     * much of the ring it may reuse. */
+    *get = put;
+    get_written = put;
+}
+
+/* The GPU thread: its duties to the title, then whatever the title has
+ * submitted since the last pass. With nothing new for 2 s it looks again
+ * all the same. */
 static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 {
     volatile uint32_t *regs = (volatile uint32_t *)param;
+    DWORD last_put_ms = 0;
+    uint32_t last_put = 0;
+
     while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
+        DWORD now_ms;
+        uint32_t put;
+
         nv2a_perf_phase(NV2A_PERF_TITLE);
         nv2a_thread_duties();
-        /* DMA_GET used to be set to DMA_PUT here, at the top of the tick,
-         * before the scan below had executed anything.
-         *
-         * GET is what tells the title how far the GPU has consumed, and D3D
-         * waits on it before reusing the ring. Reporting "all consumed"
-         * while the commands were still unread gave the title permission to
-         * overwrite them, and it took it: the executor then read whatever
-         * part of the segment had survived, so each pass drew a different
-         * subset of the frame. It looks like unstable geometry and is a
-         * lost-command race.
-         *
-         * The advance now happens after the scan, further down, which is
-         * also the only ordering that gives the title real back-pressure. */
-
-        /* Which framebuffer the display would be scanning out.
-         *
-         * PCRTC_START holds the address the CRTC reads pixels from, so
-         * whatever the title last set there is the frame it believes is on
-         * screen. Nothing here scans out, so this is the one place that says
-         * whether the guest is producing an image at all -- and where it is.
-         * Gated, because it is a bring-up question, not a runtime one. */
-        /* Not gated on the trace flag: nv2a_pb_scan is what drives the
-         * executor, and it already returns unless RECOMP_PB_SCAN or
-         * RECOMP_PB_EXEC asked for it. Gating the call as well meant
-         * RECOMP_PB_EXEC on its own did nothing at all, and the executor
-         * only ran when someone happened to also be tracing. */
-        {
-            /* Is the title submitting GPU work at all? PUT is where the
-             * title's pushbuffer writer has got to; if it never moves, nothing
-             * is being drawn and the missing piece is upstream of the GPU. */
-            static DWORD  last_put_ms;
-            static uint32_t last_put;
-            static uint32_t get_written = 0xFFFFFFFFu;  /* GET as we last left it */
-            DWORD now_ms = GetTickCount();
-            uint32_t put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
-            if (put != last_put || (now_ms - last_put_ms) > 2000) {
-                nv2a_perf_phase(NV2A_PERF_WORK);
-                /* Survey the segment the title just submitted, once. */
-                {
-                    extern void nv2a_pb_scan(uint32_t);
-                    extern void nv2a_pb_scan_report(void);
-                    static DWORD last_report;
-
-                    /* DMA_PUT holds a PHYSICAL address -- Xbox D3D writes
-                     * `VA & 0x0FFFFFFF` and reads the GPU's position back as
-                     * `GET | 0x80000000`. nv2a_pb_scan reads guest VAs, so
-                     * handing it the raw register value pointed it at low
-                     * memory: for the Xbox Dashboard, whose pushbuffer is at
-                     * 0x80001000, PUT reads 0x1000 and the survey walked the
-                     * fake TIB. It reported a plausible-looking inventory of
-                     * nothing, which is worse than reporting none -- the
-                     * conclusion drawn was "the title submits no methods"
-                     * while it was submitting them the whole time.
-                     *
-                     * The contiguous window IS the physical-address view, so
-                     * OR-ing its base is the documented round trip, not a
-                     * guess. */
-                    extern void nv2a_pb_resync(uint32_t);
-                    extern int  nv2a_pb_dma_walk(void);
-                    extern void nv2a_pb_scan_segment(uint32_t, uint32_t);
-
-                    if (nv2a_pb_dma_walk()) {
-                        uint32_t get_now = *(volatile uint32_t *)
-                                           ((char *)regs + NV2A_USER_DMA_GET);
-                        /* GET is ours to advance; if it is not what we last
-                         * wrote, the title reset the ring. The first time, it
-                         * is where D3D started the ring: walking from there
-                         * rather than from the first PUT keeps the one-time
-                         * device state (depth function, and so on) sent
-                         * before it. */
-                        if (get_written == 0xFFFFFFFFu || get_now != get_written)
-                            nv2a_pb_resync(get_now);
-                        if (put != last_put)
-                            nv2a_pb_scan(put);
-                    } else {
-                        /* The segment scan, the default: the bytes between
-                         * the previous PUT and this one. The pushbuffer is a
-                         * ring, so PUT coming back below where it was is a
-                         * wrap, not a rewind: the scan follows the JUMP the
-                         * title left at the wrap. Without one, the ring is
-                         * taken to start at the lowest PUT seen. */
-                        static uint32_t put_lo;
-                        extern int nv2a_pb_scan_wrap(uint32_t, uint32_t);
-                        if (!put_lo || put < put_lo) put_lo = put;
-                        if (last_put && put > last_put) {
-                            nv2a_pb_scan_segment(XBOX_CONTIG_BASE | (last_put & 0x0FFFFFFFu),
-                                                 XBOX_CONTIG_BASE | (put      & 0x0FFFFFFFu));
-                        } else if (last_put && put < last_put
-                                   && !nv2a_pb_scan_wrap(
-                                          XBOX_CONTIG_BASE | (last_put & 0x0FFFFFFFu),
-                                          XBOX_CONTIG_BASE | (put      & 0x0FFFFFFFu))
-                                   && put > put_lo) {
-                            nv2a_pb_scan_segment(XBOX_CONTIG_BASE | (put_lo & 0x0FFFFFFFu),
-                                                 XBOX_CONTIG_BASE | (put    & 0x0FFFFFFFu));
-                        }
-                    }
-                    /* Periodic, because what the title submits at init is not
-                     * what it submits once it is drawing a menu, and the
-                     * question the survey answers is about the latter. */
-                    /* RECOMP_PB_REPORT_MS shortens it: the report is also
-                     * when RECOMP_FB_DUMP writes a frame, and stepping a
-                     * scripted pad through a menu needs a picture per
-                     * press rather than one every ten seconds. */
-                    static long report_ms = -1;
-                    if (report_ms < 0) {
-                        const char *e = getenv("RECOMP_PB_REPORT_MS");
-                        report_ms = e ? atol(e) : 10000;
-                        if (report_ms < 100) report_ms = 100;
-                    }
-                    if (s_nv2a_trace && now_ms - last_report > (uint64_t)report_ms) {
-                        last_report = now_ms;
-                        nv2a_pb_scan_report();
-                    }
-                }
-                /* Consumed, now that it has actually been executed. */
-                {
-                    volatile uint32_t *get =
-                        (volatile uint32_t *)((char *)regs
-                                              + NV2A_USER_DMA_GET);
-                    extern void nv2a_pb_exec_idle(void);
-
-                    *get = put;
-                    get_written = put;
-                    nv2a_pb_exec_idle();
-                }
-                xbox_CpuDeviceEvent();          /* GET moved */
-                nv2a_perf_phase(NV2A_PERF_TITLE);
-                last_put = put; last_put_ms = now_ms;
-                /* GET as well as PUT. A title that stops submitting has either
-                 * finished or is spinning on the GPU catching up, and only GET
-                 * tells those apart -- D3D waits for GET to reach PUT before it
-                 * reuses the buffer, so GET stuck behind PUT is the shape of a
-                 * pushbuffer-full hang. Also show the same pair as the Xbox
-                 * Dashboard reads them: its D3D holds a register-block pointer
-                 * in its device struct rather than assuming 0xFD800000, and
-                 * mirroring the wrong block leaves it spinning on a GET that
-                 * never moves. */
-                if (s_nv2a_trace_kicks) {
-                    uint32_t g = *(volatile uint32_t *)
-                                 ((char *)regs + NV2A_USER_DMA_GET);
-                    fprintf(stderr, "  [NV2A] DMA_PUT = 0x%08X  DMA_GET = "
-                            "0x%08X%s\n", put, g,
-                            g == put ? "" : "  (GPU behind)");
-                    fflush(stderr);
-                }
-            } else {
-                extern void nv2a_pb_exec_idle_poll(void);
-
-                nv2a_pb_exec_idle_poll();
+        now_ms = GetTickCount();
+        put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
+        if (put != last_put || (now_ms - last_put_ms) > 2000) {
+            nv2a_perf_phase(NV2A_PERF_WORK);
+            nv2a_walk_to(regs, put, last_put, now_ms);
+            nv2a_pb_exec_idle();
+            xbox_CpuDeviceEvent();          /* GET moved */
+            nv2a_perf_phase(NV2A_PERF_TITLE);
+            last_put = put;
+            last_put_ms = now_ms;
+            /* GET stuck behind PUT is the shape of a pushbuffer-full
+             * hang. */
+            if (s_nv2a_trace_kicks) {
+                uint32_t g = *(volatile uint32_t *)
+                             ((char *)regs + NV2A_USER_DMA_GET);
+                fprintf(stderr, "  [NV2A] DMA_PUT = 0x%08X  DMA_GET = "
+                        "0x%08X%s\n", put, g,
+                        g == put ? "" : "  (GPU behind)");
+                fflush(stderr);
             }
+        } else {
+            nv2a_pb_exec_idle_poll();
         }
+        /* PCRTC_START: the frame buffer the title has put on screen. */
         if (s_nv2a_trace) {
             static uint32_t last_start = 0xFFFFFFFFu;
             uint32_t start = *(volatile uint32_t *)((char *)regs + 0x600800);
