@@ -392,13 +392,52 @@ static uint64_t sim_consumed_at(int64_t now_us, int64_t stall_from,
     return (uint64_t)(t * 48 / 1000);
 }
 
+/* The device takes what it has consumed by now, in whole buffers of granule
+ * samples (1: sample by sample). True when it ran dry and played silence. */
+static bool device_drain(int64_t now_us, int64_t stall_from, int64_t stall_us,
+                         int granule)
+{
+    uint64_t c = sim_consumed_at(now_us, stall_from, stall_us)
+                 / (uint64_t)granule * (uint64_t)granule;
+    if (c > dev_tail) {
+        dev_head = dev_tail;
+        return true;
+    }
+    if (c > dev_head)
+        dev_head = c;
+    return false;
+}
+
+/* One rendered frame, as the frame thread renders it: on a period's last
+ * frame the period goes to the device, sample k of the stream carrying k
+ * counted from what the device was given (as the fake checks; so a dropped
+ * period is not a gap), then the frame is charged. True when the frame
+ * ended a period. */
+static bool render_frame(MCPXAPUState *d)
+{
+    int div0 = d->ep_frame_div;
+    bool period_end = div0 % 8 == 7;
+
+    if (period_end) {
+        for (int i = 0; i < PERIOD; i++) {
+            uint64_t k = dev_tail + (uint64_t)i;
+            d->monitor.frame_buf[i][0] = (int16_t)(k & 0x7FFF);
+            d->monitor.frame_buf[i][1] = (int16_t)(uint16_t)(k >> 15);
+        }
+        mcpx_apu_monitor_frame(d);
+    }
+    d->ep_frame_div++;
+    mcpx_apu_pace_frame_rendered(d, div0);
+    return period_end;
+}
+
 static void pacing_case(void)
 {
     MCPXAPUState *d = (MCPXAPUState *)calloc(1, sizeof(*d));
     const int low = 4, high = 8;             /* granules: 512 x 4 marks */
     const int64_t stall_from = 3000000, stall_us = 100000;
     int64_t now = 0;
-    uint64_t seq = 0, underruns = 0;
+    uint64_t underruns = 0;
     int periods = 0, minq = 1 << 30, maxq = 0, max_q_stall = 0;
     int submits_in_stall = 0, waits = 0;
 
@@ -408,14 +447,8 @@ static void pacing_case(void)
     dev_model = 1; dev_tail = dev_head = 0; dev_seq_errors = 0;
 
     while (periods < 1000) {
-        uint64_t c = sim_consumed_at(now, stall_from, stall_us);
         int q;
-        if (c > dev_tail) {                  /* ran dry: plays silence */
-            underruns++;
-            dev_head = dev_tail;
-        } else {
-            dev_head = c > dev_head ? c : dev_head;
-        }
+        underruns += device_drain(now, stall_from, stall_us, 1);
         q = xa2_queued_samples() / PERIOD;
         if (now > 200000 && !(now >= stall_from && now < stall_from + stall_us + 200000)) {
             if (q < minq) minq = q;
@@ -427,21 +460,8 @@ static void pacing_case(void)
         int64_t w = mcpx_apu_pace_step(d, now);
         if (w > 0) { now += w; waits++; continue; }
 
-        /* One frame; the period goes to the device with its last one. */
-        int div0 = d->ep_frame_div;
-        if (div0 % 8 == 7) {
-            for (int i = 0; i < PERIOD; i++) {
-                uint64_t k = seq + (uint64_t)i;
-                d->monitor.frame_buf[i][0] = (int16_t)(k & 0x7FFF);
-                d->monitor.frame_buf[i][1] = (int16_t)(uint16_t)(k >> 15);
-            }
-            mcpx_apu_monitor_frame(d);
-        }
-        d->ep_frame_div++;
-        mcpx_apu_pace_frame_rendered(d, div0);
-        if (div0 % 8 != 7)
+        if (!render_frame(d))
             continue;
-        seq += PERIOD;
         periods++;
         if (now >= stall_from && now < stall_from + stall_us)
             submits_in_stall++;
@@ -477,24 +497,11 @@ static void pacing_case(void)
  * (pace_step until it says go), then, unless the front end is trapped,
  * render a frame, submit the period on its last frame, and charge the frame
  * (pace_frame_rendered). A trapped pass renders nothing, charges nothing and
- * waits a millisecond. Sample k of the stream carries k (as the fake checks)
- * counted from what the device was given, so dropped periods are not gaps. */
+ * waits a millisecond. */
 struct loop_stats {
     int periods, submits, underruns, minq, maxq;
     int trapped_passes, trapped_charges;
 };
-
-static void consume(int64_t now, int64_t stall_from, int64_t stall_us,
-                    struct loop_stats *st)
-{
-    uint64_t c = sim_consumed_at(now, stall_from, stall_us);
-    if (c > dev_tail) {                      /* ran dry: plays silence */
-        st->underruns++;
-        dev_head = dev_tail;
-    } else {
-        dev_head = c > dev_head ? c : dev_head;
-    }
-}
 
 static int64_t loop_pass(MCPXAPUState *d, int64_t now, int64_t stall_from,
                          int64_t stall_us, struct loop_stats *st)
@@ -503,7 +510,7 @@ static int64_t loop_pass(MCPXAPUState *d, int64_t now, int64_t stall_from,
     int64_t sched = d->next_frame_time_us;
 
     for (;;) {                               /* throttle */
-        consume(now, stall_from, stall_us, st);
+        st->underruns += device_drain(now, stall_from, stall_us, 1);
         int64_t w = mcpx_apu_pace_step(d, now);
         if (w <= 0) break;
         now += w;
@@ -516,21 +523,11 @@ static int64_t loop_pass(MCPXAPUState *d, int64_t now, int64_t stall_from,
             st->trapped_charges++;
         return now + 1000;
     }
-    int div0 = d->ep_frame_div;
-    if (div0 % 8 == 7) {
-        uint64_t tail0 = dev_tail;
-        for (int i = 0; i < PERIOD; i++) {
-            uint64_t k = dev_tail + (uint64_t)i;
-            d->monitor.frame_buf[i][0] = (int16_t)(k & 0x7FFF);
-            d->monitor.frame_buf[i][1] = (int16_t)(uint16_t)(k >> 15);
-        }
-        mcpx_apu_monitor_frame(d);
+    uint64_t tail0 = dev_tail;
+    if (render_frame(d)) {
         st->periods++;
-        if (dev_tail != tail0)
-            st->submits++;
+        st->submits += dev_tail != tail0;
     }
-    d->ep_frame_div++;
-    mcpx_apu_pace_frame_rendered(d, div0);
     return now;
 }
 
@@ -660,9 +657,7 @@ static void frame_pacing_run(int granule, struct frame_pacing *r)
     r->minq = 1 << 30;
     while (frames < 8 * 1000) {
         for (;;) {                           /* throttle */
-            uint64_t c = sim_consumed_at(now, 1LL << 60, 0) / granule * granule;
-            if (c > dev_tail) { r->underruns++; dev_head = dev_tail; }
-            else if (c > dev_head) dev_head = c;
+            r->underruns += device_drain(now, 1LL << 60, 0, granule);
             if (d->ep_frame_div % 8 == 0 && now > 300000) {
                 int q = xa2_queued_samples() / PERIOD;
                 if (q < r->minq) r->minq = q;
@@ -679,17 +674,7 @@ static void frame_pacing_run(int granule, struct frame_pacing *r)
             sum += ms; probes++;
             if (ms > r->max_ms) r->max_ms = ms;
         }
-        int div0 = d->ep_frame_div;
-        if (div0 % 8 == 7) {
-            for (int i = 0; i < PERIOD; i++) {
-                uint64_t k = dev_tail + (uint64_t)i;
-                d->monitor.frame_buf[i][0] = (int16_t)(k & 0x7FFF);
-                d->monitor.frame_buf[i][1] = (int16_t)(uint16_t)(k >> 15);
-            }
-            mcpx_apu_monitor_frame(d);
-        }
-        d->ep_frame_div++;
-        mcpx_apu_pace_frame_rendered(d, div0);
+        render_frame(d);
         frames++;
         last = now;
     }
@@ -736,13 +721,9 @@ static void frame_pacing_stall_case(void)
     if (!d) { failures++; return; }
     while (now < 5000000) {
         for (;;) {
-            uint64_t c = sim_consumed_at(now, stall_from, stall_us) / 512 * 512;
-            if (c > dev_tail) {
-                if (now >= stall_from + stall_us) after_underruns++;
-                dev_head = dev_tail;
-            } else if (c > dev_head) {
-                dev_head = c;
-            }
+            if (device_drain(now, stall_from, stall_us, 512)
+                    && now >= stall_from + stall_us)
+                after_underruns++;
             if (d->ep_frame_div % 8 == 0 && now >= stall_from + stall_us + 300000) {
                 int q = xa2_queued_samples() / PERIOD;
                 if (q < minq) minq = q;
@@ -752,18 +733,8 @@ static void frame_pacing_stall_case(void)
             if (w <= 0) break;
             now += (w + 999) / 1000 * 1000;
         }
-        int div0 = d->ep_frame_div;
         uint64_t tail0 = dev_tail;
-        if (div0 % 8 == 7) {
-            for (int i = 0; i < PERIOD; i++) {
-                uint64_t k = dev_tail + (uint64_t)i;
-                d->monitor.frame_buf[i][0] = (int16_t)(k & 0x7FFF);
-                d->monitor.frame_buf[i][1] = (int16_t)(uint16_t)(k >> 15);
-            }
-            mcpx_apu_monitor_frame(d);
-        }
-        d->ep_frame_div++;
-        mcpx_apu_pace_frame_rendered(d, div0);
+        render_frame(d);
         if (now >= stall_from + 250000 && now < stall_from + stall_us) {
             in_stall_frames++;
             in_stall_submits += dev_tail != tail0;
