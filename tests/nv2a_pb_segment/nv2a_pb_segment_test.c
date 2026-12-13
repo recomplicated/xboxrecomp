@@ -214,12 +214,12 @@ int main(void)
         CHECK(s_run_words == 130 && s_n == n0 + 6 && s_last_param == 10);
     }
 
-    /* With traps on the GPU can stop for the title in the middle of a
+    /* The GPU can stop for the title in the middle of a
      * segment, so DMA_GET follows the walk: at each method it is the address
      * of the command being read, and the CALL's while its subroutine runs. A
      * title that reads GET where the segment began takes the whole ring for
-     * consumed and writes the next frame over commands not read yet. With
-     * traps off GET is left to the caller, as before. */
+     * consumed and writes the next frame over commands not read yet. Where
+     * traps cannot be armed GET is left to the caller. */
     {
         const uint32_t seg = WINDOW_END - 0x3000u, sub = WINDOW_END - 0x2000u;
         const uint32_t phys = seg & 0x0FFFFFFCu;

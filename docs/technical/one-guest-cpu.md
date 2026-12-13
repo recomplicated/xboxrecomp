@@ -105,7 +105,7 @@ instructions.
 A guest loop that polls a device holds the CPU while it spins, as on the
 console. On the console such a spin is short: the kernel_threads title's
 `io.kick_flush` sees D3D's flush bit clear within 5 us. Here a device model
-may answer late (the flip hold keeps the flush bit set until the vblank),
+may answer late (the GPU thread clears the flush bit between commands),
 and a spinner above a ready thread would starve it for that long.
 
 - **The translator finds poll loops:** one block that jumps back to its own
@@ -114,8 +114,7 @@ and a spinner above a ready thread would starve it for that long.
   the address it reads unchanged inside. Its back edge is
   `RECOMP_POLL_EDGE(va, address)`.
 - **A short list says which polls are device waits** (`xbox_DevicePollName`):
-  registers where our model is the slow party, the PFB flush bit and
-  `DMA_GET` while a flip is held. Every other poll keeps strict priority, as
+  registers where our model is the slow party, the PFB flush bit. Every other poll keeps strict priority, as
   on the console (`io.spin_on_vblank_word`, `io.stall_processor`,
   `io.counter_busy_wait`): a title may poll for long on the console (the
   raster position), or inside a region it guards by raising its priority.

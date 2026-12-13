@@ -3124,11 +3124,10 @@ static int kernel_call_isr(uint32_t vector)
  * The ISR reads the NV2A's own interrupt status to decide whether the
  * interrupt is its business, so the registers have to say vblank before the
  * routine is called: PCRTC_INTR_0 bit 0 for the vblank itself, and PMC_INTR_0
- * bit 24 to say the PCRTC block is the source. Without those the handler looks,
- * finds nothing, and correctly declines.
+ * bit 24 to say the PCRTC block is the source (xbox_Nv2aVblankLatch).
+ * Without those the handler looks, finds nothing, and correctly declines.
  *
- * The rate is the display mode's (vblank_rate.h); there is no field or
- * interlace handling.
+ * The rate is the display mode's (vblank_rate.h).
  */
 #define XBOX_NV2A_REG_BASE     0xFD000000u
 #define NV2A_PMC_INTR_0        0x00000100u
@@ -3139,8 +3138,8 @@ static int kernel_call_isr(uint32_t vector)
 #define NV2A_PCRTC_INTR_EN_0   0x00600140u
 #define NV2A_VECTOR            3u
 
-/* Milliseconds on the performance counter, for the vblank schedule, the
- * kernel timers and the vblank ack wait. GetTickCount64 is not good enough
+/* Milliseconds on the performance counter, for the vblank schedule and
+ * the kernel timers. GetTickCount64 is not good enough
  * for those under Wine: it reads a tick the wineserver advances in steps of
  * up to ~16 ms, so a schedule run on it fires vblanks 4-33 ms apart while
  * still averaging 60 Hz, and a title that does its streaming work once per

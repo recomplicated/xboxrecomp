@@ -851,7 +851,7 @@ The picture is the same, pixel for pixel. With two frames the GPU is never
 waited for: the CPU's 8 ms are the limit, the GPU's clock says 2.8.
 
 Live, as above, `never`: 59 fps paced, and about 120 without pacing
-(`RECOMP_FLIP_PACING=0`), where the Direct3D-level renderer ran at 123 to 137
+(`RECOMP_FLIP_PACING=0`, a switch since removed), where the Direct3D-level renderer ran at 123 to 137
 at a race start. Not the same second of the race: the two were not driven alike.
 
 With 6c, the same capture, four runs of 100 passes of each mode in turn (the

@@ -462,8 +462,10 @@ static const struct { uint32_t offset; uint32_t busy_mask; } NV2A_ACK[] = {
      * acknowledge, reads it back still pending, and recurses into a native
      * stack overflow.
      *
-     * Holding them at zero is correct rather than convenient: nothing here
-     * ever raises a GPU interrupt, so "none pending" is the truth. */
+     * PGRAPH_INTR and PCRTC_INTR, and their lines in PMC_INTR_0, are kept
+     * as the hardware keeps them where software-method traps are armed
+     * (below), and are skipped here then. The rest are held at zero:
+     * nothing raises them. */
     { 0x000100, 0xFFFFFFFFu },  /* PMC_INTR_0    */
     { 0x001100, 0xFFFFFFFFu },  /* PBUS_INTR_0   */
     { 0x002100, 0xFFFFFFFFu },  /* PFIFO_INTR_0  */
@@ -1149,7 +1151,7 @@ void xbox_Nv2aAckBusyBits(void)
         volatile uint32_t *r =
             (volatile uint32_t *)((char *)regs + NV2A_ACK[i].offset);
         uint32_t mask = NV2A_ACK[i].busy_mask;
-        /* With software-method traps armed, PGRAPH_INTR and PCRTC_INTR
+        /* Where software-method traps are armed, PGRAPH_INTR and PCRTC_INTR
          * are write-1-to-clear and only a trap or a vblank sets them: their
          * bits, and their lines in PMC_INTR_0, are the title's to
          * acknowledge. (A write here would fault on their read-only pages,
@@ -1225,12 +1227,11 @@ static void nv2a_thread_duties(void)
     xbox_KernelTimesPublish();
 }
 
-/* Device polls the NV2A model answers more slowly than the console's GPU
- * (device waits, kernel_guest_cpu.c). The PFB flush bit:
- * the console clears it within microseconds (the kernel_threads title's
- * io.kick_flush); here the walker answers it, and not at all while a flip is
- * held. The GPU's read position: it stays put while a flip is held, until
- * the vblank. NULL: not a register on the list. */
+/* Device polls of the NV2A model, named for the poll report
+ * (kernel_guest_cpu.c). The PFB flush bit is the one this model answers
+ * more slowly than the console's GPU, which clears it within microseconds
+ * (the kernel_threads title's io.kick_flush): here the GPU thread answers
+ * it between commands. NULL: not a register on the list. */
 const char *xbox_DevicePollName(uint32_t addr)
 {
     if (addr == XBOX_NV2A_BASE + NV2A_ACK_PFB_FLUSH)
@@ -1273,9 +1274,9 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
  *
  * PGRAPH_INTR is write-1-to-clear, and the aperture is plain memory, where
  * the handler's write-back leaves the bits set: its DPC re-reads them and runs
- * the same trap again. So with traps on, the PGRAPH page is read-only and a
- * write to it is decoded (or single-steps, like the AC'97 page); a write to PGRAPH_INTR clears
- * the bits it wrote. Reads run at full speed. */
+ * the same trap again. So the PGRAPH page is read-only and a write to it is
+ * decoded (or single-steps, like the AC'97 page); a write to PGRAPH_INTR
+ * clears the bits it wrote. Reads run at full speed. */
 #define PGRAPH_PAGE            0x400000u
 #define PGRAPH_INTR_OFF        0x100u
 #define PGRAPH_NSOURCE_OFF     0x108u
@@ -1450,8 +1451,8 @@ static LONG CALLBACK pgraph_write_veh(PEXCEPTION_POINTERS ep)
 }
 
 /* PCRTC_INTR is write-1-to-clear too, and its vblank bit, masked by
- * PCRTC_INTR_EN, is the display's line in PMC_INTR_0. With traps on the
- * PCRTC page is kept as the PGRAPH page is: the vblank latches the bit
+ * PCRTC_INTR_EN, is the display's line in PMC_INTR_0. The PCRTC page is
+ * kept as the PGRAPH page is: the vblank latches the bit
  * (xbox_Nv2aVblankLatch) and the title's write takes it down, and the line
  * with it, at that instruction. A title that acknowledges the vblank in its
  * interrupt routine then reads no vblank when a trap calls the routine a

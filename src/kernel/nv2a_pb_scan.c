@@ -554,8 +554,8 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
     const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
     const uint32_t window_end = 0x80000000u + PB_RAM_BYTES;
     uint32_t words = 0;
-    /* With software-method traps on, the GPU can stop for the title in the
-     * middle of a segment, and the title reads DMA_GET meanwhile: it follows
+    /* At a software-method trap the GPU stops for the title in the middle
+     * of a segment, and the title reads DMA_GET meanwhile: it follows
      * the walk, as the GPU's does. Left where the segment began, a title
      * whose frame fills its ring took the ring for consumed at the wrap and
      * wrote the next frame over commands not read yet. Inside a CALL it

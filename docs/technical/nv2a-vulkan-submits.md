@@ -127,8 +127,7 @@ Clearing before a call answers only a kickoff already pending; one that
 arrives during the call still spins until it returns. So: clear before and
 after a call that cannot be interrupted (submit, pipeline creation), and turn
 the waits for the card into short timed waits with a clear between each, so
-no kickoff waits longer than one slice. Never while a flip is held: that
-withheld ack is how the title feels the console's flip stall.
+no kickoff waits longer than one slice.
 
 First, counters: per kind of slow call, how many, how long, and how often a
 kickoff was pending when it returned. They say which calls matter, before any

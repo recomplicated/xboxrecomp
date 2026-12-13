@@ -6135,7 +6135,7 @@ static int picture_copy(uint32_t va, uint32_t pitch, uint32_t aa_sy, uint32_t *s
     return picture;
 }
 
-/* A flip to the window: for the vblank the flip is held until. Nonzero: the
+/* A flip to the window. Nonzero: the
  * window has it, or no one; guest memory may lack it. 0: guest memory has it,
  * for the toolkit's window. */
 static int present_picture(const Nv2aPresent *p)

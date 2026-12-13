@@ -98,7 +98,8 @@ Nv2aPerfPace pace()
     return p;
 }
 
-// What keeps frames from coming faster. A held flip has time to spare.
+// What keeps frames from coming faster. A frame that waits in FLIP_STALL
+// has time to spare.
 const char *limit()
 {
     const double *p = s_now.phase;

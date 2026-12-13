@@ -295,7 +295,7 @@ int main(int argc, char **argv)
     run_on();
 #else
     /* Traps need the Windows page handler; elsewhere they stay off. */
-    check(xbox_Nv2aPgraphTrapOn() == 0, "traps are off on this host");
+    check(xbox_Nv2aPgraphTrapOn() == 0, "traps cannot be armed on this host");
     check(xbox_Nv2aPgraphRaise(TRAP_ADDR, TRAP_DATA) == 0, "the raise returns 0");
     xbox_Nv2aPgraphTrapWait();
     check(1, "the wait has nothing to wait for");

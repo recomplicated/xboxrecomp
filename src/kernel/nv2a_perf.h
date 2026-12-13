@@ -21,7 +21,7 @@ extern "C" {
 
 typedef enum {
     NV2A_PERF_TITLE = 0,        /* nothing to do: the title sent no more */
-    NV2A_PERF_HOLD,             /* a flip is held for its vblank */
+    NV2A_PERF_HOLD,             /* FLIP_STALL waits for the title */
     NV2A_PERF_WORK,
     NV2A_PERF_PIPELINES,        /* work to be done once and not in a frame: */
     NV2A_PERF_NEW_TEXTURES,     /* making a pipeline, making a texture */

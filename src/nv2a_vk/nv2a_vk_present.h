@@ -1,7 +1,7 @@
 /*
  * The Vulkan rasteriser's window output: each flip's picture is copied on the
- * card into one of a few images kept here, and a thread puts it in the window
- * on the vblank the flip is held for.
+ * card into one of a few images kept here, and a thread puts it in the
+ * window.
  *
  * All but the thread run on the executor's thread.
  */

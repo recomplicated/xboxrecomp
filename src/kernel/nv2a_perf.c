@@ -141,7 +141,7 @@ static void log_line(void)
     fprintf(stderr, "[PERF] %.1f fps over %.1f s: %.2f ms [%.2f %.2f], jitter %.2f, %u over"
             " 1.5 x %.2f; work %.2f: commands %.2f, draws %.2f, vertices %.2f, textures %.2f;"
             " once only: pipelines %.2f, new textures %.2f, worst %.2f, %u frames over 1 ms;"
-            " waits: title %.2f, flip hold %.2f, gpu %.2f, copying back %.2f; gpu %.2f",
+            " waits: title %.2f, flip stall %.2f, gpu %.2f, copying back %.2f; gpu %.2f",
             1000.0 / s.avg, s.ms / 1000.0, s.avg, s.lo, s.hi, s.jitter, s.hitches, s.target,
             s.phase[NV2A_PERF_WORK], s.part[NV2A_PERF_COMMANDS], s.part[NV2A_PERF_DRAWS],
             s.part[NV2A_PERF_VERTICES], s.part[NV2A_PERF_TEXTURES],
