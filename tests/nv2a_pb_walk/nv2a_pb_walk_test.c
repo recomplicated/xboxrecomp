@@ -3,22 +3,32 @@
  * and hands every method it meets to the executor, in order.
  *
  * The executor and the guest memory are stubbed: the memory is a small buffer
- * standing in for the contiguous window (physical address P is read at
- * 0x80000000 | P, as the walk does), and the executor records what it was
- * given. */
+ * standing in for the bottom of the contiguous window (physical address P is
+ * read at 0x80000000 | P, as the walk does), and the executor records what it
+ * was given. The last cases swap in a buffer at the window's top, followed by
+ * a page that faults, as the host memory past the window can. */
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
 
 #define MEM_BYTES 0x10000u
+#define RAM_BYTES 0x04000000u               /* the window: 64 MB */
+#define PAGE      0x1000u
 
 static uint8_t s_mem[MEM_BYTES];
+static uint8_t *s_top;                      /* physical RAM_BYTES - MEM_BYTES */
+static ptrdiff_t s_offset;
 
 ptrdiff_t xbox_GetMemoryOffset(void)
 {
-    return (ptrdiff_t)s_mem - (ptrdiff_t)0x80000000u;
+    return s_offset;
 }
 
 /* DMA_GET, as the walk publishes it. */
@@ -80,6 +90,28 @@ static int s_fail;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); s_fail = 1; } } while (0)
 
 static void put(uint32_t at, uint32_t w) { memcpy(s_mem + at, &w, 4); }
+static void put_top(uint32_t at, uint32_t w)
+{
+    memcpy(s_top + (at - (RAM_BYTES - MEM_BYTES)), &w, 4);
+}
+
+/* The top buffer, with a page after it that faults on any access. */
+static uint8_t *alloc_with_guard(void)
+{
+#ifdef _WIN32
+    DWORD old;
+    uint8_t *p = VirtualAlloc(NULL, MEM_BYTES + PAGE, MEM_RESERVE | MEM_COMMIT,
+                              PAGE_READWRITE);
+    if (!p || !VirtualProtect(p + MEM_BYTES, PAGE, PAGE_NOACCESS, &old))
+        return NULL;
+#else
+    uint8_t *p = mmap(NULL, MEM_BYTES + PAGE, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED || mprotect(p + MEM_BYTES, PAGE, PROT_NONE))
+        return NULL;
+#endif
+    return p;
+}
 
 /* increasing-method header: count words follow */
 static uint32_t hdr(uint32_t count, uint32_t subch, uint32_t method)
@@ -104,11 +136,15 @@ int main(void)
 {
 #ifdef _WIN32
     _putenv_s("RECOMP_PB_EXEC", "1");
-    _putenv_s("RECOMP_PB_WALK", "dma");
 #else
     setenv("RECOMP_PB_EXEC", "1", 1);
-    setenv("RECOMP_PB_WALK", "dma", 1);
 #endif
+    s_offset = (ptrdiff_t)s_mem - (ptrdiff_t)0x80000000u;
+    s_top = alloc_with_guard();
+    if (!s_top) {
+        printf("FAIL: no guarded buffer\n");
+        return 1;
+    }
 
     /* 0x100: two methods, then CALL 0x200 (one method, RETURN), one more
      * method, JUMP 0x400 (one method). PUT is the end of that. */
@@ -167,7 +203,23 @@ int main(void)
         CHECK(s_run_words == 10 && s_get_reg == at + 44);
         nv2a_pb_scan(at + 812);
         CHECK(s_run_words == 200 && s_run_sum == sum && s_n == n0 + 1);
+        CHECK(s_runs == 3);                                /* 10, 128, 62 */
         expect(n0, 0x17FC, 6);
+
+        /* One word alone, an increasing method's words and another
+         * subchannel's go to the executor one by one. */
+        title_sets_get(0x1400);
+        put(0x1400, 0x40000000u | hdr(1, 0, 0x1800)); put(0x1404, 1);
+        put(0x1408, hdr(2, 0, 0x1800)); put(0x140C, 2); put(0x1410, 3);
+        put(0x1414, 0x40000000u | hdr(2, 1, 0x1800));
+        put(0x1418, 4); put(0x141C, 5);
+        nv2a_pb_scan(0x1420);
+        CHECK(s_run_words == 200 && s_runs == 3 && s_n == n0 + 6);
+        expect(n0 + 1, 0x1800, 1);
+        expect(n0 + 2, 0x1800, 2);
+        expect(n0 + 3, 0x1804, 3);
+        expect(n0 + 5, 0x1800, 5);
+        CHECK(s_seen[n0 + 5].subch == 1);
         s_n = n0;
         title_sets_get(0x418);
     }
@@ -270,6 +322,57 @@ int main(void)
         nv2a_pb_scan(0xE0C);                               /* in step again */
         CHECK(s_n == n0 + 1);
         expect(n0, 0x0710, 61);
+    }
+
+    /* The ring wraps: the title wrote one method at the ring's end and a JUMP
+     * back to its start, then one method there. PUT is now below GET; the
+     * walk runs the first, follows the JUMP and runs the second. */
+    {
+        int n0 = s_n;
+
+        title_sets_get(0xF00);
+        put(0xF00, hdr(1, 0, 0x0720)); put(0xF04, 81);
+        put(0xF08, 0x0600u | 1u);                          /* JUMP 0x600 */
+        put(0x600, hdr(1, 0, 0x0724)); put(0x604, 82);
+        nv2a_pb_scan(0x608);
+        CHECK(s_n == n0 + 2);
+        expect(n0, 0x0720, 81);
+        expect(n0 + 1, 0x0724, 82);
+        CHECK(s_get_reg == 0x608);
+    }
+
+    /* The window's top, with the page past it faulting. */
+    s_offset = (ptrdiff_t)s_top - (ptrdiff_t)(0x80000000u + RAM_BYTES - MEM_BYTES);
+
+    /* A CALL to the window's last 16 bytes: one method and no RETURN, as
+     * when the walk reads data as commands. The walk stops at the window's
+     * end and snaps to PUT, instead of reading on into the page after it. */
+    {
+        const uint32_t seg = RAM_BYTES - 0x100u, sub = RAM_BYTES - 0x10u;
+        int n0 = s_n;
+
+        title_sets_get(seg);
+        put_top(seg, sub | 2u);                            /* CALL sub */
+        put_top(seg + 4, hdr(1, 0, 0x0100)); put_top(seg + 8, 7);
+        put_top(sub, hdr(1, 0, 0x0200)); put_top(sub + 4, 5);   /* no RETURN */
+        nv2a_pb_scan(seg + 12);
+        CHECK(s_n == n0 + 1);
+        expect(n0, 0x0200, 5);
+        CHECK(s_get_reg == seg + 12);
+    }
+
+    /* A CALL whose target is past the window (here its first byte, the
+     * page that faults) is not followed. */
+    {
+        const uint32_t seg = RAM_BYTES - 0x200u;
+        int n0 = s_n;
+
+        title_sets_get(seg);
+        put_top(seg, RAM_BYTES | 2u);                      /* CALL 0x04000000 */
+        put_top(seg + 4, hdr(1, 0, 0x0104)); put_top(seg + 8, 9);
+        nv2a_pb_scan(seg + 12);
+        CHECK(s_n == n0);
+        CHECK(s_get_reg == seg + 12);
     }
 
     if (!s_fail)
