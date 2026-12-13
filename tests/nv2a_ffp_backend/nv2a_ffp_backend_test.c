@@ -31,27 +31,8 @@
 static uint8_t s_mem[MEM_BYTES];
 
 /* ---- what the executor expects the runtime to provide ------------------ */
-ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)s_mem; }
-uint32_t g_xbox_image_lo, g_xbox_image_hi;
-uint32_t g_xbox_stack_base, g_xbox_stack_size;   /* #189 made the stack placement runtime state */
-uint32_t xbox_ContiguousAllocatedBytes(void) { return 0; }
-/* Memory model 2 is off here. */
-int xbox_mem2_phys_to_guest(uint32_t pa, uint32_t *va) { (void)pa; (void)va; return 0; }
-int xbox_mem2_arena_has(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; return 0; }
-void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
-void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
-int nv2a_pb_dma_walk(void) { return 1; }             /* RECOMP_PB_WALK=dma: 0x0310 is latched */
-void xbox_FramebufferWindowStart(void) {}
-void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
-void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
-uint32_t xbox_VblankCount(void) { return 0; }
-uint64_t xbox_HostNowNs(void) { return 0; }
-/* The software-method trap: never raised here. */
-int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
-void xbox_Nv2aPgraphTrapWait(void) { }
-void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param) { (void)method; (void)param; }
-int xbox_Nv2aFlipStall(void) { return 0; }
-/* D3D's far-fence event (software method 5): no title events here. */
+#define NV2A_STUBS_OWN_REGS
+#include "../common/nv2a_exec_stubs.h"
 
 /* The registers the executor reads: PGRAPH 0x400B10, and one graphics object
  * as a title's D3D sets it up. PFIFO 0x2210 places a 4 KB object table at

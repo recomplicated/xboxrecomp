@@ -24,27 +24,10 @@ static unsigned s_present_count, s_windows;
     fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); s_fail = 1; \
 } } while (0)
 
-ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)s_mem; }
-uint32_t g_xbox_image_lo, g_xbox_image_hi;
-uint32_t g_xbox_stack_base, g_xbox_stack_size;
-uint32_t xbox_ContiguousAllocatedBytes(void) { return 0; }
-/* Memory model 2 is off here. */
-int xbox_mem2_phys_to_guest(uint32_t pa, uint32_t *va) { (void)pa; (void)va; return 0; }
-int xbox_mem2_arena_has(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; return 0; }
-void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
-void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
-int nv2a_pb_dma_walk(void) { return 1; }
+#define NV2A_STUBS_OWN_START
+#define NV2A_STUBS_OWN_PRESENT
+#include "../common/nv2a_exec_stubs.h"
 void xbox_FramebufferWindowStart(void) { s_windows++; }
-void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
-uint32_t xbox_VblankCount(void) { return 0; }
-uint64_t xbox_HostNowNs(void) { return 0; }
-/* The software-method trap: never raised here. */
-int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
-void xbox_Nv2aPgraphTrapWait(void) { }
-void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param) { (void)method; (void)param; }
-int xbox_Nv2aFlipStall(void) { return 0; }
-/* D3D's far-fence event (software method 5): no title events here. */
-volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset) { (void)offset; return NULL; }
 
 void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch)
 {

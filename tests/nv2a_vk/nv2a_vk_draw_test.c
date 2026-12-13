@@ -60,10 +60,12 @@ static int s_fail;
     fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); s_fail = 1; \
 } } while (0)
 
-ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)s_base; }
-uint32_t g_xbox_image_lo, g_xbox_image_hi;
-uint32_t g_xbox_stack_base, g_xbox_stack_size;
-uint32_t xbox_ContiguousAllocatedBytes(void) { return 0; }
+#define NV2A_STUBS_MEM s_base
+#define NV2A_STUBS_OWN_PHYS
+#define NV2A_STUBS_OWN_PRESENT
+#define NV2A_STUBS_OWN_CLOCK
+#define NV2A_STUBS_OWN_REGS
+#include "../common/nv2a_exec_stubs.h"
 int xbox_mem2_phys_to_guest(uint32_t pa, uint32_t *va)
 {
     if (!pa || pa >= MEM_BYTES)
@@ -80,9 +82,6 @@ int xbox_ContiguousViews(void **window, void **tiled, size_t *tiled_bytes,
     *tiled_bytes = *bytes = WINDOW_BYTES;
     return s_spare != NULL;
 }
-int xbox_mem2_arena_has(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; return 0; }
-void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
-void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
 static unsigned s_windowed;                      /* from guest memory */
 void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch)
 {
@@ -90,9 +89,6 @@ void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch)
     s_windowed++;
 }
 void recomp_exit_hook_run(const char *why) { (void)why; }
-int nv2a_pb_dma_walk(void) { return 1; }
-void xbox_FramebufferWindowStart(void) {}
-void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
 static volatile unsigned s_vblanks;
 uint32_t xbox_VblankCount(void) { return s_vblanks; }
 static int s_wide;
@@ -158,10 +154,6 @@ uint32_t nv2a_hook_palette_snapshot(uint8_t rgb[256 * 3])
 }
 static uint64_t s_clock;
 uint64_t xbox_HostNowNs(void) { return s_clock += 1000; }
-int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
-void xbox_Nv2aPgraphTrapWait(void) { }
-void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param) { (void)method; (void)param; }
-int xbox_Nv2aFlipStall(void) { return 0; }
 /* PFIFO's hash table register (0: at RAMIN, 4 KB) and RAMIN, for test_blits's
  * objects. */
 #define RAMIN 0x700000u
