@@ -40,6 +40,7 @@ One per stage, in the order you run them.
 
 - [Memory Layout Reproduction](technical/memory-layout.md) — CreateFileMapping, mirror views, and address space tricks
 - [Xbox Kernel Replacement](technical/kernel-replacement.md) — Mapping Xbox kernel ordinals to Win32, and the gotchas
+- [Flip Completion](technical/flip-completion.md) — A plan, not yet built: one model of how a frame ends (the title's own D3D, the toolkit as hardware), its protocol, its tests and what is removed
 - [One Guest CPU](technical/one-guest-cpu.md) — Every guest thread, DPC and interrupt routine on one virtual CPU, as on the console: how it works, known limits, what a game adds
 
 ### Graphics
