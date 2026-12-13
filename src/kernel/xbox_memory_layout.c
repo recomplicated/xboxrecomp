@@ -1274,7 +1274,7 @@ static void framebuffer_probe_tick(void)
 
 /* The PFB flush kick (NV2A_ACK above), which D3D's KickOff waits on. */
 #define NV2A_ACK_PFB_FLUSH          0x100410u
-/* The vblank's two status bits, which the vblank-ack thread owns. */
+/* The vblank's status bits, which the title's acknowledgement clears. */
 #define NV2A_ACK_PMC_INTR_0         0x000100u
 #define NV2A_ACK_PMC_INTR_PCRTC     (1u << 24)
 #define NV2A_ACK_PCRTC_INTR_0       0x600100u
@@ -1305,28 +1305,19 @@ static void nv2a_ack_busy_bits(int flip_held)
         uint32_t mask = NV2A_ACK[i].busy_mask;
         if (flip_held && NV2A_ACK[i].offset == NV2A_ACK_PFB_FLUSH)
             continue;
-        /* Once the vblank is delivered its two bits belong to the
-         * vblank-ack thread (kernel_bridge.c), which clears them on the
-         * DPC's ack. Cleared here too, a pass that landed between the
-         * vblank and the DPC's read of PMC_INTR_0 took the vblank away
-         * from the DPC: no ack, no count, and the title's present at
-         * vblank slipped a frame. */
-        if (xbox_VblankAckHeld()) {
-            if (NV2A_ACK[i].offset == NV2A_ACK_PMC_INTR_0)
-                mask &= ~NV2A_ACK_PMC_INTR_PCRTC;
-            else if (NV2A_ACK[i].offset == NV2A_ACK_PCRTC_INTR_0)
-                mask &= ~NV2A_ACK_PCRTC_INTR_VBLANK;
-        }
-        /* With software-method traps on, PGRAPH_INTR is write-1-to-clear
-         * and only a trap sets it: its bits are the title's to acknowledge.
-         * (A write here would fault on its read-only page, too.) */
+        /* With software-method traps armed, PGRAPH_INTR and PCRTC_INTR
+         * are write-1-to-clear and only a trap or a vblank sets them: their
+         * bits, and their lines in PMC_INTR_0, are the title's to
+         * acknowledge. (A write here would fault on their read-only pages,
+         * too.) */
         if (g_pgraph_trap_on > 0) {
-            if (NV2A_ACK[i].offset == NV2A_ACK_PGRAPH_INTR)
+            if (NV2A_ACK[i].offset == NV2A_ACK_PGRAPH_INTR
+                    || NV2A_ACK[i].offset == NV2A_ACK_PCRTC_INTR_0)
                 continue;
             if (NV2A_ACK[i].offset == NV2A_ACK_PMC_INTR_0)
-                mask &= ~NV2A_ACK_PMC_INTR_PGRAPH;
+                mask &= ~(NV2A_ACK_PMC_INTR_PGRAPH | NV2A_ACK_PMC_INTR_PCRTC);
         }
-        /* Interlocked: the vblank-ack thread and the guest change other
+        /* Interlocked: the vblank and the guest change other
          * bits of the same word meanwhile. */
         if (*r & mask) {
             InterlockedAnd((volatile LONG *)r, (LONG)~mask);
@@ -1731,7 +1722,7 @@ static LONG pcrtc_write_veh(PEXCEPTION_POINTERS ep)
 }
 
 /* The vblank: PCRTC_INTR's bit latched and the line raised. 0 when the page
- * is not kept (traps off), and the caller sets the bits itself. */
+ * is not kept (traps could not be armed). */
 int xbox_Nv2aVblankLatch(void)
 {
     DWORD old;

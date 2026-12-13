@@ -1356,44 +1356,13 @@ void xbox_SetVideoWidescreen(int on);
  * in templates/runtime/recomp_types.h for generated code. */
 void xbox_Cpuid(uint32_t leaf, uint32_t subleaf, uint32_t out[4]);
 /* RECOMP_VBLANK's mode (kernel_bridge.c): off when unset, empty or "0",
- * otherwise the display mode's schedule with the vblank-ack thread. Pure, for
- * tests/vblank_ack. */
+ * otherwise the display mode's schedule. Pure, for tests/vblank_mode. */
 enum { XBOX_VBLANK_OFF, XBOX_VBLANK_PACED };
 int xbox_VblankMode(const char *env);
 
-/* One vblank's acknowledgement (kernel_bridge.c, the vblank-ack thread):
- * waits for the DPC's write of the PCRTC_INTR_0 vblank bit and clears it and
- * PMC_INTR_0's PCRTC bit. Yields for 2 ms, then waits on `rearm` in 1 ms
- * steps, and past a second in 16 ms ones, for as long as the PMC bit is up.
- * While *tick_busy is set the PCRTC bit is a vblank being raised, not an
- * ack, and is left. late_ms is how late a late ack came. Not static so
- * tests/vblank_ack can drive it against plain words. */
-enum { XBOX_VBL_ACK_ON_TIME, XBOX_VBL_ACK_LATE, XBOX_VBL_ACK_REARMED,
-       XBOX_VBL_ACK_NONE };
-int xbox_VblankAckWait(volatile uint32_t *pcrtc_intr, volatile uint32_t *pmc_intr,
-                       volatile LONG *tick_busy, HANDLE rearm, long *late_ms);
-/* One vblank's status bits (kernel_bridge.c, kernel_vblank_raise): latches
- * PMC_INTR_0's PCRTC bit and returns whether the NV2A's interrupt line goes
- * up. With PMC_INTR_EN_0 at 0 (the XDK ISR's mask while its DPC is queued or
- * running) it stays down: 0, PCRTC_INTR_0 and *tick_busy are left, and no
- * ISR is to be posted. Otherwise 1, with PCRTC_INTR_0's bit and *tick_busy
- * set for the ISR. Not static so tests/vblank_ack can drive it. */
-int xbox_VblankRaiseBits(volatile uint32_t *pcrtc_intr, volatile uint32_t *pmc_intr,
-                         volatile uint32_t *pmc_intr_en, volatile LONG *tick_busy);
-/* The bits half of arming the vblank ack watch (kernel_bridge.c): with
- * `raised` (this tick set PCRTC_INTR_0's vblank bit for the ISR) the bit is
- * cleared, then *tick_busy is dropped. A masked tick passes 0: it set no
- * PCRTC bit, so one that is up is the DPC's ack, and it is left for the
- * watch. Not static so tests/vblank_ack can drive it. */
-void xbox_VblankArmBits(volatile uint32_t *pcrtc_intr, volatile LONG *tick_busy,
-                        int raised);
-/* Whether the nv2a-ack thread should leave PMC_INTR_0's PCRTC bit and
- * PCRTC_INTR_0's vblank bit to the vblank-ack thread: it runs, and an ack
- * has come (or a vblank is being raised) within the last second. */
-int xbox_VblankAckHeld(void);
-/* With software-method traps on PCRTC_INTR is write-1-to-clear
- * (xbox_memory_layout.c): latches the vblank's bit and raises its line, and
- * returns 1. 0: traps off, and the vblank bits are the ack watch's. */
+/* The vblank (xbox_memory_layout.c): latches PCRTC_INTR's bit, which is
+ * write-1-to-clear, and raises its line in PMC_INTR_0; 1. 0 where the
+ * register pages are not kept (traps could not be armed). */
 int xbox_Nv2aVblankLatch(void);
 
 #ifdef __cplusplus

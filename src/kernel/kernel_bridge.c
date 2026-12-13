@@ -3169,190 +3169,18 @@ static long long kernel_clock_ms(void)
            + (long long)(now.QuadPart % freq.QuadPart) * 1000 / freq.QuadPart;
 }
 
-/* The vblank acknowledgement, done when the guest gives it.
- *
- * PMC_INTR_0 and PCRTC_INTR_0 are write-1-to-clear. An XDK vblank DPC reads
- * PMC_INTR_0 to see what is pending, acks with PCRTC_INTR_0 = 1, and then
- * spins until PMC_INTR_0 shows PCRTC clear. Against plain RAM
- * only the nv2a-ack thread cleared that bit, once per pass. At Sleep(0) that
- * was immediate. At Sleep(1), with the push-buffer executor making each pass
- * take milliseconds, every vblank held the timer thread for the rest of a
- * pass: 35-43% of a core under Proton, 6.5% on macOS.
- *
- * So after the ISR, PCRTC_INTR_0's vblank bit is taken down (the ISR
- * has read it) and PMC's is left up for the DPC. This thread then waits for
- * the DPC's ack write, the bit coming back, and clears both. It blocks on an
- * event between vblanks.
- *
- * It used to give up after 2 ms. The DPC is queued, though, and the timer
- * thread runs it only once the one-CPU gate is free, so whenever a title
- * thread sat at DISPATCH across the vblank the DPC came late, acked into a
- * window nobody watched any more, and spun at DISPATCH until the nv2a-ack
- * pass came round. With a heavy push buffer a pass is hundreds of
- * milliseconds: the D3D vblank DPC then held the timer thread for a quarter
- * of the time, vblanks slowed to 45 Hz and audio streaming starved. So after
- * the first 2 ms of yielding the watch goes on at 1 ms waits, and past a
- * second at 16 ms ones, for as long as PMC_INTR_0's PCRTC bit is up: until
- * the ack comes, the next vblank re-arms it, or the bit goes down some other
- * way (the nv2a-ack backstop, xbox_VblankAckHeld).
- *
- * While the timer thread is between setting the two bits and the ISR's
- * return (tick_busy), PCRTC_INTR_0's bit is the new vblank, not an ack:
- * taking it then would ack the vblank before the ISR saw it. The bits are
- * changed with interlocked operations, since the guest and the nv2a-ack
- * thread write the same words. */
-enum { VBL_ACK_FAST_MS = 2, VBL_ACK_LATE_MS = 1000, VBL_ACK_SLOW_STEP_MS = 16 };
+/* The vblank's status bits are the hardware's: PCRTC_INTR_0 is
+ * write-1-to-clear and PMC_INTR_0's PCRTC bit follows it
+ * (xbox_Nv2aVblankLatch), so the title's own acknowledgement, in its
+ * interrupt routine or in a DPC that then spins on PMC_INTR_0, takes the
+ * vblank down at that write. */
 
-int xbox_VblankAckWait(volatile uint32_t *pcrtc_intr, volatile uint32_t *pmc_intr,
-                       volatile LONG *tick_busy, HANDLE rearm, long *late_ms)
-{
-    long long start = kernel_clock_ms(), now = start;
-
-    *late_ms = 0;
-    for (;;) {
-        DWORD step;
-
-        if (!*tick_busy && (*pcrtc_intr & NV2A_PCRTC_INTR_VBLANK)) {
-            InterlockedAnd((volatile LONG *)pcrtc_intr,
-                           (LONG)~NV2A_PCRTC_INTR_VBLANK);
-            InterlockedAnd((volatile LONG *)pmc_intr,
-                           (LONG)~NV2A_PMC_INTR_PCRTC);
-            if (now - start <= VBL_ACK_FAST_MS)
-                return XBOX_VBL_ACK_ON_TIME;
-            *late_ms = (long)(now - start);
-            return XBOX_VBL_ACK_LATE;
-        }
-        if (!*tick_busy && !(*pmc_intr & NV2A_PMC_INTR_PCRTC))
-            return XBOX_VBL_ACK_NONE;   /* nobody is waiting on it */
-        if (now - start <= VBL_ACK_FAST_MS) {
-            SwitchToThread();
-            now = kernel_clock_ms();
-            continue;
-        }
-        step = now - start <= VBL_ACK_LATE_MS ? 1 : VBL_ACK_SLOW_STEP_MS;
-        if (WaitForSingleObject(rearm, step) == WAIT_OBJECT_0) {
-            /* The next vblank: it is that one's ack now. */
-            return XBOX_VBL_ACK_REARMED;
-        }
-        now = kernel_clock_ms();
-    }
-}
-
-static HANDLE g_vbl_ack_event;
-/* Vblanks whose ack never came: the bit was left for the next one. Acks
- * that came after the 2 ms yield, and the latest of them. Reported, and
- * reset, on the 600-vblank line. */
-static volatile LONG g_vbl_ack_giveups;
-static volatile LONG g_vbl_ack_late, g_vbl_ack_late_max;
-/* Vblanks the ISR declined: with the XDK ISR, ones that came while its DPC
- * had the interrupt masked. */
+/* Vblanks no ISR was called for, or whose ISR declined them: with the XDK
+ * ISR, ones that came while its DPC had the interrupt masked. */
 static volatile LONG g_vbl_declined;
-/* Set by the timer thread from just before it raises the vblank bits until
- * the ISR has returned and the watch is re-armed. */
+/* Up from the vblank's post until its ISR has returned: a later tick while
+ * it is pending only counts, as a latched line coalesces. */
 static volatile LONG g_vbl_tick_busy;
-/* When the vblank-ack thread last saw the PCRTC bit acked or down: the low
- * 32 bits of kernel_clock_ms(), compared by unsigned difference. */
-static volatile LONG g_vbl_ack_seen_ms;
-
-static DWORD WINAPI kernel_vblank_ack_thread(LPVOID unused)
-{
-    int r = XBOX_VBL_ACK_ON_TIME;
-
-    (void)unused;
-    for (;;) {
-        long late_ms;
-
-        if (r != XBOX_VBL_ACK_REARMED)
-            WaitForSingleObject(g_vbl_ack_event, INFINITE);
-        r = xbox_VblankAckWait(
-            &BRIDGE_MEM32(XBOX_NV2A_REG_BASE + NV2A_PCRTC_INTR_0),
-            &BRIDGE_MEM32(XBOX_NV2A_REG_BASE + NV2A_PMC_INTR_0),
-            &g_vbl_tick_busy, g_vbl_ack_event, &late_ms);
-        if (r != XBOX_VBL_ACK_REARMED)
-            InterlockedExchange(&g_vbl_ack_seen_ms, (LONG)(uint32_t)kernel_clock_ms());
-        if (r == XBOX_VBL_ACK_LATE) {
-            InterlockedIncrement(&g_vbl_ack_late);
-            if (late_ms > g_vbl_ack_late_max)
-                InterlockedExchange(&g_vbl_ack_late_max, late_ms);
-        } else if (r != XBOX_VBL_ACK_ON_TIME) {
-            InterlockedIncrement(&g_vbl_ack_giveups);
-        }
-    }
-    return 0;
-}
-
-static volatile LONG g_vbl_ack_owned;
-/* PCRTC_INTR is write-1-to-clear (xbox_Nv2aVblankLatch): the title's own
- * write takes the vblank down, so there is no ack to watch for. */
-static volatile LONG g_vbl_w1c;
-
-/* The nv2a-ack thread's backstop. While the vblank-ack thread runs it owns
- * the two vblank bits, and nv2a-ack leaves them, unless no ack has come for
- * VBL_ACK_LATE_MS with no vblank being raised: then the guest is not acking
- * the XDK way (or its ack was lost), and nv2a-ack clears them each pass as it
- * did before the watch, so a DPC spinning on PMC_INTR_0 is let go. */
-int xbox_VblankAckHeld(void)
-{
-    if (g_vbl_w1c)
-        return 1;                   /* the bits are the title's to clear */
-    if (!g_vbl_ack_owned)
-        return 0;
-    if (g_vbl_tick_busy)
-        return 1;
-    return (uint32_t)kernel_clock_ms() - (uint32_t)g_vbl_ack_seen_ms
-           <= VBL_ACK_LATE_MS;
-}
-
-void xbox_VblankArmBits(volatile uint32_t *pcrtc_intr, volatile LONG *tick_busy,
-                        int raised)
-{
-    if (raised)
-        InterlockedAnd((volatile LONG *)pcrtc_intr, (LONG)~NV2A_PCRTC_INTR_VBLANK);
-    InterlockedExchange(tick_busy, 0);
-}
-
-/* Under an INIT_ONCE: on the ungated path a holder-run vblank and the timer
- * thread's can arm the first one together, and each would make an event and
- * a thread. FALSE leaves it to the next vblank to try again. */
-static INIT_ONCE g_vbl_ack_once = INIT_ONCE_STATIC_INIT;
-
-static BOOL CALLBACK kernel_vblank_ack_init(PINIT_ONCE o, PVOID p, PVOID *c)
-{
-    HANDLE t;
-
-    (void)o; (void)p; (void)c;
-    g_vbl_ack_event = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (!g_vbl_ack_event)
-        return FALSE;
-    InterlockedExchange(&g_vbl_ack_seen_ms, (LONG)(uint32_t)kernel_clock_ms());
-    t = CreateThread(NULL, 0, kernel_vblank_ack_thread, NULL, 0, NULL);
-    if (!t) {
-        CloseHandle(g_vbl_ack_event);
-        g_vbl_ack_event = NULL;
-        return FALSE;
-    }
-    CloseHandle(t);
-    InterlockedExchange(&g_vbl_ack_owned, 1);
-    return TRUE;
-}
-
-/* Arm the ack watch for the next ack. raised: this tick set PCRTC_INTR_0's
- * bit (the ISR ran, or declined), and the bit is taken down with tick_busy.
- * A masked tick set no PCRTC bit, so one that is up is the DPC's ack and is
- * left for the watch: an XDK DPC writes its ack once and then spins on
- * PMC_INTR_0, and wiping that write left it spinning, every guest raise
- * blocked behind it, until the nv2a-ack backstop a second later. */
-static void kernel_vblank_arm(int raised)
-{
-    if (!InitOnceExecuteOnce(&g_vbl_ack_once, kernel_vblank_ack_init, NULL, NULL)) {
-        InterlockedExchange(&g_vbl_tick_busy, 0);
-        return;
-    }
-    xbox_VblankArmBits(&BRIDGE_MEM32(XBOX_NV2A_REG_BASE + NV2A_PCRTC_INTR_0),
-                       &g_vbl_tick_busy, raised);
-    SetEvent(g_vbl_ack_event);
-}
-
 
 /* RECOMP_VBLANK: unset, empty or 0, no vblanks (0 is off as it is for
  * RECOMP_FLIP_PACING, so an A/B run's RECOMP_VBLANK=0 really is off). Any
@@ -3406,12 +3234,8 @@ static void kernel_vblank_count(long long now)
     qlast = q;
     if (++total % 600 == 0) {
         fprintf(stderr, "  [NV2A] vblank %llu: last 600 in %lld ms,"
-                " gap %.1f-%.1f ms, ack give-ups %ld, late acks %ld"
-                " (max %ld ms), declined %ld\n",
+                " gap %.1f-%.1f ms, declined %ld\n",
                 total, last_ms ? now - last_ms : 0, gap_min, gap_max,
-                (long)InterlockedExchange(&g_vbl_ack_giveups, 0),
-                (long)InterlockedExchange(&g_vbl_ack_late, 0),
-                (long)InterlockedExchange(&g_vbl_ack_late_max, 0),
                 (long)InterlockedExchange(&g_vbl_declined, 0));
         fflush(stderr);
         xbox_IrqReport();
@@ -3432,18 +3256,7 @@ static void kernel_vblank_deliver(void)
     static unsigned n;
     int claimed = kernel_call_isr(NV2A_VECTOR);
 
-    /* Armed for a declined vblank too. The XDK ISR masks PMC_INTR_EN_0
-     * and queues its DPC, which unmasks when it is done; until then
-     * every vblank finds the mask down and is declined, but its status
-     * bit stays latched in PMC_INTR_0, as on hardware. The DPC, run late,
-     * then sees it, acks it and spins on it --
-     * and with the watch armed only on a claim, nothing cleared it
-     * until the nv2a-ack pass, hundreds of milliseconds under a heavy
-     * push buffer. */
-    if (claimed >= 0 && !g_vbl_w1c)
-        kernel_vblank_arm(1);
-    else
-        InterlockedExchange(&g_vbl_tick_busy, 0);
+    InterlockedExchange(&g_vbl_tick_busy, 0);
     if (claimed == 0)
         InterlockedIncrement(&g_vbl_declined);
     if (n++ < 3) {
@@ -3463,30 +3276,11 @@ static void kernel_vblank_on_holder(void)
 
 /* The NV2A asserts its interrupt line only while PMC_INTR_EN_0 is on. The
  * XDK ISR clears it before it queues its DPC and the DPC sets it again
- * last, so a vblank inside that window latches PMC_INTR_0's bit and calls
- * no ISR. It used to be posted regardless. A vblank posted to a gate holder
- * keeps tick_busy up until the holder's next safe point, and while it is up
- * the DPC's ack is not taken. When the holder is itself running the D3D
- * DPC (drained at a guest raise or lower, kernel_hal.c dpc_run_here) that
- * DPC spins on PMC_INTR_0 with no safe point in the loop: the ISR never
- * runs, tick_busy never drops, and the ack never comes. A title hung so
- * within minutes of boot. */
-int xbox_VblankRaiseBits(volatile uint32_t *pcrtc_intr, volatile uint32_t *pmc_intr,
-                         volatile uint32_t *pmc_intr_en, volatile LONG *tick_busy)
-{
-    /* Interlocked read: the enable is the holder's ISR and DPC writing. */
-    if (!InterlockedCompareExchange((volatile LONG *)pmc_intr_en, 0, 0)) {
-        InterlockedOr((volatile LONG *)pmc_intr, (LONG)NV2A_PMC_INTR_PCRTC);
-        return 0;
-    }
-    InterlockedExchange(tick_busy, 1);
-    InterlockedOr((volatile LONG *)pcrtc_intr, (LONG)NV2A_PCRTC_INTR_VBLANK);
-    InterlockedOr((volatile LONG *)pmc_intr, (LONG)NV2A_PMC_INTR_PCRTC);
-    return 1;
-}
-
-/* Raise one vblank: the PCRTC and PMC bits, then the ISR, then the ack
- * watch. */
+ * last, so a vblank inside that window latches its bits and calls no ISR:
+ * posted regardless, to a holder running that DPC's spin on PMC_INTR_0 with
+ * no safe point in it, the ISR never ran and a title hung within minutes
+ * of boot. */
+/* Raise one vblank: the PCRTC and PMC bits, then the ISR. */
 static void kernel_vblank_raise(void)
 {
     if (!xbox_GetConnectedInterrupt(NV2A_VECTOR))
@@ -3503,38 +3297,20 @@ static void kernel_vblank_raise(void)
         return;
     }
 
-    if (xbox_Nv2aVblankLatch()) {
-        /* Latched whatever PMC_INTR_EN_0 says; masked, no ISR is called
-         * and the bit waits for whoever has the mask down. */
-        InterlockedExchange(&g_vbl_w1c, 1);
-        if (!InterlockedCompareExchange((volatile LONG *)&BRIDGE_MEM32(
-                XBOX_NV2A_REG_BASE + NV2A_PMC_INTR_EN_0), 0, 0)) {
-            InterlockedIncrement(&g_vbl_declined);
-            return;
-        }
-        InterlockedExchange(&g_vbl_tick_busy, 1);
-        xbox_IrqPost(XBOX_IRQ_VBLANK);
+    /* Latched whatever PMC_INTR_EN_0 says. Not at all where the register
+     * pages are not kept (traps could not be armed): no vblank there. */
+    if (!xbox_Nv2aVblankLatch())
         return;
-    }
-
-    if (!xbox_VblankRaiseBits(
-            &BRIDGE_MEM32(XBOX_NV2A_REG_BASE + NV2A_PCRTC_INTR_0),
-            &BRIDGE_MEM32(XBOX_NV2A_REG_BASE + NV2A_PMC_INTR_0),
-            &BRIDGE_MEM32(XBOX_NV2A_REG_BASE + NV2A_PMC_INTR_EN_0),
-            &g_vbl_tick_busy)) {
-        /* Masked: what a declined delivery leaves, without the ISR, which
-         * would decline it, and without touching PCRTC_INTR_0, which this
-         * tick did not set. */
-        kernel_vblank_arm(0);
+    if (!InterlockedCompareExchange((volatile LONG *)&BRIDGE_MEM32(
+            XBOX_NV2A_REG_BASE + NV2A_PMC_INTR_EN_0), 0, 0)) {
         InterlockedIncrement(&g_vbl_declined);
         return;
     }
+    InterlockedExchange(&g_vbl_tick_busy, 1);
 
     /* Never waits (this is the frame clock). The ISR is posted to the CPU
-     * and runs at the holder's next safe point:
-     * tick_busy stays up until then, since until the ISR has run
-     * PCRTC_INTR_0's bit is this vblank, not an ack. A later tick while it
-     * is pending only advances the counter, as a latched line coalesces. */
+     * and runs at the holder's next safe point. A later tick while it is
+     * pending only advances the counter, as a latched line coalesces. */
     xbox_IrqPost(XBOX_IRQ_VBLANK);
 }
 

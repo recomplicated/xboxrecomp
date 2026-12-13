@@ -67,13 +67,11 @@ NOT_STANDALONE = {"d3d8_smoke"}
 # cpu_one's settle check ("the set waited for its waiter to come back")
 # failed 1 run in 24 with 24 copies at once on 16 cores, the same before
 # and after stage 8: the 3 ms catch moves the CPU on during the settle.
-# vblank_ack's DPC checks allow 20 ms of wall time: 5 runs in 10 failed
-# beside 16 busy processes on 16 cores, none in 10 alone.
 # host_timer_until's wake checks allow 100 ms (400 of them) and more: never
 # seen to fail beside the rest, and here as a test of the same kind.
 # kernel_tick_count reads the tick in a spin for 50 ms and wants 25 values:
 # 1 run in 5 failed with every project's tests at once, none in 20 alone.
-TIMED = {"cpu_one", "host_timer_until", "vblank_ack", "kernel_tick_count"}
+TIMED = {"cpu_one", "host_timer_until", "kernel_tick_count"}
 # Tests that keep their compiled pipelines in a file of their own
 # (RECOMP_NV2A_VK_PIPELINE_CACHE) run once untimed first wherever that file
 # is missing or older than the test exe: with no pipelines anywhere,
