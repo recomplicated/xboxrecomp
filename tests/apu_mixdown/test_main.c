@@ -1,7 +1,8 @@
-/* mcpx_apu_dsp_frame must mix down every bin the guest routed to, not the
- * first two. See README.md for the measurement that found this.
+/* With no effects chain loaded, mcpx_apu_dsp_frame mixes down every bin the
+ * guest routed to, not the first two: a title's positional voices on send
+ * bins 6-10 are heard.
  *
- * Run with: ctest --test-dir <build>   (two arms; see CMakeLists.txt) */
+ * Run with: ctest --test-dir <build> */
 #include "apu_state.h"
 
 #include <stdio.h>
@@ -12,17 +13,14 @@
 void *recomp_lookup(unsigned long address) { (void)address; abort(); }
 void *recomp_lookup_manual(unsigned long address) { (void)address; abort(); }
 
-/* The bins a title's 3D positional voices actually land in, from JSRF's own
- * V0BIN..V3BIN. 6 and 8 are even (left), 7 and 9 odd (right), so a mixdown
- * that preserves the guest's stereo pairing puts signal on both channels. */
+/* Send bins a title's positional voices use. 6 and 8 are even (left), 7 and
+ * 9 odd (right), so a mixdown that keeps the guest's stereo pairing puts
+ * signal on both channels. */
 #define EFFECT_BIN_LO 6
 #define EFFECT_BIN_HI 10
 
 int main(void)
 {
-    const char *expect_env = getenv("RECOMP_TEST_MIXDOWN_EXPECT");
-    const int expect_heard = expect_env ? atoi(expect_env) : 1;
-
     /* Zeroed is deliberately enough: ram_ptr NULL makes dsp_ack_frame return
      * before it touches guest memory, and monitor.point 0 is MON_AC97, which
      * is not MON_VP, so the mixdown runs. */
@@ -45,31 +43,16 @@ int main(void)
         if (d->monitor.frame_buf[i][1]) nonzero_right = 1;
     }
 
-    if (expect_heard) {
-        if (!nonzero_left || !nonzero_right) {
-            fprintf(stderr,
-                    "FAIL: signal in bins %d..%d did not reach the frame "
-                    "buffer (left=%d right=%d). Every 3D voice a title plays "
-                    "is being discarded.\n",
-                    EFFECT_BIN_LO, EFFECT_BIN_HI, nonzero_left, nonzero_right);
-            free(d);
-            return 1;
-        }
-        puts("PASS: bins above 1 reach the output on both channels.");
-    } else {
-        /* The negative control. Without it, a mixdown that ignored its own
-         * switch would pass the arm above and silently reintroduce nothing. */
-        if (nonzero_left || nonzero_right) {
-            fprintf(stderr,
-                    "FAIL: RECOMP_APU_MIXDOWN_ALL=0 still mixed bins above 1 "
-                    "(left=%d right=%d), so the on arm proves nothing.\n",
-                    nonzero_left, nonzero_right);
-            free(d);
-            return 1;
-        }
-        puts("PASS: with the switch off the same signal is discarded, "
-             "which is the behaviour this change replaces.");
+    if (!nonzero_left || !nonzero_right) {
+        fprintf(stderr,
+                "FAIL: signal in bins %d..%d did not reach the frame "
+                "buffer (left=%d right=%d). Every voice a title sends there "
+                "is being discarded.\n",
+                EFFECT_BIN_LO, EFFECT_BIN_HI, nonzero_left, nonzero_right);
+        free(d);
+        return 1;
     }
+    puts("PASS: bins above 1 reach the output on both channels.");
 
     free(d);
     return 0;

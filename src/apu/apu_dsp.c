@@ -5,13 +5,8 @@
  * processing (reverb, chorus, etc.) and final output encoding. The full
  * DSP is ~3000 lines of DSP56300 emulation code.
  *
- * For initial audio, we bypass the DSP entirely:
- * - VP mixbins are passed directly to the EP output
- * - GP effects processing is skipped
- * - The EP just copies mixbin 0/1 (front L/R) to the monitor buffer
- *
- * This gives us basic voice playback without effects. The DSP can be
- * connected later for reverb, EQ, and other processing.
+ * No DSP is emulated. The GP's effects run as C translated from the title's
+ * effects image (apu_gp.c); the EP's stereo mixdown is done here in C.
  *
  * Copyright (c) 2012 espes
  * Copyright (c) 2019-2025 Matt Borgerson
@@ -23,6 +18,7 @@
  */
 
 #include "apu_state.h"
+#include "apu_gp.h"
 #include "fpconv.h"
 
 #include <stdlib.h>
@@ -67,6 +63,7 @@ static int s_dsp_ack_count = -1;
 static int s_dsp_ack_auto;                /* =auto: derive from GPSADDR */
 static uint32_t s_dsp_ack_auto_page;      /* the page last reported */
 static volatile int s_gp_in_reset;        /* last GPRST write held the GP */
+static int s_gp_reset_pending;            /* the effects runtime to start over */
 
 static void dsp_ack_init(void)
 {
@@ -99,21 +96,6 @@ static void dsp_ack_init(void)
                 s_dsp_ack_count, s_dsp_ack[0]);
 }
 
-/* SUM EVERY MIXBIN THE GUEST ROUTED TO, NOT JUST THE FIRST TWO.
- *
- * Default ON. RECOMP_APU_MIXDOWN_ALL=0 restores the previous two-bin read,
- * because this changes audible output for every title and an escape hatch
- * costs one branch. */
-static int mcpx_apu_mixdown_all(void)
-{
-    static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("RECOMP_APU_MIXDOWN_ALL");
-        on = (e && *e) ? (atoi(e) != 0) : 1;
-    }
-    return on;
-}
-
 /* GPRST (GP region + 0xFFFC): the GP runs only with both reset bits set, as
  * in xemu's gp_write. Nothing else models the GP, so this is kept for the
  * =auto ack alone. Before the first write the GP counts as running: a title
@@ -127,6 +109,9 @@ void mcpx_apu_dsp_gprst_write(uint32_t val)
         fprintf(stderr, "[APU] GPRST 0x%X: GP %s; DSP doorbell ack %s\n",
                 val, held ? "held in reset" : "running",
                 held ? "paused" : "resumed");
+    /* The effects runtime starts over, on the frame thread that runs it. */
+    if (held && !s_gp_in_reset)
+        qatomic_set(&s_gp_reset_pending, 1);
     s_gp_in_reset = held;
 }
 
@@ -163,6 +148,10 @@ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
         dsp_ack_init();
     if (!d->ram_ptr)
         return;
+    if (qatomic_read(&s_gp_reset_pending)) {
+        qatomic_set(&s_gp_reset_pending, 0);
+        apu_gp_reset();
+    }
     if (s_dsp_ack_auto) {
         uint32_t *slot = dsp_ack_auto_slot(d);
         if (slot && *slot) {
@@ -170,6 +159,8 @@ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
             if (shown++ < 3)
                 fprintf(stderr, "[APU] DSP doorbell (auto): command 0x%08X"
                                 " acknowledged\n", *slot);
+            /* The command block sits just below the doorbell. */
+            apu_gp_command(d);
             *slot = 0;
         }
     }
@@ -195,6 +186,8 @@ void mcpx_apu_dsp_init(MCPXAPUState *d)
     s_dsp_ack_auto = 0;
     s_dsp_ack_auto_page = 0;
     s_gp_in_reset = 0;
+    s_gp_reset_pending = 0;
+    apu_gp_reset();
 
     /* Allocate minimal DSP state for GP and EP.
      * We need these to exist so reset doesn't crash,
@@ -232,62 +225,33 @@ void mcpx_apu_update_dsp_preference(MCPXAPUState *d)
 void mcpx_apu_dsp_frame(MCPXAPUState *d,
                          float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
 {
-    /* Bypass DSP: take mixbin 0 (front-left) and mixbin 1 (front-right)
-     * and write them directly to the monitor frame buffer as the final
-     * EP output.
-     *
-     * The Xbox DirectSound typically routes:
-     *   Mixbin 0 = Front Left
-     *   Mixbin 1 = Front Right
-     *   Mixbin 2 = Center (often unused in stereo)
-     *   Mixbin 3 = LFE
-     *   Mixbin 4-5 = Rear L/R
-     *
-     * For stereo output, bins 0 and 1 are what we want.
-     */
-
+    /* The EP's stereo output. Mixbins 0-5 are the speakers (FL FR C LFE
+     * BL BR); 6 on are sends, which DirectSound's effects read. */
     int off = (d->ep_frame_div % 8) * NUM_SAMPLES_PER_FRAME;
+    /* With a translated chain, bins 0-5 are what the GP sends the EP. */
+    int gp_fx = !s_gp_in_reset && apu_gp_frame(d, mixbins);
 
     if (d->monitor.point != MCPX_APU_DEBUG_MON_VP) {
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-            /* Bins 2..31 used to be computed and then dropped on the floor.
-             * On hardware the GP and EP mix the submixes down; here they are
-             * stubs, so thirty of thirty-two bins were discarded every frame
-             * with no counter anywhere to say so.
-             *
-             * Measured on Jet Set Radio Future, one 200 s gameplay run, with
-             * a positive control moving beside it:
-             *
-             *     [APU-BIN] 2D heard=557466 lost=0
-             *               3D heard=0      lost=377768
-             *               lost by bin: 6,7,8,9,10
-             *
-             * 557,466 music voice-frames heard and none lost; 377,768 effect
-             * voice-frames produced correctly and thrown away. The title's 3D
-             * positional voices -- its sound effects -- are routed to bins 6
-             * to 10 by the guest's own V0BIN..V3BIN, and music on 2D voices
-             * lands in bins 0 and 1, which is why the music was always
-             * audible and no effect ever was. Every instrument upstream of
-             * this line read healthy.
-             *
-             * Gating the HRTF submix override was tried first and did not fix
-             * it, so the defect is the width of this mixdown and nothing else.
-             *
-             * Even bins left, odd bins right, which preserves the stereo
-             * pairing the guest set up -- bins 6/7 and 8/9 arrive with matched
-             * counts. This is not what a real EP does; it is the cheapest
-             * mixdown that stops discarding audio. */
             float left, right;
-            if (mcpx_apu_mixdown_all()) {
+            if (gp_fx) {
+                /* DirectSound's EP program in stereo: front at 1, centre and
+                 * back at -3 dB, LFE not read (read from its code, not yet
+                 * measured on a console). */
+                const float k = 0.70710678f;
+                left = mixbins[0][i] + k * (mixbins[2][i] + mixbins[4][i]);
+                right = mixbins[1][i] + k * (mixbins[2][i] + mixbins[5][i]);
+            } else {
+                /* No chain: every bin, even bins left and odd right. A
+                 * title's sends then reach the speakers dry, louder than on
+                 * the console but heard; bins 0 and 1 alone lost every
+                 * positional voice of a title that sends them to 6-10. */
                 left = 0.0f;
                 right = 0.0f;
                 for (int b = 0; b < NUM_MIXBINS; ++b) {
                     if (b & 1) right += mixbins[b][i];
                     else       left  += mixbins[b][i];
                 }
-            } else {
-                left = mixbins[0][i];
-                right = mixbins[1][i];
             }
             /* Clamp to [-1, 1] range */
             if (left > 1.0f) left = 1.0f;

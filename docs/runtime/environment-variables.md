@@ -192,8 +192,7 @@ See the [APU](../../src/apu/README.md) and [DirectSound](../../src/audio/README.
 | `RECOMP_AUDIO_MARK_DIR=<dir>` | `runs/audio-marks` | Where a mark (`xbox_AudioMark`, Pause in the renderer) saves the last 10 s of sound, the events of the minute before, the voices mixed in the last second and pad 0's presses as a `RECOMP_PAD_SCRIPT`. | `apu_stats.c` |
 | `RECOMP_AUDIO_MARK_AT=<s>[,<s>...]` | off | Marks at those run seconds, as if Pause were pressed: a scripted run saves the sound, events and voices where a signature was seen. | `apu_stats.c` |
 | `RECOMP_APU_HRTF` | on | `0` turns HRTF for 3D voices off. | `apu_vp.c` |
-| `RECOMP_APU_MIXDOWN_ALL` | on | `0` limits the mixdown. | `apu_dsp.c` |
-| `RECOMP_APU_DSP_ACK` | auto | DSP doorbell acknowledgement: `auto` derives it, `0`/`off` disables, or a list of addresses. | `apu_dsp.c` |
+| `RECOMP_APU_DSP_ACK` | auto | DSP doorbell acknowledgement: `auto` derives it, `0`/`off` disables, or a list of addresses. With `auto`, the effects commands it acknowledges also load the title's GP effects (reverb, crosstalk): a chain `tools/apu/gp_fx_gen.py` translated at regen time, matched by the uploaded code's hash. Bins 0-5 are then the GP's outputs, mixed to stereo as DirectSound's EP does; with no chain, every bin is mixed down. | `apu_dsp.c`, `apu_gp.c` |
 | `RECOMP_AUDIO_BUF_COUNT`, `RECOMP_AUDIO_BUF_SAMPLES` | built-in | Device buffer count and size. | `apu_sdl2.c`, `apu_xaudio2.c` |
 
 ## Input

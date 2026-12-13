@@ -24,6 +24,7 @@
 #include "apu_xaudio2.h"
 #include "apu_wav.h"
 #include "apu_stats.h"
+#include "apu_gp.h"
 #include "fpconv.h"
 #include "../kernel/xbox_memory_layout.h"   /* XBOX_WORKER_STACK_TOP */
 #include <stdarg.h>
@@ -1821,6 +1822,9 @@ void mcpx_apu_dispatch_mmio(MCPXAPUState *d, hwaddr addr, uint64_t val,
     } else if (addr == 0x30000 + NV_PAPU_GPRST) {
         if (is_write)
             mcpx_apu_dsp_gprst_write((uint32_t)val);
+    } else if (addr >= 0x36000 && addr < 0x38000) {
+        if (is_write)
+            apu_gp_y_write((uint32_t)(addr - 0x36000), (uint32_t)val);
     }
     /* The rest of the GP (0x30000) and EP (0x50000) regions is ignored */
 }
@@ -1837,6 +1841,8 @@ uint64_t mcpx_apu_mmio_read(MCPXAPUState *d, uint64_t addr, unsigned int size)
         return mcpx_apu_vp_read(d, addr - 0x20000, size);
     } else if (addr < 0x20000) {
         return mcpx_apu_read(d, (hwaddr)addr, size);
+    } else if (addr >= 0x36000 && addr < 0x38000) {
+        return apu_gp_y_read((uint32_t)(addr - 0x36000));   /* GP Y memory */
     }
     return 0;
 }

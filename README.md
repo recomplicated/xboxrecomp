@@ -1950,8 +1950,9 @@ produced correctly and discarded. Music is on 2D voices and lands in bins 0 and
 1, which is why the music was always audible and no effect ever was, and why
 several investigations looked everywhere but this line. Even bins left, odd bins
 right, behind `RECOMP_APU_MIXDOWN_ALL` (default on) because it changes audible
-output for every title — *[@andeecollard](https://github.com/andeecollard)*
-(#67)
+output for every title (the switch is gone since the GP effects runtime: with
+no effects chain loaded every bin is still mixed down this way) —
+*[@andeecollard](https://github.com/andeecollard)* (#67)
 
 **The Xbox memory model runs on a POSIX host**, and building it found five bugs
 that were not about POSIX at all. The sentinel bug: `for (i = 0; try_bases[i] !=

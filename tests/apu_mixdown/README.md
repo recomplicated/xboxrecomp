@@ -21,7 +21,7 @@ audible while no effect ever was.
     cmake --build build/apu-mixdown
     ctest --test-dir build/apu-mixdown
 
-Two tests, and both matter. `apu_mixdown_all` puts a signal only in bins 6..10
-and requires it to reach the frame buffer. `apu_mixdown_two_bins` requires the
-same signal to be *lost* with the switch off — without that arm, a mixdown
-that ignored its own switch would pass.
+One test: with no effects chain loaded, `apu_mixdown_all` puts a signal only
+in bins 6..10 and requires it to reach both channels of the frame buffer. The
+mixdown has no switch any more (`RECOMP_APU_MIXDOWN_ALL` is gone); with a chain
+loaded the stereo fold-down of bins 0-5 is used instead (`tests/apu_gp`).
