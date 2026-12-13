@@ -90,7 +90,6 @@ void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch)
     s_windowed++;
 }
 void recomp_exit_hook_run(const char *why) { (void)why; }
-uint32_t xbox_Nv2aFenceWordVa(void) { return 0; }
 int nv2a_pb_dma_walk(void) { return 1; }
 void xbox_FramebufferWindowStart(void) {}
 void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }

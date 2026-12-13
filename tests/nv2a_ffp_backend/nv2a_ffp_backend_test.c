@@ -40,8 +40,6 @@ int xbox_mem2_phys_to_guest(uint32_t pa, uint32_t *va) { (void)pa; (void)va; ret
 int xbox_mem2_arena_has(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; return 0; }
 void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
 void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
-static uint32_t s_fence_va;                           /* the mirrored fence word, if any */
-uint32_t xbox_Nv2aFenceWordVa(void) { return s_fence_va; }
 int nv2a_pb_dma_walk(void) { return 1; }             /* RECOMP_PB_WALK=dma: 0x0310 is latched */
 void xbox_FramebufferWindowStart(void) {}
 void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
@@ -411,21 +409,6 @@ int main(void)
     CHECK(s_pgraph_400b10 == 0xABCD1234u);
     nv2a_pb_exec_method(0, 0x0310, 7);
     CHECK(s_pgraph_400b10 == 0xABCD1234u);
-
-    /* A project that mirrors the fence (no back end names the semaphore): the
-     * latch keeps the marker's address and wrap bits but reports the fence bits
-     * (2..6) of the mirrored word, so D3D's compare of the two comes out equal. */
-    nv2a_pb_set_semaphore_target(0);
-    s_fence_va = 0x6000;
-    putf(0x6000, 0);
-    put32(0x6000, 0x0002D42Fu);                       /* the mirrored word: low 5 bits 0x0F */
-    nv2a_pb_exec_method(5, 0x0310, 0xABCD1234u | 0x7Cu);
-    CHECK(((s_pgraph_400b10 >> 2) & 0x1Fu) == 0x0Fu);
-    CHECK((s_pgraph_400b10 & ~0x7Cu) == (0xABCD1234u & ~0x7Cu));
-    s_fence_va = 0;                                   /* no mirror: the marker as it is */
-    nv2a_pb_exec_method(5, 0x0310, 0x11111111u);
-    CHECK(s_pgraph_400b10 == 0x11111111u);
-    nv2a_pb_set_semaphore_target(0x5000);
 
     /* The same vertices through the fixed function and through a program as
      * D3D's end, with the same matrix, land on the same bits: a title draws a

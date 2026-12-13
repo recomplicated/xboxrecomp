@@ -57,7 +57,6 @@
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 extern void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch);
 extern void xbox_FramebufferWindowSetAA(uint32_t sy);
-extern uint32_t xbox_Nv2aFenceWordVa(void);
 extern int nv2a_pb_dma_walk(void);   /* nv2a_pb_scan.c: RECOMP_PB_WALK=dma */
 extern void xbox_FramebufferWindowStart(void);
 extern uint32_t g_xbox_image_lo, g_xbox_image_hi;
@@ -5531,17 +5530,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      * ended only when the semaphore happened to be a multiple of 32. The
      * register's address is known from that D3D alone.
      *
-     * D3D compares the latch's fence bits with the semaphore, so the two have
-     * to tell the same story. When a back end names the semaphore the
-     * executor writes it from the title's own releases, and the marker agrees
-     * with it. A project that mirrors the title's fence instead (the runtime
-     * writes "everything submitted is consumed" into the word,
-     * xbox_Nv2aMirrorFence) holds D3D's own submitted counter there, which
-     * the marker's fence bits do not match, and D3D's wait then lasts for
-     * ever: the title froze at the first screen whose walk was long enough to
-     * enter it. So for a mirrored fence the latch carries the mirror's fence
-     * bits and the marker's address, which is what a GPU that had consumed
-     * everything would report. */
+     * D3D compares the latch's fence bits with the semaphore: the executor
+     * writes the semaphore from the title's own releases, so the marker
+     * agrees with it as it came. */
     if (method == 0x0310 && (s_subch_class[subch & 7u] == 0x44u
                              || s_subch_class[subch & 7u] == 0x18u)) {
         volatile uint32_t *r = xbox_Nv2aRegPtr(0x400B10);
@@ -5552,15 +5543,6 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         if (!said++)
             fprintf(stderr, "[PB] pattern colour kept in PGRAPH 0x400B10"
                     " (subchannel %u)%c", subch, 10);
-        if (!s_sem_va) {
-            uint32_t va = xbox_Nv2aFenceWordVa();
-
-            if (va) {
-                uint32_t sem = *(volatile uint32_t *)
-                               ((uint8_t *)xbox_GetMemoryOffset() + va);
-                param = (param & ~0x7Cu) | ((sem & 0x1Fu) << 2);
-            }
-        }
         *r = param;
         return;
     }

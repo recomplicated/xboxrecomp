@@ -1029,35 +1029,6 @@ static void *g_mcpx_regs = NULL;
  * faults, and the emulated APU owns those registers anyway. */
 static int g_apu_mmio_trapped = 0;
 
-/*
- * GPU completion fences the title waits on in guest memory rather than in the
- * aperture. See xbox_Nv2aMirrorFence in the header for why this is the same
- * acknowledgement the NV2A_ACK table makes, and why the address has to be
- * followed through the device struct instead of being a constant.
- */
-#define XBOX_MAX_FENCE_MIRRORS 4
-
-static struct {
-    uint32_t device_ptr_va;
-    uint32_t put_off;
-    uint32_t get_ptr_off;
-} g_fence_mirrors[XBOX_MAX_FENCE_MIRRORS];
-static int g_fence_mirror_count = 0;
-
-int xbox_Nv2aMirrorFence(uint32_t device_ptr_va,
-                         uint32_t put_off, uint32_t get_ptr_off)
-{
-    if (g_fence_mirror_count >= XBOX_MAX_FENCE_MIRRORS)
-        return -1;
-    g_fence_mirrors[g_fence_mirror_count].device_ptr_va = device_ptr_va;
-    g_fence_mirrors[g_fence_mirror_count].put_off = put_off;
-    g_fence_mirrors[g_fence_mirror_count].get_ptr_off = get_ptr_off;
-    g_fence_mirror_count++;
-    fprintf(stderr, "  NV2A fence mirror: device at 0x%08X,"
-            " PUT +0x%X -> *(GET +0x%X)\n",
-            device_ptr_va, put_off, get_ptr_off);
-    return 0;
-}
 /* A guest address is usable only once the window is mapped and it lands
  * inside it; the chain is followed fresh every poll because the title may not
  * have built it yet. */
@@ -1081,130 +1052,6 @@ static int fence_readable(uint32_t va, uint32_t bytes)
     if (xbox_mem2_arena_has(va, bytes))
         return 1;
     return (size_t)va + bytes <= g_memory_size;
-}
-
-/*
- * Two counters inside the device, one of which the GPU owns.
- *
- * D3D's swap throttle is a pair: the title bumps "frames submitted" itself and
- * waits for "frames completed", which on hardware only the GPU moves. The Xbox
- * dashboard's is exactly that, at guest 0x000AF121 --
- *
- *     eax = [esi+0x2518]        ; completed
- *     ecx = [esi+0x2B60]        ; submitted
- *     ecx = ecx - eax
- *     if (ecx < 2) proceed      ; else spin on a 400-iteration delay loop
- *
- * -- and with nothing moving completed it spins there forever once two frames
- * are outstanding. That delay loop was 99.8 million of the dashboard's calls,
- * against 35 thousand for the next function down.
- *
- * A counter advanced on a clock would not do for this pair: it can pass
- * submitted, and then submitted - completed underflows to about four
- * billion, which is >= 2, and the spin never ends again. Mirroring cannot do
- * that, because completed is only ever whatever submitted already is.
- *
- * It is also simply true here. The pushbuffer is executed at submit, so by the
- * time the title asks whether the frame is finished, it is.
- */
-#define XBOX_MAX_COUNTER_MIRRORS 4
-
-static struct {
-    uint32_t device_ptr_va;
-    uint32_t src_off, dst_off;
-} g_counter_mirrors[XBOX_MAX_COUNTER_MIRRORS];
-static int g_counter_mirror_count = 0;
-
-int xbox_Nv2aMirrorCounter(uint32_t device_ptr_va,
-                           uint32_t src_off, uint32_t dst_off)
-{
-    if (g_counter_mirror_count >= XBOX_MAX_COUNTER_MIRRORS)
-        return -1;
-    g_counter_mirrors[g_counter_mirror_count].device_ptr_va = device_ptr_va;
-    g_counter_mirrors[g_counter_mirror_count].src_off = src_off;
-    g_counter_mirrors[g_counter_mirror_count].dst_off = dst_off;
-    g_counter_mirror_count++;
-    fprintf(stderr, "  NV2A counter mirror: device at 0x%08X,"
-            " +0x%X -> +0x%X\n", device_ptr_va, src_off, dst_off);
-    return 0;
-}
-
-static void counter_mirrors_tick(void)
-{
-    for (int i = 0; i < g_counter_mirror_count; i++) {
-        uint32_t dev;
-
-        if (!fence_readable(g_counter_mirrors[i].device_ptr_va, 4))
-            continue;
-        dev = *(volatile uint32_t *)((uintptr_t)g_counter_mirrors[i].device_ptr_va
-                                     + g_memory_offset);
-        if (!fence_readable(dev + g_counter_mirrors[i].src_off, 4)
-                || !fence_readable(dev + g_counter_mirrors[i].dst_off, 4))
-            continue;
-        {
-            volatile uint32_t *dst =
-                (volatile uint32_t *)((uintptr_t)(dev + g_counter_mirrors[i].dst_off)
-                                      + g_memory_offset);
-            uint32_t src =
-                *(volatile uint32_t *)((uintptr_t)(dev + g_counter_mirrors[i].src_off)
-                                       + g_memory_offset);
-            if (*dst != src)
-                *dst = src;
-        }
-    }
-}
-
-/* Guest VA of the title's GPU fence word, found through the first registered
- * mirror, or 0 when none is registered or the chain does not resolve into the
- * contiguous window (where a GPU-visible word has to be). Read-only: the
- * pushbuffer executor uses it to keep the NV2A's fence latch consistent with
- * what the mirror writes. */
-uint32_t xbox_Nv2aFenceWordVa(void)
-{
-    for (int i = 0; i < g_fence_mirror_count; i++) {
-        uint32_t dev, get_ptr;
-
-        if (!fence_readable(g_fence_mirrors[i].device_ptr_va, 4))
-            continue;
-        dev = *(volatile uint32_t *)((uintptr_t)g_fence_mirrors[i].device_ptr_va
-                                     + g_memory_offset);
-        if (!fence_readable(dev + g_fence_mirrors[i].get_ptr_off, 4))
-            continue;
-        get_ptr = *(volatile uint32_t *)((uintptr_t)(dev + g_fence_mirrors[i].get_ptr_off)
-                                         + g_memory_offset);
-        if (get_ptr >= 0x80000000u && get_ptr - 0x80000000u <= 0x04000000u - 4u
-                && !(get_ptr & 3u) && fence_readable(get_ptr, 4))
-            return get_ptr;
-    }
-    return 0;
-}
-
-static void fence_mirrors_tick(void)
-{
-    for (int i = 0; i < g_fence_mirror_count; i++) {
-        uint32_t dev, get_ptr;
-
-        if (!fence_readable(g_fence_mirrors[i].device_ptr_va, 4))
-            continue;
-        dev = *(volatile uint32_t *)((uintptr_t)g_fence_mirrors[i].device_ptr_va
-                                     + g_memory_offset);
-        if (!fence_readable(dev + g_fence_mirrors[i].get_ptr_off, 4)
-                || !fence_readable(dev + g_fence_mirrors[i].put_off, 4))
-            continue;
-        get_ptr = *(volatile uint32_t *)((uintptr_t)(dev + g_fence_mirrors[i].get_ptr_off)
-                                         + g_memory_offset);
-        if (!fence_readable(get_ptr, 4))
-            continue;
-        {
-            volatile uint32_t *fence =
-                (volatile uint32_t *)((uintptr_t)get_ptr + g_memory_offset);
-            uint32_t put =
-                *(volatile uint32_t *)((uintptr_t)(dev + g_fence_mirrors[i].put_off)
-                                       + g_memory_offset);
-            if (*fence != put)
-                *fence = put;
-        }
-    }
 }
 
 static int s_nv2a_trace = 0;
@@ -1363,10 +1210,8 @@ static void nv2a_thread_duties(void)
             *r |= NV2A_IDLE[i].idle_mask;
         }
     }
-    fence_mirrors_tick();
     dsp_ack_tick();
     poke_tick();
-    counter_mirrors_tick();
     framebuffer_probe_tick();
     if (g_mcpx_regs && !g_apu_mmio_trapped) {
         for (size_t i = 0; i < sizeof(MCPX_COUNTERS) / sizeof(MCPX_COUNTERS[0]); i++) {

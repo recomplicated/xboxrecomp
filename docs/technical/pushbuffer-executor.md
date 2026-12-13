@@ -59,13 +59,6 @@ the thread that would otherwise answer.
   whole rendered frame, so a level load — thousands of kickoffs — looked
   frozen. The walker now clears them every 256 words
   (`xbox_Nv2aAckBusyBits`).
-- **Fence mirrors.** A project that registers `xbox_Nv2aMirrorFence` has the
-  poll thread copy the title's "submitted" fence into its "consumed" one. The
-  walk now follows every CALL and JUMP, so a pass can be long, and a mirror
-  ticked only between passes lags the title by a whole walk. D3D then takes its
-  fence wait, which a mirrored fence cannot satisfy (Burnout 3 hung there at its
-  first menu). `xbox_Nv2aAckBusyBits` ticks the mirrors as well, so they keep
-  pace from inside the walk.
 - **Semaphore.** `BACK_END_WRITE_SEMAPHORE_RELEASE` (`0x1D70`) writes its value
   where `nv2a_pb_set_semaphore_target()` was told, once everything before it
   has run. `SET_SEMAPHORE_OFFSET` is not added: in *X-Men Legends* it held
