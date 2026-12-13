@@ -1339,8 +1339,8 @@ void xbox_log(int level, const char* subsystem, const char* fmt, ...);
 #define XBOX_LOG_THUNK   "THUNK"
 #define XBOX_LOG_PATH    "PATH"
 
-/* Vblanks the runtime has raised since start (0 while RECOMP_VBLANK is off):
- * the clock a held flip waits on (nv2a_flip_hold.h). Interlaced output shows
+/* Vblanks the runtime has raised since start (0 while RECOMP_VBLANK is off).
+ * Interlaced output shows
  * one field per vblank, so its low bit is the field parity that the field pin
  * (port 0x80C0) reports. */
 uint32_t xbox_VblankCount(void);

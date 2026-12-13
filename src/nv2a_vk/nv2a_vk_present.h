@@ -36,8 +36,7 @@ int nv2a_vk_present_on(void);
  * of the image make the window's whole height; on vblank `due` if there is
  * one; `frame` as nv2a_perf_shown() has it. Or drop. */
 int nv2a_vk_present_take(VkFormat format, uint32_t w, uint32_t h, VkImage *image);
-void nv2a_vk_present_show(int picture, uint64_t number, uint32_t rows, int has_due, uint32_t due,
-                          uint32_t frame);
+void nv2a_vk_present_show(int picture, uint64_t number, uint32_t rows, uint32_t frame);
 void nv2a_vk_present_drop(int picture);
 
 /* The scale that fills the title's picture in the window, as it was last shown

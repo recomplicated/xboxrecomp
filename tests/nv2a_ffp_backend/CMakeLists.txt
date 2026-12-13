@@ -5,7 +5,6 @@ set(NV2A_BACKEND_TEST_SOURCES
     ../../src/kernel/nv2a_pb_exec.c
     ../../src/kernel/nv2a_vsh_interp.c
     ../../src/kernel/nv2a_combiner.c
-    ../../src/kernel/nv2a_flip_hold.c
     ../../src/kernel/nv2a_perf.c)
 set(NV2A_BACKEND_FIXTURE nv2a_backend_fixture.c)
 add_executable(nv2a-ffp-backend-test nv2a_ffp_backend_test.c
@@ -35,10 +34,6 @@ add_test(NAME nv2a-present-sync COMMAND nv2a-present-sync-test
          "${CMAKE_CURRENT_BINARY_DIR}/nv2a-present-sync-")
 set_tests_properties(nv2a-present-sync PROPERTIES ENVIRONMENT
     "RECOMP_FB_DUMP_FLIPS=1;RECOMP_FB_DUMP=${CMAKE_CURRENT_BINARY_DIR}/nv2a-present-sync-")
-# With flip pacing the flip tells a back end that shows the picture itself the vblank it is
-# due on; the test above checks that it names none without.
-add_test(NAME nv2a-present-due COMMAND nv2a-present-sync-test paced)
-set_tests_properties(nv2a-present-due PROPERTIES ENVIRONMENT "RECOMP_FLIP_PACING=1")
 # Triangle strips alternate their winding only with RECOMP_STRIP_ALT_WINDING; the same test
 # checks the unchanged order without it (the test above) and the swapped one with it.
 add_test(NAME nv2a-ffp-backend-strip-winding COMMAND nv2a-ffp-backend-test)

@@ -111,7 +111,6 @@ int nv2a_vk_present_filter_is(void)
 #define PICTURES 6
 #define SLOTS    2              /* of the thread's, in flight */
 #define IMAGES   8              /* of the swap chain, at most */
-#define DUE_MS   100u
 #define QUIET_MS 8u             /* looks for the video overlay's frames */
 #define OVER_W   640u           /* what that is drawn over */
 #define OVER_H   480u
@@ -140,8 +139,7 @@ typedef struct {
     VkImage  image;
     VkDeviceMemory mem;
     VkFormat format;
-    uint32_t w, h, rows, due, frame;
-    int      has_due;
+    uint32_t w, h, rows, frame;
     uint64_t number, blit, order;       /* the last of each; blit 0: none */
 } Picture;
 
@@ -1207,32 +1205,6 @@ static void collect(void)
             s_pic[i].state = FREE;
 }
 
-/* A vblank count that stopped, until it moves again. */
-static int s_stopped;
-static uint32_t s_stopped_at;
-
-static int due(const Picture *pic)
-{
-    uint32_t now = xbox_VblankCount();
-
-    return !pic->has_due || (int32_t)(now - pic->due) >= 0 || (s_stopped && now == s_stopped_at);
-}
-
-/* Until its vblank. */
-static void wait_due(const Picture *pic)
-{
-    ULONGLONG from = GetTickCount64();
-
-    while (!due(pic)) {
-        if (GetTickCount64() - from >= DUE_MS) {
-            s_stopped = 1;
-            s_stopped_at = xbox_VblankCount();
-            return;
-        }
-        xbox_HostSleepNs(100000u);
-    }
-}
-
 static Picture *oldest(void)
 {
     Picture *best = NULL;
@@ -1244,8 +1216,7 @@ static Picture *oldest(void)
     return best;
 }
 
-/* The next to show, once it is time; those a later one has overtaken are
- * passed over. */
+/* The next to show; those a later one has overtaken are passed over. */
 static Picture *next_picture(void)
 {
     Picture *pic, *later;
@@ -1257,11 +1228,10 @@ static Picture *next_picture(void)
     ReleaseSRWLockExclusive(&s_lock);
     if (!pic)
         return NULL;
-    wait_due(pic);
     for (;;) {
         AcquireSRWLockExclusive(&s_lock);
         later = oldest();
-        if (!later || !due(later))
+        if (!later)
             break;
         later->state = HELD;
         pic->state = RETIRED;
@@ -1718,8 +1688,7 @@ int nv2a_vk_present_take(VkFormat format, uint32_t w, uint32_t h, VkImage *image
     return (int)(pic - s_pic);
 }
 
-void nv2a_vk_present_show(int picture, uint64_t number, uint32_t rows, int has_due, uint32_t at,
-                          uint32_t frame)
+void nv2a_vk_present_show(int picture, uint64_t number, uint32_t rows, uint32_t frame)
 {
     Picture *pic = &s_pic[picture];
 
@@ -1727,8 +1696,6 @@ void nv2a_vk_present_show(int picture, uint64_t number, uint32_t rows, int has_d
     pic->number = number;
     pic->blit = 0;
     pic->rows = rows ? rows : 1;
-    pic->has_due = has_due;
-    pic->due = at;
     pic->frame = frame;
     pic->order = ++s_order;
     pic->state = QUEUED;
@@ -1791,10 +1758,9 @@ int nv2a_vk_present_take(VkFormat format, uint32_t w, uint32_t h, VkImage *image
     (void)format; (void)w; (void)h; (void)image;
     return -1;
 }
-void nv2a_vk_present_show(int picture, uint64_t number, uint32_t rows, int has_due, uint32_t due,
-                          uint32_t frame)
+void nv2a_vk_present_show(int picture, uint64_t number, uint32_t rows, uint32_t frame)
 {
-    (void)picture; (void)number; (void)rows; (void)has_due; (void)due; (void)frame;
+    (void)picture; (void)number; (void)rows; (void)frame;
 }
 void nv2a_vk_present_drop(int picture) { (void)picture; }
 int nv2a_vk_present_scale(void) { return 1; }

@@ -32,7 +32,6 @@
 #include <time.h>
 #include "kernel.h"   /* XBOX_CONTIG_BASE / XBOX_CONTIG_SIZE */
 #include "xbox_memory_layout.h"
-#include "nv2a_flip_hold.h"
 #include "nv2a_flip_counters.h"
 #include "nv2a_perf.h"
 #include "platform/host_time.h"   /* xbox_HostNowNs */
@@ -247,12 +246,10 @@ static int surface_write_refused(uint32_t base, uint32_t bytes, const char *what
  * asks for a flip, and waits for it in a loop that makes no kernel calls
  * and burns no dispatch, which reads as a hang with no cause.
  *
- * The flip completes here at once, because there is no scanout to be in the
- * middle of; what the console's stall did to the title (wait for the vblank
- * the swap asked for) is the flip hold's job: FLIP_STALL arms it, and the
- * ack loop holds the next walk until the guest's vblank count allows the
- * flip (nv2a_flip_hold.h). The swap's interval comes from the NO_OPERATION
- * D3D pushes before it, software method 1. */
+ * FLIP_STALL waits while the flip indices are equal, until the title's
+ * vblank interrupt completes a flip (nv2a_flip_counters.h). The swap's
+ * interval is the title's own: it reads it from the NO_OPERATION D3D pushes
+ * before the flip, software method 1. */
 #define NV097_NO_OPERATION                0x0100
 #define NV097_SET_FLIP_READ               0x0120
 #define NV097_SET_FLIP_WRITE              0x0124
@@ -5127,55 +5124,9 @@ static void tex_stage_method(uint32_t method, uint32_t param)
         record_tex_reg(method, param);
 }
 
-/* The flip hold (nv2a_flip_hold.h). The executor arms it at FLIP_STALL; the
- * ack loop in xbox_memory_layout.c polls it each pass and, while it holds,
- * walks nothing, leaves DMA_GET behind PUT and the PFB flush unacknowledged.
- * Both run on the ack thread, so the state needs no lock. */
 /* Called at each FLIP_STALL, for a tool that counts frames. */
 static void (*s_on_flip)(void);
 void nv2a_pb_exec_on_flip(void (*fn)(void)) { s_on_flip = fn; }
-
-static XboxFlipHold s_flip_hold;
-static uint32_t s_vbl_count;        /* the vblank count last seen to move */
-static uint64_t s_vbl_moved_ns;
-/* The vblank count when the walk that reaches a FLIP_STALL began, which is
- * close to when the title submitted the segment holding its Swap. Sampled
- * at the FLIP_STALL instead, the segment's own draw time (several ms) moved
- * a frame the title swapped just before a vblank past it; the title's next
- * frame then counted as a second flip in the same vblank and was held for
- * most of a frame. */
-static uint32_t s_walk_vbl;
-
-void nv2a_pb_exec_walk_begin(void)
-{
-    s_walk_vbl = xbox_VblankCount();
-}
-
-/* RECOMP_FLIP_PACING: unset or 0 off (flips complete at once and frame
- * counters are bumped on every flip, as before), edge (D3D's rule: a late
- * frame waits for the next vblank), anything else on. Opt-in: it holds the
- * title's GPU on the guest vblank clock, which only runs under RECOMP_VBLANK,
- * and a held flip is a stall a title's own pacing has never seen here.
- * The first caller can be the timer thread, a KeSetTimer caller (through
- * the vblank mode) or the ack thread. Two first callers read the same
- * variable and store the same values, the edge flag before the mode, so the
- * race costs at most a second log line. No Interlocked: tests link the
- * executor without the platform layer (tests/nv2a_ffp_backend). */
-int nv2a_pb_exec_flip_pacing(void)
-{
-    static volatile int mode = -1;
-    if (mode < 0) {
-        const char *e = getenv("RECOMP_FLIP_PACING");
-        int m = (!e || !*e || !strcmp(e, "0")) ? 0
-                : !strcmp(e, "edge") ? 2 : 1;
-        s_flip_hold.edge = m == 2;
-        mode = m;
-        if (e)
-            fprintf(stderr, "  [GPU] flip pacing %s (RECOMP_FLIP_PACING=%s)\n",
-                    m == 0 ? "off" : m == 2 ? "edge" : "on", e);
-    }
-    return mode;
-}
 
 /* RECOMP_FLIP_INTERVAL, the settings menu, or the title's own code while it
  * runs: every swap asks for this many vblanks, whatever the title pushed (0:
@@ -5191,7 +5142,6 @@ void nv2a_pb_flip_interval_set(unsigned vblanks)
     if (vblanks > 3 || vblanks == s_interval_forced)
         return;
     s_interval_forced = vblanks;
-    s_flip_hold.interval_forced = vblanks;
     fprintf(stderr, "  [GPU] flip interval: %s\n", fps[vblanks]);
 }
 
@@ -5200,44 +5150,10 @@ unsigned nv2a_pb_flip_interval(void)
     return s_interval_forced;
 }
 
-/* The guest vblank count, and whether it is a running clock: vblanks are on
- * and the count moved within XBOX_FLIP_CLOCK_STALE_NS. Without it a hold
- * would only ever end on its timeout. */
-static uint32_t flip_clock(uint64_t now_ns, int *ok)
-{
-    uint32_t c = xbox_VblankCount();
-    if (c != s_vbl_count) {
-        s_vbl_count = c;
-        s_vbl_moved_ns = now_ns;
-    }
-    *ok = s_vbl_moved_ns && now_ns - s_vbl_moved_ns < XBOX_FLIP_CLOCK_STALE_NS;
-    return c;
-}
-
-/* Once per pass of the ack loop: 1 while a flip is held. */
-int nv2a_pb_exec_flip_poll(void)
-{
-    uint64_t now;
-    uint32_t c;
-    int ok;
-
-    if (!s_flip_hold.held)
-        return 0;
-    now = xbox_HostNowNs();
-    c = flip_clock(now, &ok);
-    return xbox_FlipHoldPoll(&s_flip_hold, c, now, ok);
-}
-
 /* FLIP_STALLs that waited on the flip indices (xbox_Nv2aFlipStall) since
  * the last report, and for how long. */
 static uint32_t s_stall_waits;
 static uint64_t s_stall_ns;
-
-/* For the walk, right after a FLIP_STALL: 1 if it armed a hold. */
-int nv2a_pb_exec_flip_held(void)
-{
-    return s_flip_hold.held;
-}
 
 uint32_t nv2a_pb_flip_count(void)
 {
@@ -5259,25 +5175,14 @@ static void nv2a_pb_exec_shown_is(uint32_t format)
     s_shown_format = format;
 }
 
-/* The hold's line in the periodic [GPU] report, then reset. */
-static void flip_hold_report(void)
+/* The stall's line in the periodic [GPU] report, then reset. */
+static void flip_stall_report(void)
 {
-    XboxFlipHold *h = &s_flip_hold;
     if (s_stall_waits)
         fprintf(stderr, "[GPU] flip stall: %u waited for the title's flip,"
                 " %.1f ms\n", s_stall_waits, s_stall_ns / 1e6);
     s_stall_waits = 0;
     s_stall_ns = 0;
-    if (nv2a_pb_exec_flip_pacing() == 0)
-        return;
-    fprintf(stderr, "[GPU] flip hold: holds %u held_ms %.1f hold_timeouts %u"
-            " clock_stops %u iv0 %u iv1 %u iv2 %u iv3 %u nonop %u"
-            " forced %u (to %u)\n", h->holds,
-            h->held_ns / 1e6, h->timeouts, h->clock_stops, h->iv[0], h->iv[1],
-            h->iv[2], h->iv[3], h->nonop, h->forced, h->interval_forced);
-    h->holds = h->timeouts = h->clock_stops = h->nonop = h->forced = 0;
-    h->iv[0] = h->iv[1] = h->iv[2] = h->iv[3] = 0;
-    h->held_ns = 0;
 }
 
 static int s_exec_inited;
@@ -5883,10 +5788,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         break;
     case NV097_NO_OPERATION:
         /* Non-zero, it is one of D3D's software methods, which the GPU traps
-         * to D3D's interrupt handler on the console. Only the swap's interval
-         * matters here (nv2a_flip_hold.h), and method 5, whose handler
-         * wakes D3D's far-fence wait (nv2a_pb_set_wake_event); the rest stay
-         * no-ops.
+         * to D3D's interrupt handler on the console. Here the swap names
+         * the frame buffer, and method 5's handler wakes D3D's far-fence
+         * wait (nv2a_pb_set_wake_event); the rest stay no-ops.
          *
          * The GPU traps it as the console does:
          * the method and value are latched, the graphics interrupt raised,
@@ -5897,20 +5801,15 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             xbox_Nv2aPgraphTrapWait();
         if ((param & 0x1Fu) == 1u) {
             /* The swap: its payload is the frame buffer's address over the
-             * interval's four bits (nv2a_flip_hold.c). */
+             * interval's four bits. */
             s_gpu.swap_fb = (param >> 5) & 0x07FFFFF0u;
             s_gpu.swap_named = 1;
         }
         if ((param & 0x1Fu) == 5u && s_wake_va)
             xbox_SetTitleEvent(s_wake_va);
-        if (!nv2a_pb_exec_flip_pacing()) {
-            if (!imm_vertex_method(method, param))
-                note_unhandled(method, param);   /* as before the hold */
-            break;
-        }
-        if (param)
-            xbox_FlipHoldSwap(&s_flip_hold, param);
-        return;
+        if (!imm_vertex_method(method, param))
+            note_unhandled(method, param);
+        break;
 
     case NV097_SET_FLIP_READ:
         if (s_ftrace == 2)
@@ -5941,22 +5840,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         return;
 
     case NV097_FLIP_STALL: {
-        /* The flip is measured from the vblank the title swapped in (the
-         * walk's start, s_walk_vbl); the hold's clock starts here, before
-         * the present below: a vsynced present can hold this thread for a
-         * host frame, and that time counts against the hold. */
-        uint64_t stall_ns = xbox_HostNowNs();
-        int clock_ok;
-        uint32_t stall_vbl;
-        (void)flip_clock(stall_ns, &clock_ok);
-        stall_vbl = s_walk_vbl;
+        uint64_t stall_ns;
         flip_pick_drawn();
         if (s_ftrace == 2)
             fprintf(stderr, "[FTRACE] FLIP_STALL presenting %08X (color now %08X)%c",
                     s_gpu.drawn_offset, s_gpu.color_offset, 10);
-        /* The stall ends when the buffer being read is the one just finished.
-         * There is no scanout here to wait for, so that is now; when the
-         * title may go on is the flip hold's (below). */
+        /* The executor's own read index, for its report: the buffer just
+         * finished. The stall itself is on the register's indices, below. */
         s_gpu.flip_read = s_gpu.flip_write;
         if (s_on_flip)
             s_on_flip();
@@ -5975,10 +5865,6 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             p.va = done ? dma_resolve(done) : 0;
             p.pitch = done_pitch;
             p.aa_sy = aa_sy;
-            /* Before this flip arms its hold: the vblank it will be held
-             * until, counted from the flip before. */
-            if (nv2a_pb_exec_flip_pacing())
-                p.has_due = xbox_FlipHoldDue(&s_flip_hold, &p.due);
             shown = s_backend_present(&p);
         } else if (s_backend_present_sync)
             s_backend_present_sync();
@@ -6045,27 +5931,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          * title's vblank interrupt completes a flip (xbox_Nv2aFlipStall).
          * Both walks stop with it, so a second swap in the segment reaches
          * the title's handler only after the first flip is done. */
-        {
-            int stalled = xbox_Nv2aFlipStall();
-
-            if (stalled > 0) {
-                s_stall_waits++;
-                s_stall_ns += xbox_HostNowNs() - stall_ns;
-            }
-            /* The indices are not kept: the hold, on the vblank count. Not
-             * inside a pushbuffer CALL the walk could not come back to
-             * (nv2a_pb_scan_in_call): that flip completes at once and still
-             * sets the count the next one is measured from. The DMA walk
-             * stops here while the hold lasts. The swap above (frame
-             * counter, present) is counted now, when the hold is armed, not
-             * at its release: what the title waits on is GET and the PFB
-             * flush, and a title polling its swap counter sees the flip up
-             * to a vblank early. */
-            if (stalled < 0 && nv2a_pb_exec_flip_pacing()) {
-                extern int nv2a_pb_scan_in_call(void);
-                xbox_FlipHoldStall(&s_flip_hold, stall_vbl, stall_ns,
-                                   clock_ok && !nv2a_pb_scan_in_call());
-            }
+        stall_ns = xbox_HostNowNs();
+        if (xbox_Nv2aFlipStall() > 0) {
+            s_stall_waits++;
+            s_stall_ns += xbox_HostNowNs() - stall_ns;
         }
         if (s_capture)
             s_capture->flip();
@@ -6380,7 +6249,7 @@ void nv2a_pb_exec_report(void)
         last_flips = s_gpu.flips;
         last_ms = now;
     }
-    flip_hold_report();
+    flip_stall_report();
     fprintf(stderr, "[GPU] surface 0x%08X pitch %u clip %ux%u+%u+%u"
                     " clears %u | %u unhandled methods (%d distinct)\n",
             s_gpu.color_offset, s_gpu.pitch, s_gpu.clip_w, s_gpu.clip_h,

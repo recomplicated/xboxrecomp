@@ -666,8 +666,8 @@ with `XBOXRECOMP_IMGUI`, the panel.
 
 `nv2a_perf.h`, part of the executor, so it needs no Vulkan. A frame is from one
 flip to the next, as the thread that carries out the title's commands reaches
-them; a flip is then held (`RECOMP_FLIP_PACING`), so the hold is at the start of
-a frame.
+them; the wait at a flip for the title to complete it (`FLIP_STALL`) is at the
+start of a frame.
 
 | In the `[PERF]` line | Is |
 |---|---|

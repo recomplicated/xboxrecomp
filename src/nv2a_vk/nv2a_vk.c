@@ -6154,7 +6154,7 @@ static int present_picture(const Nv2aPresent *p)
     if (picture >= 0 && g.lost)
         nv2a_vk_present_drop(picture);
     else if (picture >= 0)
-        nv2a_vk_present_show(picture, g.submits, 480 * p->aa_sy * scale, p->has_due, p->due,
+        nv2a_vk_present_show(picture, g.submits, 480 * p->aa_sy * scale,
                              nv2a_perf_frame_open());
     return g.mode != NV2A_VK_COPYBACK_ALWAYS || nv2a_vk_present_on();
 }

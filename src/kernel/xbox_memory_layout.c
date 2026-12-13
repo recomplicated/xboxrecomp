@@ -20,7 +20,6 @@
 #include "guest_vmem.h"
 #include "kernel_missing.h"
 #include "guest_guard.h"
-#include "nv2a_flip_hold.h"
 #include "nv2a_capture.h"
 #if defined(XBOXRECOMP_NV2A_VK)
 #include "nv2a_vk.h"
@@ -1293,7 +1292,7 @@ static volatile LONG g_pgraph_trap_on = -1;   /* -1 until the first raise */
  * and a level load, thousands of kickoffs long, looked frozen. Clearing them
  * from inside the walk answers the kickoff within a few hundred commands,
  * without a thread of its own spinning on a host core. */
-static void nv2a_ack_busy_bits(int flip_held)
+static void nv2a_ack_busy_bits(void)
 {
     volatile uint32_t *regs = (volatile uint32_t *)g_nv2a_memory;
 
@@ -1303,8 +1302,6 @@ static void nv2a_ack_busy_bits(int flip_held)
         volatile uint32_t *r =
             (volatile uint32_t *)((char *)regs + NV2A_ACK[i].offset);
         uint32_t mask = NV2A_ACK[i].busy_mask;
-        if (flip_held && NV2A_ACK[i].offset == NV2A_ACK_PFB_FLUSH)
-            continue;
         /* With software-method traps armed, PGRAPH_INTR and PCRTC_INTR
          * are write-1-to-clear and only a trap or a vblank sets them: their
          * bits, and their lines in PMC_INTR_0, are the title's to
@@ -1329,7 +1326,7 @@ static void nv2a_ack_busy_bits(int flip_held)
 
 void xbox_Nv2aAckBusyBits(void)
 {
-    nv2a_ack_busy_bits(0);
+    nv2a_ack_busy_bits();
 }
 
 /* The PFB flush kick alone, one load when nothing is pending: the walker
@@ -1351,14 +1348,14 @@ void xbox_Nv2aAckKickoff(void)
 /* What the GPU thread owes the title on every pass, whatever it is doing:
  * its main loop calls this, and so does a wait inside a walk (FLIP_STALL),
  * or the guest's tick count and every device poll answered here stop for as
- * long as the GPU waits. flip_held: the PFB flush is left unanswered. */
-static void nv2a_thread_duties(int flip_held)
+ * long as the GPU waits. */
+static void nv2a_thread_duties(void)
 {
     volatile uint32_t *regs = (volatile uint32_t *)g_nv2a_memory;
 
     if (g_guest_guard_waiting)
         guest_guard_poll();
-    nv2a_ack_busy_bits(flip_held);
+    nv2a_ack_busy_bits();
     for (size_t i = 0; i < sizeof(NV2A_IDLE) / sizeof(NV2A_IDLE[0]); i++) {
         volatile uint32_t *r =
             (volatile uint32_t *)((char *)regs + NV2A_IDLE[i].offset);
@@ -1406,13 +1403,7 @@ const char *xbox_DevicePollName(uint32_t addr)
 /* Whether a poll of `addr` (on the list) waits on this model now. */
 int xbox_DevicePollSlowNow(uint32_t addr)
 {
-    extern int nv2a_pb_exec_flip_held(void);
-
-    if (addr == XBOX_NV2A_BASE + NV2A_ACK_PFB_FLUSH)
-        return 1;
-    if (addr == XBOX_NV2A_BASE + NV2A_USER_DMA_GET)
-        return nv2a_pb_exec_flip_held();
-    return 0;
+    return addr == XBOX_NV2A_BASE + NV2A_ACK_PFB_FLUSH;
 }
 
 /* One word of the NV2A register file (offset from the register base), or NULL
@@ -1829,7 +1820,7 @@ void xbox_Nv2aPgraphTrapWait(void)
         }
         now = xbox_HostNowNs();
         if (!duties || now - duties >= 200000u) {
-            nv2a_thread_duties(0);
+            nv2a_thread_duties();
             duties = now;
         }
         if ((*pmc & (LONG)PMC_INTR_PGRAPH) && (!asked || now - asked >= 2000000u)) {
@@ -1885,25 +1876,14 @@ static void pgraph_status(uint32_t v)
  * is said once a second instead. Meanwhile the thread does what it owes
  * the title on every pass, the PFB flush answered as when idle (measured),
  * and PGRAPH_STATUS reads busy.
- * Returns -1 when the indices are not kept (traps off, or
- * RECOMP_FLIP_INCREMENT=0, the vblank count's release kept for A/B runs),
- * 0 when the stall passed at once, 1 when it waited. */
+ * Returns 0 when the stall passed at once, 1 when it waited. */
 int xbox_Nv2aFlipStall(void)
 {
-    static int on = -1;
     uint64_t start, said = 0;
     int was;
 
-    if (on < 0) {
-        const char *e = getenv("RECOMP_FLIP_INCREMENT");
-
-        on = xbox_Nv2aPgraphTrapOn() && !(e && !strcmp(e, "0"));
-        if (xbox_Nv2aPgraphTrapOn() && !on)
-            fprintf(stderr, "  [GPU] flips released on the vblank count"
-                    " (RECOMP_FLIP_INCREMENT=0)\n");
-    }
-    if (!on)
-        return -1;
+    if (!xbox_Nv2aPgraphTrapOn())
+        return 0;
     if (!nv2a_flip_stalled(PG_REG(PGRAPH_SURFACE_OFF)))
         return 0;
     pgraph_status(1);
@@ -1913,7 +1893,7 @@ int xbox_Nv2aFlipStall(void)
            && !InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
         uint64_t s = (xbox_HostNowNs() - start) / 1000000000u;
 
-        nv2a_thread_duties(0);
+        nv2a_thread_duties();
         if (s > said && s <= 5) {
             said = s;
             fprintf(stderr, "  [GPU] FLIP_STALL: %u s with no PGRAPH_INCREMENT"
@@ -1944,22 +1924,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 {
     volatile uint32_t *regs = (volatile uint32_t *)param;
     while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
-        /* A flip held for its vblank (nv2a_flip_hold.h): this pass walks
-         * nothing, leaves DMA_GET where it is and acknowledges no PFB flush,
-         * which is how the title feels the console's FLIP_STALL. Nothing is
-         * locked while it waits; the release depends only on the vblank
-         * count and the clock.
-         *
-         * The hold is per submitted segment: the walk that arms it finishes
-         * its segment and sets GET to PUT, and the next segment waits. A
-         * D3D present kicks off right after its stall, so the stall ends
-         * its segment and the two are the same; a segment carrying two
-         * flips paces only the last. The DMA walk instead stops at the
-         * held flip and goes on from it (RECOMP_FLIP_STOP, nv2a_pb_scan.c). */
-        extern int nv2a_pb_exec_flip_poll(void);
-        int flip_held = nv2a_pb_exec_flip_poll();
-        nv2a_perf_phase(flip_held ? NV2A_PERF_HOLD : NV2A_PERF_TITLE);
-        nv2a_thread_duties(flip_held);
+        nv2a_perf_phase(NV2A_PERF_TITLE);
+        nv2a_thread_duties();
         /* DMA_GET used to be set to DMA_PUT here, at the top of the tick,
          * before the scan below had executed anything.
          *
@@ -1993,15 +1959,9 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             static DWORD  last_put_ms;
             static uint32_t last_put;
             static uint32_t get_written = 0xFFFFFFFFu;  /* GET as we last left it */
-            /* The DMA walk stopped at a held flip, short of PUT, at walk_get:
-             * it goes on once the flip is released, whether PUT moves or not. */
-            static int walk_behind;
-            uint32_t walk_get = 0;
             DWORD now_ms = GetTickCount();
             uint32_t put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
-            if (!flip_held
-                    && (put != last_put || walk_behind
-                        || (now_ms - last_put_ms) > 2000)) {
+            if (put != last_put || (now_ms - last_put_ms) > 2000) {
                 nv2a_perf_phase(NV2A_PERF_WORK);
                 /* Survey the segment the title just submitted, once. */
                 {
@@ -2026,7 +1986,6 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                     extern void nv2a_pb_resync(uint32_t);
                     extern int  nv2a_pb_dma_walk(void);
                     extern void nv2a_pb_scan_segment(uint32_t, uint32_t);
-                    extern int  nv2a_pb_walk_behind(uint32_t, uint32_t *);
 
                     if (nv2a_pb_dma_walk()) {
                         uint32_t get_now = *(volatile uint32_t *)
@@ -2039,9 +1998,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                          * before it. */
                         if (get_written == 0xFFFFFFFFu || get_now != get_written)
                             nv2a_pb_resync(get_now);
-                        if (put != last_put || walk_behind)
+                        if (put != last_put)
                             nv2a_pb_scan(put);
-                        walk_behind = nv2a_pb_walk_behind(put, &walk_get);
                     } else {
                         /* The segment scan, the default: the bytes between
                          * the previous PUT and this one. The pushbuffer is a
@@ -2082,11 +2040,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                         nv2a_pb_scan_report();
                     }
                 }
-                /* Consumed, now that it has actually been executed; up to the
-                 * held flip only, where the walk left GET, if it stopped. */
-                if (walk_behind) {
-                    get_written = walk_get;
-                } else {
+                /* Consumed, now that it has actually been executed. */
+                {
                     volatile uint32_t *get =
                         (volatile uint32_t *)((char *)regs
                                               + NV2A_USER_DMA_GET);

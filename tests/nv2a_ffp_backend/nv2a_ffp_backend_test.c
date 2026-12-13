@@ -46,9 +46,6 @@ int nv2a_pb_dma_walk(void) { return 1; }             /* RECOMP_PB_WALK=dma: 0x03
 void xbox_FramebufferWindowStart(void) {}
 void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
 void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
-/* The flip hold (nv2a_flip_hold.c, linked in). No vblank moves here, so the
- * executor never holds a flip; the walk is never inside a pushbuffer CALL. */
-int nv2a_pb_scan_in_call(void) { return 0; }
 uint32_t xbox_VblankCount(void) { return 0; }
 uint64_t xbox_HostNowNs(void) { return 0; }
 /* The software-method trap: never raised here. */
@@ -112,13 +109,6 @@ int main(void)
 
     nv2a_backend_fixture_init(&s_be);
     nv2a_backend_register(nv2a_backend_fixture_bind(&s_be));
-
-    /* The flip hold is opt-in: unset, RECOMP_FLIP_PACING leaves every flip
-     * completing at once and method 0x100 an unhandled no-op, as before. */
-    if (!getenv("RECOMP_FLIP_PACING")) {
-        extern int nv2a_pb_exec_flip_pacing(void);
-        CHECK(nv2a_pb_exec_flip_pacing() == 0);
-    }
 
     /* A 640x480 surface at 2x2 anti-aliasing: SET_SURFACE_CLIP is in logical
      * pixels, the real surface is 1280x960 with a 5120-byte pitch. */

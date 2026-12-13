@@ -118,12 +118,6 @@ typedef struct Nv2aPresent {
     uint32_t va;        /* the surface to show; 0: none */
     uint32_t pitch;
     uint32_t aa_sy;     /* its vertical anti-aliasing factor, 1 or 2 */
-    /* RECOMP_FLIP_PACING: the vblank (xbox_VblankCount) the flip is due on,
-     * see xbox_FlipHoldDue. The picture belongs on that vblank, or at once
-     * when the count has reached it. has_due 0: show it at once (pacing off,
-     * the first flip, IMMEDIATE, the edge rule). */
-    int      has_due;
-    uint32_t due;
 } Nv2aPresent;
 
 /* For a back end that has the picture itself and does not wait for the GPU at

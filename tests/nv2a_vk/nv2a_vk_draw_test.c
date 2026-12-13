@@ -94,7 +94,6 @@ uint32_t xbox_Nv2aFenceWordVa(void) { return 0; }
 int nv2a_pb_dma_walk(void) { return 1; }
 void xbox_FramebufferWindowStart(void) {}
 void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
-int nv2a_pb_scan_in_call(void) { return 0; }
 static volatile unsigned s_vblanks;
 uint32_t xbox_VblankCount(void) { return s_vblanks; }
 static int s_wide;
@@ -5355,8 +5354,6 @@ static void test_all(void)
 /* ---- the window's swap chain (nv2a_vk_present.h): `present` -------------- */
 
 #if defined(_WIN32)
-extern void nv2a_pb_exec_walk_begin(void);
-extern int nv2a_pb_exec_flip_poll(void);
 
 static uint32_t s_seen[1280 * 960], s_seen_w, s_seen_h;
 
@@ -6445,39 +6442,6 @@ static void test_present(void)
     CHECK(perf.frames == 11 && perf.shown.n == 10 && perf.skipped == 0);
     nv2a_perf_set(0);
 
-    /* Held for its vblank (RECOMP_FLIP_PACING), as the executor holds flips. */
-    s_vblanks = 100;
-    nv2a_pb_exec_walk_begin();
-    flip();                                     /* where it counts from */
-    nv2a_vk_wait();
-    was = shown_stats();
-    {
-        /* The window shows a held picture anyway after DUE_MS (100 ms) on
-         * this clock; a busy machine can wake this thread later than that,
-         * so only a look taken sooner can tell. */
-        ULONGLONG t0 = GetTickCount64();
-        unsigned shown;
-
-        nv2a_pb_exec_walk_begin();
-        flip();                                 /* for 101 */
-        Sleep(50);
-        shown = shown_stats().shown;
-        if (GetTickCount64() - t0 < 100)
-            CHECK(shown == was.shown);
-    }
-    s_vblanks = 101;
-    CHECK(!nv2a_pb_exec_flip_poll());
-    CHECK(shown_by(was.shown + 1));
-    nv2a_pb_exec_walk_begin();
-    s_vblanks = 103;                            /* the next is late: at once */
-    flip();
-    CHECK(shown_by(was.shown + 2));
-    nv2a_pb_exec_flip_poll();
-    nv2a_pb_exec_walk_begin();
-    flip();                                     /* no vblank comes: not for ever */
-    CHECK(shown_by(was.shown + 3));
-    nv2a_vk_wait();
-
     /* Its window closed, the title goes on. */
     CHECK(nv2a_vk_present_on() && s_external == 3);
 #if defined(XBOXRECOMP_IMGUI)
@@ -6510,7 +6474,6 @@ static int present_main(void)
     nv2a_vk_panel_set(NV2A_VK_PANEL_OFF);
     _putenv_s("RECOMP_NV2A_VK_PANEL", "");
 #endif
-    _putenv_s("RECOMP_FLIP_PACING", "1");
     if (!memory_init() || !nv2a_vk_init() || s_external != 2) {
         puts("no Vulkan window output here: skipped");
         return 77;

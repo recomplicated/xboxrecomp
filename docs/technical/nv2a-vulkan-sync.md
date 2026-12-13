@@ -217,8 +217,8 @@ So:
   `GET_REPORT` submits what is recorded: otherwise a title could wait for
   commands never sent. Results arrive up to two frames later than the CPU
   rasteriser's.
-- **The pacing of flips** (`RECOMP_FLIP_PACING`) is the executor's and does
-  not change.
+- **The pacing of flips** is the title's own (`flip-completion.md`) and
+  does not change.
 - **A render thread** is not planned yet. Recording is about 4 to 5 ms; decide
   after step 5, from a measurement.
 

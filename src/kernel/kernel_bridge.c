@@ -3182,8 +3182,7 @@ static volatile LONG g_vbl_declined;
  * it is pending only counts, as a latched line coalesces. */
 static volatile LONG g_vbl_tick_busy;
 
-/* RECOMP_VBLANK: unset, empty or 0, no vblanks (0 is off as it is for
- * RECOMP_FLIP_PACING, so an A/B run's RECOMP_VBLANK=0 really is off). Any
+/* RECOMP_VBLANK: unset, empty or 0, no vblanks. Any
  * other value ("paced" by convention) is the schedule below. The ~50 Hz
  * tick that RECOMP_VBLANK=1 used to select is gone. */
 int xbox_VblankMode(const char *env)

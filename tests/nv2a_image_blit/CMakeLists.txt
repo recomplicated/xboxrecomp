@@ -5,7 +5,6 @@ add_executable(nv2a-image-blit-test nv2a_image_blit_test.c
     ../../src/kernel/nv2a_pb_exec.c
     ../../src/kernel/nv2a_vsh_interp.c
     ../../src/kernel/nv2a_combiner.c
-    ../../src/kernel/nv2a_flip_hold.c
     ../../src/kernel/nv2a_perf.c)
 target_include_directories(nv2a-image-blit-test PRIVATE ../../src/kernel ../../src)
 if(MSVC)
