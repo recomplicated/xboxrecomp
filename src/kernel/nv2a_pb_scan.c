@@ -61,18 +61,8 @@ static int s_scan_enabled = -1;
 extern void xbox_Nv2aAckBusyBits(void);
 static uint32_t s_ack_tick;
 /* The kickoff's PFB flush bit alone is answered at every command (D3D spins on
- * it). RECOMP_KICK_ANSWER=0: only with the rest, every 256 commands. */
+ * it). */
 extern void xbox_Nv2aAckKickoff(void);
-static int s_kick_answer = -1;
-static void kick_answer(void)
-{
-    if (s_kick_answer < 0) {
-        const char *e = getenv("RECOMP_KICK_ANSWER");
-        s_kick_answer = !(e && e[0] == '0');
-    }
-    if (s_kick_answer)
-        xbox_Nv2aAckKickoff();
-}
 
 /* Either switch, read once. The answer "not set" has to be cached as well as
  * "set": this runs on every pass of the NV2A poll loop, and on the default
@@ -354,7 +344,7 @@ static void pb_consume(const uint8_t *mem, uint32_t put, uint32_t *words)
         s_pend_left--;
         (*words)++;
         if (s_exec_enabled)
-            kick_answer();
+            xbox_Nv2aAckKickoff();
     }
 }
 
@@ -397,7 +387,7 @@ void nv2a_pb_scan(uint32_t put_phys)
 
         /* Keep answering kickoffs while executing; see xbox_Nv2aAckBusyBits. */
         if (s_exec_enabled) {
-            kick_answer();
+            xbox_Nv2aAckKickoff();
             if ((++s_ack_tick & 0xFFu) == 0)
                 xbox_Nv2aAckBusyBits();
         }

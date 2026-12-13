@@ -63,7 +63,7 @@ Three faults in the structure keep producing these:
 
 Switches are a symptom. Each fix kept the old path behind one
 (`RECOMP_FLIP_STOP`, `RECOMP_FLIP_INCREMENT`, `RECOMP_TRAP_SPIN`,
-`RECOMP_PGRAPH_DECODE`, `RECOMP_KICK_ANSWER`), on top of two pushbuffer
+`RECOMP_PGRAPH_DECODE`), on top of two pushbuffer
 walks and three pacing modes. One or two combinations are ever played;
 the rest is untested code every later change must step around.
 
@@ -360,7 +360,7 @@ Switches, once their layer is gone or proven:
 
 | Switch | Fate |
 |---|---|
-| `RECOMP_PGRAPH_DECODE`, `RECOMP_KICK_ANSWER` | removed with the path each keeps alive (`RECOMP_TRAP_SPIN`, `RECOMP_FLIP_INCREMENT`, `RECOMP_FLIP_STOP`: done) |
+| `RECOMP_PGRAPH_DECODE` | removed with the path it keeps alive (`RECOMP_TRAP_SPIN`, `RECOMP_FLIP_INCREMENT`, `RECOMP_FLIP_STOP`: done) |
 | ~~`RECOMP_FLIP_PACING` (`0`, `1`, `edge`)~~ | removed 2026-12-13: the title paces its own flips |
 | `RECOMP_PGRAPH_TRAP` | removed as a switch: traps are how flips work |
 | `RECOMP_FLIP_INTERVAL` | kept, a user setting (and `nv2a_pb_flip_interval_set()` for a title's own code): the interval is written into the swap's parameter before the title's handler reads it |
