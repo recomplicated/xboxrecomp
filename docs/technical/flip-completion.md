@@ -196,8 +196,7 @@ Two things this adds to the plan:
   Not modelled, not seen; a case for the lab title.
 
 Still not modelled, so the test says nothing about it: IMMEDIATE, a trap
-the title does not service, a vblank interrupt that is lost, and the
-segment scan (which does not stop at a held flip).
+the title does not service, and a vblank interrupt that is lost.
 
 ### 2. A flip lab title, on the console and under the toolkit
 
@@ -366,7 +365,7 @@ Switches, once their layer is gone or proven:
 | `RECOMP_PGRAPH_TRAP` | removed as a switch: traps are how flips work |
 | `RECOMP_FLIP_INTERVAL` | kept, a user setting (and `nv2a_pb_flip_interval_set()` for a title's own code): the interval is written into the swap's parameter before the title's handler reads it |
 | `RECOMP_VBLANK`, `RECOMP_VBLANK_HZ`, `RECOMP_VBLANK_SPIN_US`, `RECOMP_PRESENT_VSYNC` | stay: the display's rate and the host's present mode |
-| `RECOMP_PB_WALK` | to decide: two pushbuffer walks is its own question, after this |
+| ~~`RECOMP_PB_WALK`~~ | removed 2026-12-13 with the segment scan: with traps always on, the DMA-engine walk's reason to be opt-in is gone, and it is the only walk |
 
 ## Order
 
@@ -420,7 +419,9 @@ Switches, once their layer is gone or proven:
   `DMA_GET` still at the segment's start (equal to `DMA_PUT` after the
   wrap) told it the ring was consumed. It wrote the next frame over
   commands not read; the walk read index data as a `NO_OPERATION` with a
-  value, and the title's handler could not service that trap.
+  value, and the title's handler could not service that trap. (The
+  segment walk is gone since 2026-12-13; the DMA-engine walk has always
+  published `DMA_GET` per command.)
 - **One game stopped registering a frame counter** when traps are on:
   its own vblank handler counts that field and queues each flip for one
   exact count, which the toolkit's second count stepped over. It was the

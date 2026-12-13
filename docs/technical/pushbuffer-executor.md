@@ -46,7 +46,9 @@ starts at the title's first GET, so device state sent before the first
 kickoff — the depth function, for one — is not lost.
 
 `tests/nv2a_pb_walk` checks the walk with a stubbed executor: `CALL` and
-`RETURN`, `JUMP`, non-increasing methods, a resync, and a bad target.
+`RETURN`, `JUMP` and the ring's wrap, non-increasing methods and the
+executor's runs, a method cut by PUT, a resync, bad targets, and the window's
+end against a page that faults.
 
 ## Answering the Title While It Runs
 
@@ -273,7 +275,6 @@ when it matters rather than adding callbacks.
 |---|---|
 | `RECOMP_PB_SCAN` | read-only survey of the pushbuffer; ranks what is not implemented |
 | `RECOMP_PB_EXEC` | execute it |
-| `RECOMP_PB_WALK=dma` | walk the pushbuffer like the DMA engine (JUMPs, wraps, GET per command) instead of scanning each submitted segment; see [The DMA Walk Is Opt-In](#the-dma-walk-is-opt-in) |
 | `RECOMP_PB_EXEC_VERBOSE` | per-batch trace |
 | `RECOMP_FFP_TRACE` | composite matrix and sample vertices of the first fixed-function batches |
 | `RECOMP_TEX_BILINEAR` | the CPU rasteriser blends the four nearest texels of every textured pixel instead of taking the nearest one, whatever `SET_TEXTURE_FILTER` asked for. All three sampling paths: pixel-position batches, the perspective path and the register-combiner stages. Off by default: nearest texel. No mip levels, so a minified texture is not blurred by level. A GPU back end has its own filtering and is not affected |
@@ -281,20 +282,21 @@ when it matters rather than adding callbacks.
 | `RECOMP_FFP_FLIP_NORMALS` | light the side of a fixed-function mesh that faces the viewer, even when the title left two-sided lighting off. Not hardware behaviour: a compatibility option for a game project to turn on, off by default |
 | `RECOMP_STRIP_ALT_WINDING` | emit every odd triangle of a triangle strip with its first two vertices swapped, so all of a strip's triangles wind the same way, as a strip does on hardware. Off by default: the executor emits `(i, i+1, i+2)` for every `i`. A back end that culls, or lights two-sided, from the winding drops or back-lights every second strip triangle without it |
 
-## The DMA Walk Is Opt-In
+## One Walk
 
-`RECOMP_PB_WALK=dma` turns on the DMA-engine walk; without it the executor
-scans each segment between the previous `DMA_PUT` and the new one, as it did
-before the walk existed.
+The DMA-engine walk is the only way the executor reads the pushbuffer. Until
+2026-12-13 it was opt-in (`RECOMP_PB_WALK=dma`), beside a segment scan that
+read each span between the previous `DMA_PUT` and the new one.
 
-The walk is the more faithful of the two, and that is the reason it is opt-in.
-Told exactly how far the GPU has got (`DMA_GET` per command), XDK D3D's fence code takes its "GPU far behind" path: it patches a
-software method (`NO_OPERATION` with a value) into the pushbuffer and sleeps on
-an event that the GPU's interrupt for that method sets. Until the runtime
-delivers that interrupt, a title that runs under the segment scan can freeze
-under the walk on the first screen whose pushbuffer makes the walk long
-enough. Burnout 3 did, at its Crash Nav menu, with the main thread in
-`KeWaitForSingleObject` under D3D's fence wait.
-
-Turn the walk on for a project that delivers the GPU's software-method
-interrupt, or to bring up a title the segment scan draws wrongly.
+It was opt-in because it is the more faithful of the two. Told exactly how far
+the GPU has got (`DMA_GET` per command), XDK D3D's fence code takes its "GPU
+far behind" path: it patches a software method (`NO_OPERATION` with a value)
+into the pushbuffer and sleeps on an event that the GPU's interrupt for that
+method sets. While the runtime did not deliver that interrupt, a title that ran
+under the segment scan could freeze under the walk: Burnout 3 did, at its Crash
+Nav menu, with the main thread in `KeWaitForSingleObject` under D3D's fence
+wait. Software-method traps are always on since flip completion
+([Flip Completion](flip-completion.md)), so the reason was gone: every game's
+route replayed the same under the walk, and the scan and the switch were
+removed. A title the walk breaks needs the missing hardware behaviour in the
+walk, not a second walk.
