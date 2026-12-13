@@ -33,6 +33,7 @@
 #include "kernel.h"   /* XBOX_CONTIG_BASE / XBOX_CONTIG_SIZE */
 #include "xbox_memory_layout.h"
 #include "nv2a_flip_hold.h"
+#include "nv2a_flip_counters.h"
 #include "nv2a_perf.h"
 #include "platform/host_time.h"   /* xbox_HostNowNs */
 #if !defined(_WIN32)
@@ -5167,42 +5168,36 @@ int nv2a_pb_exec_flip_pacing(void)
         const char *e = getenv("RECOMP_FLIP_PACING");
         int m = (!e || !*e || !strcmp(e, "0")) ? 0
                 : !strcmp(e, "edge") ? 2 : 1;
-        const char *x = getenv("RECOMP_FLIP_INTERVAL");
         s_flip_hold.edge = m == 2;
         mode = m;
         if (e)
             fprintf(stderr, "  [GPU] flip pacing %s (RECOMP_FLIP_PACING=%s)\n",
                     m == 0 ? "off" : m == 2 ? "edge" : "on", e);
-        /* Set only when given: the settings file may have set it already. */
-        if (x && *x) {
-            if (x[0] >= '0' && x[0] <= '3' && !x[1])
-                nv2a_pb_flip_interval_set((unsigned)(x[0] - '0'));
-            else
-                fprintf(stderr, "  [GPU] RECOMP_FLIP_INTERVAL=%s ignored: 0 to 3\n", x);
-        }
-        if (s_flip_hold.interval_forced && !m)
-            fprintf(stderr, "  [GPU] the forced flip interval is ignored without flip"
-                    " pacing\n");
     }
     return mode;
 }
 
-/* RECOMP_FLIP_INTERVAL, or the settings menu while the title runs: hold every
- * flip for this many vblanks, whatever its swap asks for (0: as asked; above
- * 3 is ignored). Any thread; only with flip pacing. Said when it changes. */
+/* RECOMP_FLIP_INTERVAL, the settings menu, or the title's own code while it
+ * runs: every swap asks for this many vblanks, whatever the title pushed (0:
+ * as asked; above 3 is ignored). It is written into the swap's software
+ * method before the title's handler reads it (nv2a_swap_force_interval), so
+ * it takes effect at the next swap. Any thread. Said when it changes. */
+static volatile unsigned s_interval_forced;
+
 void nv2a_pb_flip_interval_set(unsigned vblanks)
 {
     static const char *const fps[] = { "as the title asks", "60 fps", "30 fps", "20 fps" };
 
-    if (vblanks > 3 || vblanks == s_flip_hold.interval_forced)
+    if (vblanks > 3 || vblanks == s_interval_forced)
         return;
+    s_interval_forced = vblanks;
     s_flip_hold.interval_forced = vblanks;
     fprintf(stderr, "  [GPU] flip interval: %s\n", fps[vblanks]);
 }
 
 unsigned nv2a_pb_flip_interval(void)
 {
-    return s_flip_hold.interval_forced;
+    return s_interval_forced;
 }
 
 /* The guest vblank count, and whether it is a running clock: vblanks are on
@@ -5566,7 +5561,16 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         return;
     }
     if (!s_exec_inited) {
+        const char *x = getenv("RECOMP_FLIP_INTERVAL");
+
         s_exec_inited = 1;
+        /* Set only when given: the settings file may have set it already. */
+        if (x && *x) {
+            if (x[0] >= '0' && x[0] <= '3' && !x[1])
+                nv2a_pb_flip_interval_set((unsigned)(x[0] - '0'));
+            else
+                fprintf(stderr, "  [GPU] RECOMP_FLIP_INTERVAL=%s ignored: 0 to 3\n", x);
+        }
         s_gpu.aa_sx = s_gpu.aa_sy = 1.0f;
         /* Stencil state as the hardware resets it: GL_ALWAYS, masks 0xFF,
          * GL_KEEP, until the title says otherwise. */
@@ -5888,6 +5892,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          * the method and value are latched, the graphics interrupt raised,
          * and this thread stops until the title's handler lets it go on.
          * XDK 3925 needs it: its flips are queued by that handler. */
+        param = nv2a_swap_force_interval(param, s_interval_forced);
         if (param && xbox_Nv2aPgraphRaise((subch << 16) | method, param))
             xbox_Nv2aPgraphTrapWait();
         if ((param & 0x1Fu) == 1u) {

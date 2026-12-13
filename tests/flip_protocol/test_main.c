@@ -399,6 +399,29 @@ int main(int argc, char **argv)
         if (!ok)
             failures++;
     }
+    /* The forced flip interval: the swap's software method (the low five
+     * bits 1) carries the frame buffer's address over IMMEDIATE (bit 8) and
+     * the interval (bits 5-7). Forced, the interval is replaced and
+     * IMMEDIATE dropped, in the value the title's handler will read; the
+     * address and every other method are left. */
+    {
+        const uint32_t fb = 0x03C00000u << 5;
+        int ok;
+
+        printf("forced flip interval\n");
+        ok = nv2a_swap_force_interval(fb | (2u << 5) | 1u, 0) == (fb | (2u << 5) | 1u)
+             && nv2a_swap_force_interval(fb | (2u << 5) | 1u, 1) == (fb | (1u << 5) | 1u)
+             && nv2a_swap_force_interval(fb | (1u << 5) | 1u, 2) == (fb | (2u << 5) | 1u)
+             && nv2a_swap_force_interval(fb | (1u << 5) | 1u, 3) == (fb | (3u << 5) | 1u)
+             && nv2a_swap_force_interval(fb | (8u << 5) | 1u, 1) == (fb | (1u << 5) | 1u)
+             && nv2a_swap_force_interval(fb | (9u << 5) | 1u, 2) == (fb | (2u << 5) | 1u)
+             && nv2a_swap_force_interval(fb | (2u << 5) | 5u, 1) == (fb | (2u << 5) | 5u)
+             && nv2a_swap_force_interval(0, 1) == 0
+             && nv2a_swap_force_interval(fb | (2u << 5) | 1u, 4) == (fb | (2u << 5) | 1u);
+        printf("  %s\n", ok ? "PASS" : "FAIL");
+        if (!ok)
+            failures++;
+    }
     printf("%s\n", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
 }

@@ -61,4 +61,18 @@ static inline int nv2a_flip_stalled(uint32_t surface)
            == nv2a_flip_field(surface, NV2A_FLIP_WRITE_SHIFT);
 }
 
+/* The swap's software method, a NO_OPERATION whose low five bits are 1:
+ * above them the interval in vblanks (three bits; DEFAULT and ONE are 1),
+ * IMMEDIATE, and the frame buffer's address. The title's D3D handler reads
+ * it from the trap and queues the flip for that many vblanks on. A forced
+ * interval (1 to 3) replaces the title's and drops IMMEDIATE in the value
+ * the handler will read, so the title and the GPU hold one number. 0, or
+ * any other method: as it came. */
+static inline uint32_t nv2a_swap_force_interval(uint32_t param, unsigned forced)
+{
+    if ((param & 0x1Fu) != 1u || forced < 1 || forced > 3)
+        return param;
+    return (param & ~(0xFu << 5)) | ((uint32_t)forced << 5);
+}
+
 #endif
