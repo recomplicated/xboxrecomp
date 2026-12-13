@@ -505,9 +505,7 @@ struct MCPXAPUState {
     int64_t pace_drain_us;      /* when that queue last fell or sat below high */
     bool pace_stalled;          /* device stopped consuming: host-clock pacing,
                                  * periods dropped (mcpx_apu_pace_step) */
-    bool pace_frames;           /* pace each frame, not each period
-                                 * (RECOMP_APU_PACE_FRAMES, default on) */
-    int pace_span_us;           /* eight frames take this long (pace_frames) */
+    int pace_span_us;           /* eight frames take this long */
     unsigned pace_full_asks;    /* pacing asks refused at a full queue */
     bool seq_ran;               /* the VP has rendered since the sequencer last
                                  * stayed off (mcpx_apu_frame_kind) */
@@ -567,14 +565,12 @@ void mcpx_apu_dsp_gprst_write(uint32_t val);
  * hands those 256 samples to the device. */
 void mcpx_apu_monitor_frame(MCPXAPUState *d);
 
-/* Frame-thread pacing at an EP-period boundary: 0 = render the next period
- * now, else microseconds to wait before asking again. See apu_core.c. */
+/* Frame-thread pacing, one decision per 32-sample frame: 0 = render the next
+ * frame now, else microseconds to wait before asking again. See apu_core.c. */
 int64_t mcpx_apu_pace_step(MCPXAPUState *d, int64_t now_us);
-/* The period pace_step admitted was rendered: spend its credit. A pass that
- * renders nothing (front end trapped) spends none. */
-void mcpx_apu_pace_rendered(MCPXAPUState *d);
-/* With pace_frames, pace_step asks per frame and this charges each one
- * (frame: its ep_frame_div before rendering). */
+/* The frame pace_step admitted was rendered: spend its credit (frame: its
+ * ep_frame_div before rendering). A pass that renders nothing (front end
+ * trapped) spends none. */
 void mcpx_apu_pace_frame_rendered(MCPXAPUState *d, int frame);
 
 /* What the frame thread does with the next 32-sample frame, from SECTL and

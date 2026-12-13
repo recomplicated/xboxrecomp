@@ -379,10 +379,10 @@ static void starve_case(void)
 }
 
 /* ---- pacing by queue depth ----
- * The frame thread's decision (mcpx_apu_pace_step) against the fake queue,
- * on a simulated clock: the device consumes 48 samples per millisecond
- * except during a stall. Rendering takes no simulated time, which is the
- * worst case for running ahead. */
+ * The frame thread's decision (mcpx_apu_pace_step), one per frame, against
+ * the fake queue, on a simulated clock: the device consumes 48 samples per
+ * millisecond except during a stall. Rendering takes no simulated time,
+ * which is the worst case for running ahead. */
 static uint64_t sim_consumed_at(int64_t now_us, int64_t stall_from,
                                 int64_t stall_us)
 {
@@ -424,18 +424,23 @@ static void pacing_case(void)
         if (now >= stall_from && now < stall_from + stall_us && q > max_q_stall)
             max_q_stall = q;
 
-        d->ep_frame_div = 0;
         int64_t w = mcpx_apu_pace_step(d, now);
         if (w > 0) { now += w; waits++; continue; }
 
-        for (int i = 0; i < PERIOD; i++) {
-            uint64_t k = seq + (uint64_t)i;
-            d->monitor.frame_buf[i][0] = (int16_t)(k & 0x7FFF);
-            d->monitor.frame_buf[i][1] = (int16_t)(uint16_t)(k >> 15);
+        /* One frame; the period goes to the device with its last one. */
+        int div0 = d->ep_frame_div;
+        if (div0 % 8 == 7) {
+            for (int i = 0; i < PERIOD; i++) {
+                uint64_t k = seq + (uint64_t)i;
+                d->monitor.frame_buf[i][0] = (int16_t)(k & 0x7FFF);
+                d->monitor.frame_buf[i][1] = (int16_t)(uint16_t)(k >> 15);
+            }
+            mcpx_apu_monitor_frame(d);
         }
-        d->ep_frame_div = 7;
-        mcpx_apu_monitor_frame(d);
-        mcpx_apu_pace_rendered(d);
+        d->ep_frame_div++;
+        mcpx_apu_pace_frame_rendered(d, div0);
+        if (div0 % 8 != 7)
+            continue;
         seq += PERIOD;
         periods++;
         if (now >= stall_from && now < stall_from + stall_us)
@@ -454,7 +459,9 @@ static void pacing_case(void)
            "%d at most in the stall, %llu underruns, %d submits during the stall\n",
            now / 1e6, minq, maxq, max_q_stall, (unsigned long long)underruns,
            submits_in_stall);
-    CHECK("steady queue stays within [low, high]", minq >= low && maxq <= high);
+    /* low is where the pacer speeds up, not a floor: the queue may dip a
+     * granule under it while the shorter span catches up (3..6 here). */
+    CHECK("steady queue never runs dry nor passes high", minq >= 1 && maxq <= high);
     CHECK("stall stops submission at high", max_q_stall <= high);
     CHECK("no underrun after start", underruns <= 1);
     CHECK("no sample dropped or duplicated", dev_seq_errors == 0
@@ -466,10 +473,11 @@ static void pacing_case(void)
 }
 
 /* ---- the frame loop around the pacer ----
- * One frame-thread pass at a period boundary, as mcpx_apu_frame_thread runs
- * it: throttle (pace_step until it says go), then, unless the front end is
- * trapped, render and submit a period and charge it (pace_rendered). A
- * trapped pass renders nothing, charges nothing and waits a millisecond. Sample k of the stream carries k (as the fake checks)
+ * One frame-thread pass, as mcpx_apu_frame_thread runs it: throttle
+ * (pace_step until it says go), then, unless the front end is trapped,
+ * render a frame, submit the period on its last frame, and charge the frame
+ * (pace_frame_rendered). A trapped pass renders nothing, charges nothing and
+ * waits a millisecond. Sample k of the stream carries k (as the fake checks)
  * counted from what the device was given, so dropped periods are not gaps. */
 struct loop_stats {
     int periods, submits, underruns, minq, maxq;
@@ -494,7 +502,6 @@ static int64_t loop_pass(MCPXAPUState *d, int64_t now, int64_t stall_from,
     bool trapped = (d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE_TRAPPED) != 0;
     int64_t sched = d->next_frame_time_us;
 
-    d->ep_frame_div = 0;
     for (;;) {                               /* throttle */
         consume(now, stall_from, stall_us, st);
         int64_t w = mcpx_apu_pace_step(d, now);
@@ -502,23 +509,28 @@ static int64_t loop_pass(MCPXAPUState *d, int64_t now, int64_t stall_from,
         now += w;
     }
     if (trapped) {
+        /* pace_step may restart a clock left behind from now; any other
+         * move would be credit spent on a frame never rendered */
         st->trapped_passes++;
-        if (d->next_frame_time_us != sched)
+        if (d->next_frame_time_us != sched && d->next_frame_time_us != now)
             st->trapped_charges++;
         return now + 1000;
     }
-    int tail0 = (int)dev_tail;
-    for (int i = 0; i < PERIOD; i++) {
-        uint64_t k = dev_tail + (uint64_t)i;
-        d->monitor.frame_buf[i][0] = (int16_t)(k & 0x7FFF);
-        d->monitor.frame_buf[i][1] = (int16_t)(uint16_t)(k >> 15);
+    int div0 = d->ep_frame_div;
+    if (div0 % 8 == 7) {
+        uint64_t tail0 = dev_tail;
+        for (int i = 0; i < PERIOD; i++) {
+            uint64_t k = dev_tail + (uint64_t)i;
+            d->monitor.frame_buf[i][0] = (int16_t)(k & 0x7FFF);
+            d->monitor.frame_buf[i][1] = (int16_t)(uint16_t)(k >> 15);
+        }
+        mcpx_apu_monitor_frame(d);
+        st->periods++;
+        if (dev_tail != tail0)
+            st->submits++;
     }
-    d->ep_frame_div = 7;
-    mcpx_apu_monitor_frame(d);
-    mcpx_apu_pace_rendered(d);
-    st->periods++;
-    if ((int)dev_tail != tail0)
-        st->submits++;
+    d->ep_frame_div++;
+    mcpx_apu_pace_frame_rendered(d, div0);
     return now;
 }
 
@@ -534,10 +546,10 @@ static MCPXAPUState *loop_device(void)
     return d;
 }
 
-/* A trap that starts on a period boundary must not spend pacing credit:
- * the trapped loop passes once a millisecond, and each pass used to advance
- * the schedule a whole period, so the lead the queue had built drained
- * after the trap. Here a 10 ms trap begins at a boundary every 60 ms. */
+/* A trap must not spend pacing credit: the trapped loop passes once a
+ * millisecond, and each pass once advanced the schedule a whole period, so
+ * the lead the queue had built drained after the trap. Here a 10 ms trap
+ * begins every 60 ms. */
 static void trapped_case(void)
 {
     MCPXAPUState *d = loop_device();
@@ -622,20 +634,20 @@ static void stall_fallback_case(void)
 /* ---- pacing each frame ----
  * The frame thread one 32-sample frame per pass, as it runs: throttle in
  * whole milliseconds (the real wait rounds up), render, submit on the
- * period's last frame, charge at the boundary. A title that stops a voice
- * waits for the next frame to start; stop requests are sampled every 10 us
- * of simulated time. The device drains sample by sample, or in whole
- * 512-sample buffers as an XAudio2 voice does. Per period, the eight frames
- * run back to back and the next bunch is up to a period away; spread, about
- * a millisecond. The queue, the rate and the sample sequence must come out
- * as with period pacing. */
+ * period's last frame, charge the frame. A title that stops a voice waits
+ * for the next frame to start; stop requests are sampled every 10 us of
+ * simulated time. The device drains sample by sample, or in whole
+ * 512-sample buffers as an XAudio2 voice does. The next frame is about a
+ * millisecond away at most; paced a period at a time, as the frame thread
+ * once was, the eight frames ran back to back and the next bunch was up to
+ * 6 ms away. */
 struct frame_pacing {
     double mean_ms, max_ms;
     int underruns, minq, maxq;
     int64_t end;
 };
 
-static void frame_pacing_run(int per_frame, int granule, struct frame_pacing *r)
+static void frame_pacing_run(int granule, struct frame_pacing *r)
 {
     MCPXAPUState *d = loop_device();
     int64_t now = 0, last = 0, probe = 300000;
@@ -644,7 +656,6 @@ static void frame_pacing_run(int per_frame, int granule, struct frame_pacing *r)
     int frames = 0;
 
     if (!d) { failures++; return; }
-    d->pace_frames = per_frame;
     memset(r, 0, sizeof(*r));
     r->minq = 1 << 30;
     while (frames < 8 * 1000) {
@@ -678,10 +689,7 @@ static void frame_pacing_run(int per_frame, int granule, struct frame_pacing *r)
             mcpx_apu_monitor_frame(d);
         }
         d->ep_frame_div++;
-        if (per_frame)
-            mcpx_apu_pace_frame_rendered(d, div0);
-        else if (div0 % 8 == 0)
-            mcpx_apu_pace_rendered(d);
+        mcpx_apu_pace_frame_rendered(d, div0);
         frames++;
         last = now;
     }
@@ -696,33 +704,27 @@ static void frame_pacing_run(int per_frame, int granule, struct frame_pacing *r)
 static void frame_pacing_case(void)
 {
     static const int granules[2] = { 1, 512 };
-    struct frame_pacing r[2][2];
+    struct frame_pacing r;
 
     for (int g = 0; g < 2; g++) {
-        for (int pf = 0; pf < 2; pf++)
-            frame_pacing_run(pf, granules[g], &r[g][pf]);
-        printf("frame pacing (device takes %d): next frame per period"
-               " %.2f ms mean, %.2f max; spread %.2f mean, %.2f max; queue"
-               " %d..%d, %d underruns, 1000 periods in %.3f s\n", granules[g],
-               r[g][0].mean_ms, r[g][0].max_ms, r[g][1].mean_ms,
-               r[g][1].max_ms, r[g][1].minq, r[g][1].maxq, r[g][1].underruns,
-               r[g][1].end / 1e6);
-        CHECK("per period: frames come in bunches (wait > 3 ms)",
-              r[g][0].max_ms > 3.0);
-        CHECK("spread: the next frame is at most 2 ms away", r[g][1].max_ms <= 2.0);
-        CHECK("spread: mean wait under a millisecond", r[g][1].mean_ms < 1.0);
-        CHECK("spread: queue as with period pacing",
-              r[g][1].minq >= r[g][0].minq && r[g][1].maxq <= 8);
-        CHECK("spread: no underrun after start",
-              r[g][1].underruns <= r[g][0].underruns);
-        CHECK("spread: runs at the device rate (1000 periods ~ 5.33 s)",
-              r[g][1].end > 5200000 && r[g][1].end < 5500000);
+        frame_pacing_run(granules[g], &r);
+        printf("frame pacing (device takes %d): next frame %.2f ms mean,"
+               " %.2f max; queue %d..%d, %d underruns, 1000 periods in"
+               " %.3f s\n", granules[g], r.mean_ms, r.max_ms, r.minq, r.maxq,
+               r.underruns, r.end / 1e6);
+        CHECK("the next frame is at most 2 ms away", r.max_ms <= 2.0);
+        CHECK("mean wait under a millisecond", r.mean_ms < 1.0);
+        CHECK("queue within [low, high]", r.minq >= 4 && r.maxq <= 8);
+        CHECK("no underrun after start", r.underruns <= 1);
+        CHECK("runs at the device rate (1000 periods ~ 5.33 s)",
+              r.end > 5200000 && r.end < 5500000);
     }
 }
 
-/* Spread, the device stops at 2 s and resumes at 3 s (as stall_fallback_case
- * for period pacing): the frames keep coming on the host clock, the periods
- * are dropped, and the queue paces again afterwards. */
+/* As stall_fallback_case, with whole-millisecond waits and a device that
+ * takes 512-sample buffers: the device stops at 2 s and resumes at 3 s, the
+ * frames keep coming on the host clock, the periods are dropped, and the
+ * queue paces again afterwards. */
 static void frame_pacing_stall_case(void)
 {
     MCPXAPUState *d = loop_device();
@@ -732,7 +734,6 @@ static void frame_pacing_stall_case(void)
     int minq = 1 << 30, maxq = 0, max_q = 0;
 
     if (!d) { failures++; return; }
-    d->pace_frames = 1;
     while (now < 5000000) {
         for (;;) {
             uint64_t c = sim_consumed_at(now, stall_from, stall_us) / 512 * 512;

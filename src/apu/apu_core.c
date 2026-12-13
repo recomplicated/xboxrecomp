@@ -1068,18 +1068,23 @@ static void pace_watch_stall(MCPXAPUState *d, int q, int high, int64_t now_us)
     }
 }
 
-/* Pacing one frame at a time (pace_frames, RECOMP_APU_PACE_FRAMES, on by
- * default). Paced a period at a time, the eight frames ran back to back and
- * the thread slept out the rest, where the hardware runs one every 0.67 ms:
- * a title that stops a voice and spins until the voice walk retires it
- * (DirectSound's StopEx, then GetStatus) waited for the next bunch, up to
- * 7 ms each (Burnout 3: 924 stops in 5 minutes). The idea is from
- * DMFBMX2/xboxrecomp#21, which measured the same waits in another title.
+/* One pacing decision per 32-sample frame. Returns 0 to render the next
+ * frame now, or how many microseconds to wait before asking again.
+ *
+ * Frames are paced one at a time, 0.67 ms apart as the hardware runs them.
+ * Paced a 256-sample period at a time, the eight frames ran back to back and
+ * the thread slept out the rest: a title that stops a voice and spins until
+ * the voice walk retires it (DirectSound's StopEx, then GetStatus) waited
+ * for the next bunch, up to 7 ms each (Burnout 3: 924 stops in 5 minutes).
+ * The idea is from DMFBMX2/xboxrecomp#21, which measured the same waits in
+ * another title.
  *
  * Each frame is due an eighth of a span after the one before it
- * (mcpx_apu_pace_frame_rendered). The queue is read where a period starts
- * and sets the span, so the level is held by small changes of rate instead
- * of a render-ahead burst and the wait that pays it back:
+ * (mcpx_apu_pace_frame_rendered). Without a queue to read (waveOut, or no
+ * device) the span is one period of host clock. With XAudio2 the queue is
+ * read where a period starts and sets the span, so the level is held by
+ * small changes of rate instead of a render-ahead burst and the wait that
+ * pays it back:
  *
  *   q >= high          no frame; ask again in an eighth of a period
  *   q <  low / 2       span 0, the period at once (start-up, after a stall)
@@ -1087,8 +1092,22 @@ static void pace_watch_stall(MCPXAPUState *d, int q, int high, int64_t now_us)
  *   above mid-band     9/8 of a period, slower
  *   otherwise          one period
  *
- * The stall rule and the restart from now are as in pace_step. */
-static int64_t pace_frames(MCPXAPUState *d, int64_t now_us)
+ * A device that stops consuming for good (an XAudio2 critical error or a
+ * removed device, a suspended PipeWire sink, a paused SDL device) would hold
+ * the queue at high forever, and with it the APU clock: no frames, no voice
+ * notifications, and every guest wait on them hangs. When the queue has not
+ * fallen for PACE_STALL_US the host clock paces instead and the periods are
+ * dropped rather than queued (pace_stalled, read by monitor_frame); the
+ * first fall of the queue hands pacing back to it.
+ *
+ * A frame's credit is charged by mcpx_apu_pace_frame_rendered, once the
+ * frame has been rendered, not here: a pass that renders nothing (the front
+ * end trapped) asks again, and charging each of those asks would let a trap
+ * eat the queue's lead.
+ *
+ * A clock that has fallen more than a period behind (after a stall, or the
+ * first call) restarts from now instead of rendering the backlog in a burst. */
+int64_t mcpx_apu_pace_step(MCPXAPUState *d, int64_t now_us)
 {
     if (d->ep_frame_div % 8 == 0) {
         int span = EP_FRAME_US;
@@ -1124,96 +1143,8 @@ static int64_t pace_frames(MCPXAPUState *d, int64_t now_us)
     return 0;
 }
 
-/* One pacing decision, taken at an EP-period boundary. Returns 0 to render
- * the next period now, or how many microseconds to wait before asking again.
- *
- * Without a queue to read (waveOut, or no device), the host clock paces one
- * period per EP_FRAME_US, as before. With XAudio2 the device queue paces:
- *
- *   queued >= high   wait one period (the device has enough; the clock is
- *                    not advanced, so a device that pauses briefly stops
- *                    rendering at high and nothing is dropped)
- *   queued <= low    render ahead of the clock, but no further ahead of it
- *                    than the queue can hold (high samples), so a device
- *                    that stops consuming cannot run the APU ahead of guest
- *                    time. (Bounding it by one device buffer instead holds
- *                    the queue under any low mark larger than a buffer: the
- *                    clock then admits one period per period and the queue
- *                    never climbs.)
- *   otherwise        one period per EP_FRAME_US of host clock, counted
- *                    from now rather than from a schedule a render-ahead
- *                    pushed forward
- *
- * A device that stops consuming for good (an XAudio2 critical error or a
- * removed device, a suspended PipeWire sink, a paused SDL device) would hold
- * the queue at high forever, and with it the APU clock: no frames, no voice
- * notifications, and every guest wait on them hangs. When the queue has not
- * fallen for PACE_STALL_US the host clock paces instead and the periods are
- * dropped rather than queued (pace_stalled, read by monitor_frame); the
- * first fall of the queue hands pacing back to it.
- *
- * The period's credit is charged by mcpx_apu_pace_rendered, once the period
- * has been rendered, not here: a pass that renders nothing (the front end
- * trapped) asks again a millisecond later, and charging each of those asks
- * let a trap that began on a period boundary eat the queue's lead.
- *
- * A clock that has fallen more than a period behind (after a stall, or the
- * first call) restarts from now instead of rendering the backlog in a burst.
- *
- * With pace_frames, pace_frames() above paces instead. */
-int64_t mcpx_apu_pace_step(MCPXAPUState *d, int64_t now_us)
-{
-    int64_t ahead_us = 0;
-    int mid_band = 0;
-
-    if (d->pace_frames)
-        return pace_frames(d, now_us);
-    if (d->ep_frame_div % 8)
-        return 0;
-
-    if (xa2_is_active()) {
-        int q    = xa2_queued_samples();
-        int low  = d->monitor.queued_bytes_low / SAMPLE_BYTES;
-        int high = d->monitor.queued_bytes_high / SAMPLE_BYTES;
-
-        pace_watch_stall(d, q, high, now_us);
-        if (d->pace_stalled)
-            ;                              /* host clock, as without a queue */
-        else if (q >= high) {
-            d->pace_full_asks++;
-            return EP_FRAME_US;
-        }
-        else if (q <= low)
-            ahead_us = (int64_t)high * EP_FRAME_US / MIXER_FRAME_SAMPLES;
-        else
-            mid_band = 1;
-    } else {
-        d->pace_stalled = false;
-    }
-
-    if (d->next_frame_time_us == 0 ||
-        now_us - d->next_frame_time_us > EP_FRAME_US)
-        d->next_frame_time_us = now_us;
-
-    /* In the band the lead a render-ahead built is already in the queue;
-     * keeping it in the schedule as well would idle until the queue had
-     * drained it. One period per period from here holds the level. */
-    if (mid_band && d->next_frame_time_us - now_us > EP_FRAME_US)
-        d->next_frame_time_us = now_us + EP_FRAME_US;
-
-    if (d->next_frame_time_us - now_us > ahead_us)
-        return d->next_frame_time_us - now_us - ahead_us;
-    return 0;
-}
-
-/* A period that pace_step admitted has been rendered: advance the clock. */
-void mcpx_apu_pace_rendered(MCPXAPUState *d)
-{
-    d->next_frame_time_us += EP_FRAME_US;
-}
-
-/* With pace_frames, frame (its ep_frame_div before rendering) has been
- * rendered: an eighth of the span, eight of them exactly one span. */
+/* Frame (its ep_frame_div before rendering) has been rendered: an eighth of
+ * the span, eight of them exactly one span. */
 void mcpx_apu_pace_frame_rendered(MCPXAPUState *d, int frame)
 {
     int k = frame % 8;
@@ -1551,10 +1482,7 @@ static void *mcpx_apu_frame_thread(void *arg)
 
         if (d->ep_frame_div != div0) {
             apu_frame_gap_check(d, &gap, pass_us);
-            if (d->pace_frames)
-                mcpx_apu_pace_frame_rendered(d, div0);
-            else if (div0 % 8 == 0)
-                mcpx_apu_pace_rendered(d);
+            mcpx_apu_pace_frame_rendered(d, div0);
         }
 
         /* The SSL tick: the sequencer's periodic sample-limit interrupt.
@@ -1745,10 +1673,6 @@ MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr)
         warn_reportf_err(local_err, "mcpx_apu_monitor_init failed: ");
     }
 
-    {
-        const char *pf = getenv("RECOMP_APU_PACE_FRAMES");
-        d->pace_frames = !pf || !*pf || *pf != '0';
-    }
 
     /* Start background frame thread */
     qemu_thread_create(&d->apu_thread, "mcpx.apu_thread",

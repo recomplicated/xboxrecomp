@@ -666,8 +666,9 @@ found nothing there. In every case the value was close enough to look right.*
 - **The voice processor runs one 32-sample frame at a time**, 0.67 ms apart as
   on the hardware, instead of eight back to back and then a sleep. A title that
   stops a voice and spins until the walk retires it waited up to 7 ms each
-  time, and Burnout 3's crash mode stops about 900 sounds in five minutes. On
-  by default; `RECOMP_APU_PACE_FRAMES=0` restores the old pacing —
+  time, and Burnout 3's crash mode stops about 900 sounds in five minutes
+  (first beside the old pacing, `RECOMP_APU_PACE_FRAMES=0`; the only pacing
+  since) —
   *[@rtaranu](https://github.com/rtaranu)* (#341)
 - **Idle-voice traps take turns.** Each frame trapped on the first idle voice
   in the list, so a voice the title left listed hid every one behind it.
