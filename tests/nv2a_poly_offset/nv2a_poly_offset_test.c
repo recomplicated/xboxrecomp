@@ -46,8 +46,6 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
 void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
 uint32_t xbox_VblankCount(void) { return 0; }
 uint64_t xbox_HostNowNs(void) { return 0; }
-void xbox_RegisterTitleEvent(uint32_t guest_va) { (void)guest_va; }
-void xbox_SetTitleEvent(uint32_t guest_va) { (void)guest_va; }
 int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
 void xbox_Nv2aPgraphTrapWait(void) { }
 void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param) { (void)method; (void)param; }

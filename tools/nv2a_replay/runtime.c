@@ -174,8 +174,6 @@ void recomp_exit_hook_run(const char *why) { (void)why; }
 int xbox_FramebufferOverlayState(void) { return 0; }
 uint32_t nv2a_hook_palette_snapshot(uint8_t rgb[256 * 3]) { (void)rgb; return 0; }
 void xbox_FramebufferOverlay(uint32_t *rgb) { (void)rgb; }
-void xbox_RegisterTitleEvent(uint32_t guest_va) { (void)guest_va; }
-void xbox_SetTitleEvent(uint32_t guest_va) { (void)guest_va; }
 int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
 void xbox_Nv2aPgraphTrapWait(void) { }
 void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param) { (void)method; (void)param; }

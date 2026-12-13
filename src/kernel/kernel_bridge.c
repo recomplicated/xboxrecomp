@@ -2314,18 +2314,6 @@ static HANDLE ke_guest_event_prepare(uint32_t guest_va, int *type)
     return h;
 }
 
-/* KeSetEvent on a registered title event, from the runtime (the GPU executor
- * standing in for an interrupt handler). */
-void xbox_SetTitleEvent(uint32_t guest_va)
-{
-    int type;
-    HANDLE ge;
-    BRIDGE_MEM32(guest_va + 4) = 1;
-    ge = ke_guest_event(guest_va, &type);
-    if (ge)
-        SetEvent(ge);
-}
-
 /* ── KeSetEvent (ordinal 145) ────────────────────────────── */
 static void bridge_KeSetEvent(void)
 {
@@ -8029,8 +8017,7 @@ static void ke_shadow_remove(uint32_t guest_va)
  * once now blocks until the event is set, and on a title whose setter the
  * runtime does not model yet (a GPU interrupt, say) that turns a spin into a
  * hang. Turn it on for a title that waits on events it built itself. */
-/* Title-built events whose setter is known: the runtime's (D3D's
- * software-method wake, nv2a_pb_set_wake_event), or the title's own KeSetEvent
+/* Title-built events whose setter is known: the title's own KeSetEvent
  * (ke_title_event_set). They take the path below whatever RECOMP_TITLE_KEVENTS
  * says. */
 #define KE_TITLE_EVENTS_MAX 32

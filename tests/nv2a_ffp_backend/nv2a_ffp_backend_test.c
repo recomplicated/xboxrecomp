@@ -54,8 +54,6 @@ void xbox_Nv2aPgraphTrapWait(void) { }
 void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param) { (void)method; (void)param; }
 int xbox_Nv2aFlipStall(void) { return -1; }
 /* D3D's far-fence event (software method 5): no title events here. */
-void xbox_RegisterTitleEvent(uint32_t guest_va) { (void)guest_va; }
-void xbox_SetTitleEvent(uint32_t guest_va) { (void)guest_va; }
 
 /* The registers the executor reads: PGRAPH 0x400B10, and one graphics object
  * as a title's D3D sets it up. PFIFO 0x2210 places a 4 KB object table at

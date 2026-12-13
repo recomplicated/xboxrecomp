@@ -51,9 +51,6 @@ int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data;
 void xbox_Nv2aPgraphTrapWait(void) { }
 void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param) { (void)method; (void)param; }
 int xbox_Nv2aFlipStall(void) { return -1; }
-/* D3D's far-fence event (software method 5): no title events here. */
-void xbox_RegisterTitleEvent(uint32_t guest_va) { (void)guest_va; }
-void xbox_SetTitleEvent(uint32_t guest_va) { (void)guest_va; }
 volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
 {
     (void)offset;
