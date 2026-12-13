@@ -24,7 +24,6 @@
 #include <stdint.h>
 #include <stddef.h>   /* ptrdiff_t */
 #include <stdlib.h>
-#include <string.h>
 
 #include "guest_guard.h"
 
@@ -39,7 +38,7 @@ static int s_seen_count;
  * with the command stream: a decoder that desynchronises produces plausible
  * looking method numbers out of parameter data, and the counts then describe
  * nothing. Unrecognised words are the tell. */
-static uint32_t s_tot_words, s_tot_unknown, s_tot_jumps, s_tot_segments;
+static uint32_t s_tot_words, s_tot_unknown, s_tot_jumps, s_tot_walks;
 static uint32_t s_tot_calls;
 
 /* Executing is opt-in separately from surveying: a survey is read-only, while
@@ -194,10 +193,10 @@ void nv2a_pb_scan_report(void)
     }
     if (!s_seen_count || !getenv("RECOMP_PB_SCAN"))
         return;
-    fprintf(stderr, "[PB] %u segments, %u words, %u jumps, %u calls,"
+    fprintf(stderr, "[PB] %u walks, %u words, %u jumps, %u calls,"
                     " %u unrecognised -- %d distinct (subchannel, method)"
                     " pairs\n",
-            s_tot_segments, s_tot_words, s_tot_jumps, s_tot_calls,
+            s_tot_walks, s_tot_words, s_tot_jumps, s_tot_calls,
             s_tot_unknown, s_seen_count);
     for (i = 0; i < s_seen_count; i++)
         fprintf(stderr, "  [PB]   subch %u  method 0x%04X  x%-6u %s\n",
@@ -509,193 +508,5 @@ void nv2a_pb_scan(uint32_t put_phys)
     s_tot_words += words;
     s_tot_unknown += unknown;
     s_tot_jumps += jumps;
-    s_tot_segments++;
-}
-
-/* RECOMP_PB_WALK=dma selects the DMA-engine walk above. The default is the
- * segment scan below, which is what the executor did before the walk existed.
- *
- * The walk is the more faithful of the two: it follows JUMPs and ring wraps,
- * keeps its own GET, publishes it before every command, and answers kickoffs
- * mid-walk. That fidelity changes what XDK D3D does. Told exactly how far the
- * GPU has got, D3D's fence code takes its "GPU far behind" path: it patches a
- * software method (NO_OPERATION with a value) into the pushbuffer and sleeps
- * on an event that the GPU's interrupt for that method signals. A runtime that
- * does not deliver that interrupt leaves the title asleep for good -- a title
- * that ran under the segment scan froze on the first screen whose pushbuffer
- * made the walk long enough. So the walk is opt-in, for projects that deliver
- * the GPU's software-method interrupt. */
-int nv2a_pb_dma_walk(void)
-{
-    static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("RECOMP_PB_WALK");
-        on = e && !strcmp(e, "dma");
-    }
-    return on;
-}
-
-/* The segment scan: walk commands from va to end_va. Returns the words
- * consumed.
- *
- * A CALL runs a subroutine -- a pushbuffer somewhere else in memory -- up to
- * its RETURN, then carries on after the CALL. RenderWare on the Xbox compiles
- * static geometry into pushbuffers and draws it with a CALL, so skipping CALLs
- * loses whole meshes. The NV2A has one level of subroutine, so a CALL inside a
- * call is not followed. A JUMP outside a call ends the segment: the ring's
- * wrap is handled by the caller, which scans the two pieces separately.
- * Addresses are physical, like PUT's, and reach guest memory through the
- * contiguous window. */
-static int s_in_call;
-
-static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
-                                uint32_t *jumps, uint32_t *unknown)
-{
-    const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
-    const uint32_t window_end = 0x80000000u + PB_RAM_BYTES;
-    uint32_t words = 0;
-    /* At a software-method trap the GPU stops for the title in the middle
-     * of a segment, and the title reads DMA_GET meanwhile: it follows
-     * the walk, as the GPU's does. Left where the segment began, a title
-     * whose frame fills its ring took the ring for consumed at the wrap and
-     * wrote the next frame over commands not read yet. Inside a CALL it
-     * stays at the CALL. */
-    volatile uint32_t *get_reg = NULL;
-
-    if (!in_call && s_exec_enabled > 0 && xbox_Nv2aPgraphTrapOn())
-        get_reg = xbox_Nv2aRegPtr(NV2A_USER_DMA_GET);
-
-    while (va < end_va && words < 0x100000u) {
-        uint32_t w;
-
-        if (get_reg)
-            *get_reg = va & PB_PHYS_MASK;
-        /* The 4 MB bounds are guesses: a pushbuffer near the top of the
-         * window ends where the window does, and a target past it (data
-         * read as a CALL or JUMP) is not followed. */
-        if (va >= window_end)
-            break;
-        if (end_va > window_end)
-            end_va = window_end;
-        w = *(const uint32_t *)(mem + va);
-        va += 4;
-        words++;
-        if (g_guest_guard_waiting)
-            guest_guard_poll();
-
-        if ((w & 3u) == 1u || (w & 0xE0000003u) == 0x20000000u) {
-            uint32_t target = (w & 3u) == 1u ? (w & 0xFFFFFFFCu)
-                                             : (w & 0x1FFFFFFCu);
-            (*jumps)++;
-            if (!in_call)
-                break;                        /* the ring: a jump ends it */
-            va = 0x80000000u | (target & 0x0FFFFFFFu);
-            end_va = va + 0x400000u;
-            continue;
-        }
-        if ((w & 0xFFFF0003u) == 0x00020000u) {  /* RETURN */
-            if (in_call)
-                break;
-            continue;
-        }
-        if ((w & 3u) == 2u) {                    /* CALL */
-            if (!in_call) {
-                uint32_t sub = 0x80000000u | ((w & 0xFFFFFFFCu) & 0x0FFFFFFFu);
-                s_tot_calls++;
-                s_in_call = 1;
-                words += pb_walk_segment(sub, sub + 0x400000u, 1, jumps, unknown);
-                s_in_call = 0;
-            }
-            continue;
-        }
-        if ((w & 0x00030003u) == 0u) {
-            uint32_t count  = (w >> 18) & 0x7FFu;
-            uint32_t subch  = (w >> 13) & 7u;
-            uint32_t method =  w & 0x1FFCu;
-            int noninc = (w & 0xE0000000u) == 0x40000000u;
-
-            for (uint32_t i = 0; i < count && va < end_va; i++) {
-                uint32_t m = noninc ? method : method + i * 4;
-                uint32_t room = (end_va - va) / 4;
-                uint32_t n = exec_run(subch, m, noninc, (const uint32_t *)(mem + va),
-                                      count - i < room ? count - i : room);
-                if (!n) {
-                    n = 1;
-                    note(subch, m, 1);
-                    if (s_exec_enabled)
-                        exec_word(subch, m, *(const uint32_t *)(mem + va));
-                }
-                va += 4 * n;
-                words += n;
-                i += n - 1;
-                if (g_guest_guard_waiting)
-                    guest_guard_poll();
-            }
-            continue;
-        }
-        (*unknown)++;
-    }
-    return words;
-}
-
-void nv2a_pb_scan_segment(uint32_t start_va, uint32_t end_va)
-{
-    uint32_t words, jumps = 0, unknown = 0;
-
-    if (!pb_walk_enabled() || end_va <= start_va)
-        return;
-    if (end_va - start_va > 0x400000u)        /* a sane single-frame bound */
-        end_va = start_va + 0x400000u;
-
-    words = pb_walk_segment(start_va, end_va, 0, &jumps, &unknown);
-
-    s_tot_words += words;
-    s_tot_unknown += unknown;
-    s_tot_jumps += jumps;
-    s_tot_segments++;
-}
-
-/* Where the first top-level JUMP from va points, and the address just past
- * it, without running anything (0: none before end_va or the window's end). */
-static uint32_t pb_find_jump(uint32_t va, uint32_t end_va, uint32_t *after)
-{
-    const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
-    const uint32_t window_end = 0x80000000u + PB_RAM_BYTES;
-
-    if (end_va > window_end)
-        end_va = window_end;
-    while (va < end_va) {
-        uint32_t w = *(const uint32_t *)(mem + va);
-
-        va += 4;
-        if ((w & 3u) == 1u || (w & 0xE0000003u) == 0x20000000u) {
-            *after = va;
-            return 0x80000000u | (((w & 3u) == 1u ? w : w & 0x1FFFFFFFu)
-                                  & 0x0FFFFFFCu);
-        }
-        if ((w & 0x00030003u) == 0u)            /* skip the parameters */
-            va += ((w >> 18) & 0x7FFu) * 4u;
-    }
-    return 0;
-}
-
-/* PUT came back below where it was: the ring wrapped. The title left a JUMP
- * to the ring's start where it stopped writing, so walk up to that JUMP and
- * carry on from its target to PUT, as the GPU does. Returns 0, having run
- * nothing, when no JUMP to at or below PUT turns up (a reset or a new
- * device, not a wrap: the words past the last PUT are stale), and the caller
- * falls back to the bounds it has learned.
- *
- * The lowest PUT ever seen is not the ring's start once a title has made a
- * second device: it can point into the first device's freed pushbuffer. */
-int nv2a_pb_scan_wrap(uint32_t start_va, uint32_t put_va)
-{
-    uint32_t after = 0;
-    uint32_t target = pb_find_jump(start_va, start_va + 0x400000u, &after);
-
-    if (!target || target > put_va)
-        return 0;
-    nv2a_pb_scan_segment(start_va, after);
-    nv2a_pb_scan_segment(target, put_va);
-    return 1;
+    s_tot_walks++;
 }

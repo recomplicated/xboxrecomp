@@ -1689,21 +1689,14 @@ int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
 void xbox_Nv2aPgraphTrapWait(void) { }
 #endif
 
-/* The pushbuffer walks and the executor (nv2a_pb_scan.c, nv2a_pb_exec.c). */
+/* The pushbuffer walk and the executor (nv2a_pb_scan.c, nv2a_pb_exec.c). */
 extern void nv2a_pb_scan(uint32_t put);
 extern void nv2a_pb_resync(uint32_t get);
-extern int  nv2a_pb_dma_walk(void);
-extern void nv2a_pb_scan_segment(uint32_t start_va, uint32_t end_va);
-extern int  nv2a_pb_scan_wrap(uint32_t start_va, uint32_t end_va);
 extern void nv2a_pb_scan_report(void);
 extern void nv2a_pb_exec_idle(void);
 extern void nv2a_pb_exec_idle_poll(void);
 
-/* DMA_PUT and DMA_GET hold physical addresses; the contiguous window is the
- * physical-address view, which is where the walks read. */
-#define PB_VA(phys) (XBOX_CONTIG_BASE | ((phys) & 0x0FFFFFFFu))
-
-/* The walks' report under RECOMP_NV2A_TRACE, every RECOMP_PB_REPORT_MS
+/* The walk's report under RECOMP_NV2A_TRACE, every RECOMP_PB_REPORT_MS
  * (10 s; at least 100 ms). It is also when RECOMP_FB_DUMP writes a frame. */
 static void nv2a_walk_report(DWORD now_ms)
 {
@@ -1730,31 +1723,14 @@ static void nv2a_walk_to(volatile uint32_t *regs, uint32_t put, uint32_t last_pu
     volatile uint32_t *get =
         (volatile uint32_t *)((char *)regs + NV2A_USER_DMA_GET);
 
-    if (nv2a_pb_dma_walk()) {
-        /* GET is ours to advance: when it is not what was written last, the
-         * title reset the ring. The first time it is where D3D started the
-         * ring, and walking from there keeps the device state sent before
-         * the first PUT. */
-        if (get_written == 0xFFFFFFFFu || *get != get_written)
-            nv2a_pb_resync(*get);
-        if (put != last_put)
-            nv2a_pb_scan(put);
-    } else {
-        /* The segment scan, the default: the bytes between the previous
-         * PUT and this one. PUT coming back below where it was is the
-         * ring's wrap: the scan follows the JUMP the title left there, and
-         * without one the ring is taken to start at the lowest PUT seen. */
-        static uint32_t put_lo;
-
-        if (!put_lo || put < put_lo)
-            put_lo = put;
-        if (last_put && put > last_put)
-            nv2a_pb_scan_segment(PB_VA(last_put), PB_VA(put));
-        else if (last_put && put < last_put
-                 && !nv2a_pb_scan_wrap(PB_VA(last_put), PB_VA(put))
-                 && put > put_lo)
-            nv2a_pb_scan_segment(PB_VA(put_lo), PB_VA(put));
-    }
+    /* GET is ours to advance: when it is not what was written last, the
+     * title reset the ring. The first time it is where D3D started the
+     * ring, and walking from there keeps the device state sent before the
+     * first PUT. */
+    if (get_written == 0xFFFFFFFFu || *get != get_written)
+        nv2a_pb_resync(*get);
+    if (put != last_put)
+        nv2a_pb_scan(put);
     nv2a_walk_report(now_ms);
     /* Consumed only now that it has been executed: GET tells the title how
      * much of the ring it may reuse. */

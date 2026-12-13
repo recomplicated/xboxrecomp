@@ -155,7 +155,6 @@ double now_ms(void) { return (double)xbox_HostNowNs() / 1e6; }
 
 void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
 void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
-int nv2a_pb_dma_walk(void) { return 1; }
 void xbox_FramebufferWindowStart(void) {}
 void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
 uint32_t xbox_VblankCount(void) { return 0; }
