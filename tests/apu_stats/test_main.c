@@ -122,10 +122,6 @@ static int test_detectors(void)
         char t[160];
         xbox_AudioEventText(&e, t, sizeof(t));
         CHECK(!strcmp(t, "voice 65, dry 20.0 ms"), "text: %s", t);
-        e.kind = APU_ST_REPLAY;
-        e.value = APU_ST_VOICE_VALUE(3, 1);
-        xbox_AudioEventText(&e, t, sizeof(t));
-        CHECK(!strcmp(t, "voice 3, list B"), "text: %s", t);
         e.kind = APU_ST_SLOW_READ;
         e.value = APU_ST_SREAD_VALUE(212, 64);
         xbox_AudioEventText(&e, t, sizeof(t));

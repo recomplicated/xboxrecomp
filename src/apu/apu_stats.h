@@ -43,8 +43,6 @@ enum {
     APU_ST_DPC_STALL,   /* KeStallExecutionProcessor of 1 ms or more; us */
     APU_ST_STARVED,     /* a stream voice ran dry and was refilled later;
                            APU_ST_VOICE_VALUE(voice, frames dry) */
-    APU_ST_REPLAY,      /* a stream voice went on to a list it had already
-                           played; APU_ST_VOICE_VALUE(voice, list) */
     APU_ST_HOLE,        /* digital zero cutting into sound; value: samples */
     APU_ST_CLICK,       /* an isolated jump in the output; value: jump */
     APU_ST_EDGE,        /* a jump where one 32-sample APU frame meets the

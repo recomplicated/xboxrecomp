@@ -676,9 +676,9 @@ found nothing there. In every case the value was close enough to look right.*
 - **`voice_set_mask` writes its field atomically.** The frame thread's
   envelope write could put back a `VOICE_OFF`'s active bit —
   *[@rtaranu](https://github.com/rtaranu)* (#334)
-- **`RECOMP_APU_SSL_ADVANCE=1`** lets a stream voice go on through an empty
-  segment list, which is what DirectSound expects, instead of keeping it there
-  as xemu does. Off by default —
+- **A stream voice goes on through an empty segment list**, which is what
+  DirectSound expects, instead of staying there as xemu does (first as
+  `RECOMP_APU_SSL_ADVANCE=1`; the only rule since) —
   *[@rtaranu](https://github.com/rtaranu)* (#342)
 
 **Contributed: NV2A**

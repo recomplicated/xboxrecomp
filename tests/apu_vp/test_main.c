@@ -17,7 +17,7 @@
  *   - idle_traps_*: each frame trapped on the first idle voice in the list,
  *     so one the title left listed hid every idle voice behind it.
  *   - ssl_*: a stream voice stayed on an empty segment list for good and
- *     replayed a list it had played (RECOMP_APU_SSL_ADVANCE).
+ *     replayed a list it had played.
  *   - fe_methods_*: the title's methods ran while the front end was trapped
  *     on an idle voice, beside the ISR taking that voice out of its list.
  *   - self_linked_*: an idle voice the ISR had linked to itself but left
@@ -403,7 +403,6 @@ static void ssl_empty_list_passes_on(void)
     ssl_set(&d, 0, 0, 1);
     ssl_set(&d, 1, 1, 1);
 
-    s_ssl_advance = 1;
     CHECK(ssl_frame(&d) == 100.0f, "list A did not play first");
     CHECK(ssl_frame(&d) == 200.0f, "list B did not play second");
     CHECK(ssl_frame(&d) == 0.0f, "a played list A was replayed");
@@ -413,17 +412,6 @@ static void ssl_empty_list_passes_on(void)
     ssl_set(&d, 1, 2, 1);
     CHECK(ssl_frame(&d) == 300.0f, "the voice stayed on the empty list A");
     CHECK(ssl_frame(&d) == 0.0f, "the late packet was replayed");
-
-    /* xemu's rule, kept as the default: on the empty list for good. */
-    memset(&d.vp.ssl, 0, sizeof(d.vp.ssl));
-    s_ssl_advance = 0;
-    ssl_set(&d, 0, 0, 1);
-    ssl_set(&d, 1, 1, 1);
-    ssl_frame(&d); ssl_frame(&d);
-    ssl_set(&d, 0, 0, 0);
-    ssl_set(&d, 1, 2, 1);
-    CHECK(ssl_frame(&d) == 0.0f && ssl_frame(&d) == 0.0f,
-          "default: the voice left the empty list");
 }
 
 /* While the front end is trapped, the hardware decodes no method: the

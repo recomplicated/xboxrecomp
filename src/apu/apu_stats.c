@@ -63,7 +63,6 @@ static const struct { const char *name, *hint; int cat; } s_kind[APU_ST_KINDS] =
     { "slow read", "A file read took 5 ms or more on the host. Reads run on the title's thread, so a sound whose data is still loading starts late.", APU_CAT_TITLE },
     { "dpc stall", "The title busy-waited 1 ms or more (KeStallExecutionProcessor), often on its timer thread.", APU_CAT_TITLE },
     { "starved", "A stream voice ran out of segments and the title refilled it later: the title's feeder was late.", APU_CAT_STREAM },
-    { "replay", "A stream voice went on to a segment list it had already played and the title had not rewritten (RECOMP_APU_SSL_ADVANCE=0).", APU_CAT_STREAM },
     { "hole", "A run of exact silence cut into sound in the output.", APU_CAT_SIGNAL },
     { "click", "An isolated jump in the output waveform, much sharper than the sound around it (a loud attack can count).", APU_CAT_SIGNAL },
     { "frame edge", "A sharp jump exactly where one 32-sample APU frame meets the next: the APU's doing, not the title's sound.", APU_CAT_SIGNAL },
@@ -83,7 +82,7 @@ static const struct { const char *name, *hint; } s_cat[APU_CAT_COUNT] = {
       "The title's threads: slow file reads, long busy-waits. A sound whose data or command comes late starts late. "
       "Next: RECOMP_LOG_READS=1 around the moment, or the stalling caller in a debugger." },
     { "Stream supply",
-      "Stream voices: one ran dry and was refilled late (the title's feeder), or replayed a list. "
+      "Stream voices: one ran dry and was refilled late (the title's feeder). "
       "Next: RECOMP_APU_SSL_LOG=<voice> on the voice the event names." },
     { "Output signal",
       "What reached the device: holes, clicks, jumps on the APU's frame edges, clipping. With every row above clean "
@@ -650,9 +649,6 @@ int xbox_AudioEventText(const XboxAudioEvent *e, char *buf, int size)
     case APU_ST_STARVED:
         n = snprintf(buf, size, "voice %u, dry %.1f ms", v & 0xFF,
                      (v >> 8) * 32.0 * 1000 / RATE);
-        break;
-    case APU_ST_REPLAY:
-        n = snprintf(buf, size, "voice %u, list %c", v & 0xFF, 'A' + ((v >> 8) & 1));
         break;
     case APU_ST_HOLE:
         n = snprintf(buf, size, "%.1f ms of zero", e->value * 1000.0 / RATE);

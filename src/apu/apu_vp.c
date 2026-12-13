@@ -33,31 +33,18 @@
 #define DPRINTF(fmt, ...) do { } while (0)
 #endif
 
-/* RECOMP_APU_SSL_ADVANCE=1: a stream voice passes through an empty segment
- * list to the other one, and a list it has played is empty until the title
- * writes it again.
+/* Stream voices and their two segment lists (voice_get_samples): a
+ * voice passes through an empty list to the other one, and a list it has
+ * played is empty until the title writes it again.
  *
- * xemu leaves a stream voice whose next list is empty on that list for good,
- * repeating its done notification every frame, and replays a finished list
- * the title has not refilled yet. DirectSound (XDK 5849) refills the list
- * that just finished and expects the voice to go on through an empty one:
- * starved for a moment, it puts the next packet in the other list. Under
- * xemu's rule that packet waited behind the empty list, was played after
- * later segments or replayed, and DirectSound's lists stayed out of step
- * with the voice for the rest of the stream. Burnout 3's attract-mode
- * trailer then dropped 15-40 ms at every packet (every 0.8-1.5 s) from the
- * first starved moment to the end of the movie. With this the stream misses
- * one frame or a few and carries on. Off by default: one title so far. */
-static int s_ssl_advance = -1;
-
-static bool apu_ssl_advance(void)
-{
-    if (s_ssl_advance < 0) {
-        const char *e = getenv("RECOMP_APU_SSL_ADVANCE");
-        s_ssl_advance = e && *e && strcmp(e, "0");
-    }
-    return s_ssl_advance != 0;
-}
+ * DirectSound refills the list that just finished and, starved for a
+ * moment, puts the next packet in the other list. Kept on an empty list, a
+ * voice played that packet after later segments, and its lists stayed out
+ * of step with DirectSound's for the rest of the stream (Burnout 3's
+ * attract-mode trailer, XDK 5849: a 15-40 ms drop at every packet). Allowed
+ * to replay a played list, a voice played an old segment at the end of a
+ * line of dialogue (Halo, XDK 3911: a pop). What the hardware does at an
+ * empty list has not been measured on the console. */
 
 /* RECOMP_APU_SSL_LOG (see apu_state.h). */
 static int s_ssl_log = -2;      /* -2 unread, -1 off, 0xFFFF all, else voice */
@@ -94,11 +81,8 @@ void apu_ssl_logf(const char *fmt, ...)
  * ============================================================ */
 
 /* Stream supply. The frame a persistent stream voice ran dry (+1; 0 not
- * dry): frame thread, but VOICE_ON clears it. The lists a voice has played
- * since the title last wrote them (bit per list), written by both threads
- * a byte at a time: a lost update only blurs a count. */
+ * dry): frame thread, but VOICE_ON clears it. */
 static volatile uint32_t s_st_dry_from[MCPX_HW_MAX_VOICES];
-static volatile uint8_t s_st_played[MCPX_HW_MAX_VOICES];
 
 /* frame thread: a persistent stream voice found its list empty or not.
  * Dry and then refilled is a starved stream: the title's feeder was late.
@@ -115,23 +99,10 @@ static void st_stream_supply(uint16_t v, bool dry)
     }
 }
 
-/* frame thread: voice v finished `list` and goes on to `next`, which holds
- * n segments: a replay if it played those and the title has not rewritten
- * them (xemu's rule, RECOMP_APU_SSL_ADVANCE=0) */
-static void st_stream_done(uint16_t v, int list, int next, unsigned n)
+/* title thread: VOICE_ON starts afresh */
+static void st_stream_on(unsigned v)
 {
-    if ((s_st_played[v] & (1u << next)) && n)
-        apu_stats_event(APU_ST_REPLAY, APU_ST_VOICE_VALUE(v, next), 0);
-    s_st_played[v] |= (uint8_t)(1u << list);
-}
-
-/* title thread: lists written (bit 0 A, bit 1 B); VOICE_ON starts afresh */
-static void st_stream_written(unsigned v, unsigned lists, bool on)
-{
-    if (v >= MCPX_HW_MAX_VOICES)
-        return;
-    s_st_played[v] &= (uint8_t)~lists;
-    if (on)
+    if (v < MCPX_HW_MAX_VOICES)
         s_st_dry_from[v] = 0;
 }
 
@@ -492,7 +463,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
 
         if (apu_ssl_log_voice(selected_handle))
             apu_ssl_logf("v%u on", selected_handle);
-        st_stream_written(selected_handle, 3, true);
+        st_stream_on(selected_handle);
         voice_set_mask(d, (uint16_t)selected_handle, NV_PAVS_VOICE_PAR_OFFSET,
                        NV_PAVS_VOICE_PAR_OFFSET_CBO, 0);
         d->vp.ssl[selected_handle].ssl_seg = 0;
@@ -730,7 +701,6 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
             GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_BASE);
         d->vp.ssl[current_voice].count[ssl] =
             (uint8_t)GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_COUNT);
-        st_stream_written(current_voice, 1, false);
         if (apu_ssl_log_voice(current_voice))
             apu_ssl_logf("v%d set A base %u count %u (playing %c%d)",
                          current_voice, d->vp.ssl[current_voice].base[0],
@@ -747,7 +717,6 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
             GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_BASE);
         d->vp.ssl[current_voice].count[ssl] =
             (uint8_t)GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_COUNT);
-        st_stream_written(current_voice, 2, false);
         if (apu_ssl_log_voice(current_voice))
             apu_ssl_logf("v%d set B base %u count %u (playing %c%d)",
                          current_voice, d->vp.ssl[current_voice].base[1],
@@ -1539,10 +1508,9 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
         count = d->vp.ssl[v].count[ssl_index];
 
         /* An empty list is passed through like a finished one when the
-         * other holds segments the title wrote since it was played
-         * (apu_ssl_advance; played lists are emptied below). */
-        if (count == 0 && persist && apu_ssl_advance()
-                && d->vp.ssl[v].count[ssl_index ^ 1] != 0) {
+         * other holds segments the title wrote since it was played (played
+         * lists are emptied below; see the top of this file). */
+        if (count == 0 && persist && d->vp.ssl[v].count[ssl_index ^ 1] != 0) {
             set_notify_status(d, v, MCPX_HW_NOTIFIER_SSLA_DONE + ssl_index,
                               NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
             ssl_index ^= 1;
@@ -1730,10 +1698,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                     apu_ssl_logf("v%d done %c, next %c count %u", v,
                                  'A' + ssl_index, 'A' + next_index,
                                  d->vp.ssl[v].count[next_index]);
-                st_stream_done((uint16_t)v, ssl_index, next_index,
-                               d->vp.ssl[v].count[next_index]);
-                if (apu_ssl_advance())
-                    d->vp.ssl[v].count[ssl_index] = 0;
+                d->vp.ssl[v].count[ssl_index] = 0;
                 d->vp.ssl[v].ssl_index = next_index;
                 d->vp.ssl[v].ssl_seg = 0;
                 set_notify_status(d, v, MCPX_HW_NOTIFIER_SSLA_DONE + ssl_index,
