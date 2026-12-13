@@ -1287,63 +1287,112 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
 #define PGRAPH_INTR_ERROR      (1u << 20)
 #define PGRAPH_NSOURCE_METHOD  (1u << 1)
 #define PMC_INTR_PGRAPH        (1u << 12)
+#define PCRTC_PAGE             0x600000u
+#define PCRTC_INTR_OFF         0x100u
+#define PCRTC_INTR_EN_OFF      0x140u
+#define PCRTC_INTR_VBLANK      (1u << 0)
+#define PMC_INTR_PCRTC         (1u << 24)
 
 #if defined(_WIN32)
-static char *g_pgraph_page;
-static CRITICAL_SECTION g_pgraph_cs;          /* the page's open window */
-static RECOMP_TLS int s_pg_stepping;
-static RECOMP_TLS uint32_t s_pg_intr_before;
-static RECOMP_TLS int s_pg_intr_write;
-static RECOMP_TLS uint32_t s_pg_write_off;    /* the stepped write's offset */
-
-#define PG_REG(off) (*(volatile uint32_t *)(g_pgraph_page + (off)))
-
-/* A writable second view of the page (the aperture is a section when
- * pgraph_decode_wanted()): a title's write is decoded and done through it in
- * one exception, without opening the page or stepping. NULL: the page is
- * opened around each write, which single-steps. */
 #include "platform/mmio_decode.h"
 #include "nv2a_flip_counters.h"
-static char *g_pgraph_alias;
-#define PG_W(off) (*(volatile uint32_t *)((g_pgraph_alias ? g_pgraph_alias \
-                                                          : g_pgraph_page) + (off)))
+
+/* A register page kept as the hardware keeps it: read-only to the title,
+ * its interrupt status write-1-to-clear, and its line in PMC_INTR_0 up
+ * while a status bit and its enable are both set. A title's write faults
+ * and is decoded and done through `alias`, a writable second view of the
+ * page (the aperture is a section when pgraph_decode_wanted()), in one
+ * exception. Without the view, or for an instruction the decoder does not
+ * know, the page is opened around the write, which single-steps. */
+typedef struct RegPage {
+    const char *name;
+    uint32_t base;              /* in the register file */
+    uint32_t intr, intr_en;     /* in the page */
+    uint32_t line_bits;         /* the status bits that raise the line */
+    uint32_t pmc_bit;           /* the line */
+    void (*wrote)(uint32_t off, uint32_t size);   /* after a title's write */
+    char *page;                 /* NULL: not kept */
+    char *alias;
+    volatile LONG undecoded;
+} RegPage;
+
+static void pgraph_increment_check(uint32_t off, uint32_t size);
+
+static RegPage g_pg = { "PGRAPH", PGRAPH_PAGE, PGRAPH_INTR_OFF, PGRAPH_INTR_EN_OFF,
+                        0xFFFFFFFFu, PMC_INTR_PGRAPH, pgraph_increment_check };
+static RegPage g_pc = { "PCRTC", PCRTC_PAGE, PCRTC_INTR_OFF, PCRTC_INTR_EN_OFF,
+                        PCRTC_INTR_VBLANK, PMC_INTR_PCRTC, NULL };
+static RegPage *const g_reg_pages[] = { &g_pg, &g_pc };
+
+/* One lock for both pages: a title's write and the GPU thread's or the
+ * vblank's own. */
+static CRITICAL_SECTION g_pgraph_cs;
+/* The write this thread is stepping over, g_pgraph_cs held until the step:
+ * its page, where it landed, and the status before it. */
+static RECOMP_TLS RegPage *s_rp_stepping;
+static RECOMP_TLS uint32_t s_rp_off, s_rp_before;
+
+#define RP_REG(p, off) (*(volatile uint32_t *)((p)->page + (off)))
+#define RP_W(p, off)   (*(volatile uint32_t *)(((p)->alias ? (p)->alias \
+                                                           : (p)->page) + (off)))
+#define PG_REG(off) RP_REG(&g_pg, off)
+#define PG_W(off)   RP_W(&g_pg, off)
 
 /* Open the page for this thread's own writes, and close it; the caller holds
  * g_pgraph_cs. Nothing to do with the writable view. */
-static void pg_open(void)
+static void regpage_open(RegPage *p)
 {
     DWORD old;
-    if (!g_pgraph_alias)
-        VirtualProtect(g_pgraph_page, 0x1000, PAGE_READWRITE, &old);
+    if (!p->alias)
+        VirtualProtect(p->page, 0x1000, PAGE_READWRITE, &old);
 }
-static void pg_close(void)
+static void regpage_close(RegPage *p)
 {
     DWORD old;
-    if (!g_pgraph_alias)
-        VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old);
+    if (!p->alias)
+        VirtualProtect(p->page, 0x1000, PAGE_READONLY, &old);
 }
 
-/* The graphics interrupt's line: PGRAPH_INTR masked by PGRAPH_INTR_EN, shown
- * in PMC_INTR_0. Called with g_pgraph_cs held whenever either may have
- * changed. */
-static void pgraph_line(void)
+/* The page's line in PMC_INTR_0. Called with g_pgraph_cs held whenever the
+ * status or its enable may have changed. */
+static void regpage_line(RegPage *p)
 {
     volatile LONG *pmc = (volatile LONG *)((char *)g_nv2a_memory + NV2A_ACK_PMC_INTR_0);
 
-    if (PG_REG(PGRAPH_INTR_OFF) & PG_REG(PGRAPH_INTR_EN_OFF))
-        InterlockedOr(pmc, (LONG)PMC_INTR_PGRAPH);
+    if (RP_REG(p, p->intr) & RP_REG(p, p->intr_en) & p->line_bits)
+        InterlockedOr(pmc, (LONG)p->pmc_bit);
     else
-        InterlockedAnd(pmc, (LONG)~PMC_INTR_PGRAPH);
+        InterlockedAnd(pmc, (LONG)~p->pmc_bit);
+}
+
+/* A title's write at [off, off + size) has landed; `before` is the status
+ * it found. Write-1-to-clear: what the write left in the status is what it
+ * wrote, and those bits clear. The page is open (or the view is there). */
+static void regpage_wrote(RegPage *p, uint32_t off, uint32_t size, uint32_t before)
+{
+    if (off < p->intr + 4 && off + size > p->intr)
+        RP_W(p, p->intr) = before & ~RP_REG(p, p->intr);
+    if (p->wrote)
+        p->wrote(off, size);
+    regpage_line(p);
 }
 
 /* The decoder's accessors (mmio_emulate). Reads come from the page itself. */
-static uint64_t pgraph_rd(void *dev, uint32_t off, int size)
+static uint64_t regpage_rd(void *dev, uint32_t off, int size)
 {
     uint64_t v = 0;
 
-    (void)dev;
-    memcpy(&v, g_pgraph_page + off, (size_t)size);
+    memcpy(&v, ((RegPage *)dev)->page + off, (size_t)size);
     return v;
+}
+
+static void regpage_wr(void *dev, uint32_t off, uint64_t val, int size)
+{
+    RegPage *p = (RegPage *)dev;
+    uint32_t before = RP_REG(p, p->intr);
+
+    memcpy(p->alias + off, &val, (size_t)size);
+    regpage_wrote(p, off, (uint32_t)size, before);
 }
 
 /* The flip indices (nv2a_flip_counters.h), kept in PGRAPH_SURFACE where the
@@ -1355,8 +1404,6 @@ static uint64_t pgraph_rd(void *dev, uint32_t off, int size)
 #define PGRAPH_INCREMENT_OFF   0x71Cu
 #define PGRAPH_INCREMENT_3D    (1u << 1)
 
-/* A write the page took at [off, off + size) has just landed; the page is
- * open (or the writable view is there) and g_pgraph_cs held. */
 static void pgraph_increment_check(uint32_t off, uint32_t size)
 {
     if (off < PGRAPH_INCREMENT_OFF + 4 && off + size > PGRAPH_INCREMENT_OFF
@@ -1367,41 +1414,53 @@ static void pgraph_increment_check(uint32_t off, uint32_t size)
     }
 }
 
-/* A store through the writable view. PGRAPH_INTR is write-1-to-clear: what
- * the store left in it is what it wrote, and those bits clear. */
-static void pgraph_wr(void *dev, uint32_t off, uint64_t val, int size)
+/* A title's write to a kept page, at `off` in it. */
+static LONG regpage_fault(RegPage *p, PEXCEPTION_POINTERS ep, uint32_t off)
 {
-    uint32_t before = PG_REG(PGRAPH_INTR_OFF);
-
-    (void)dev;
-    memcpy(g_pgraph_alias + off, &val, (size_t)size);
-    pgraph_increment_check(off, (uint32_t)size);
-    if (off < PGRAPH_INTR_OFF + 4 && off + (uint32_t)size > PGRAPH_INTR_OFF) {
-        uint32_t v = before & ~PG_REG(PGRAPH_INTR_OFF);
-        PG_W(PGRAPH_INTR_OFF) = v;
-    }
-    pgraph_line();
-}
-
-static LONG pcrtc_write_veh(PEXCEPTION_POINTERS ep);
-
-static LONG CALLBACK pgraph_write_veh(PEXCEPTION_POINTERS ep)
-{
-    DWORD code = ep->ExceptionRecord->ExceptionCode;
     DWORD old;
 
-    if (pcrtc_write_veh(ep) == EXCEPTION_CONTINUE_EXECUTION)
-        return EXCEPTION_CONTINUE_EXECUTION;
-    if (code == EXCEPTION_SINGLE_STEP && s_pg_stepping) {
-        s_pg_stepping = 0;
-        if (s_pg_intr_write) {
-            /* What the write left is what it wrote: those bits clear. */
-            uint32_t v = s_pg_intr_before & ~PG_REG(PGRAPH_INTR_OFF);
-            PG_W(PGRAPH_INTR_OFF) = v;
+    /* Decoded and done through the writable view, under the lock only for
+     * the store. An instruction the decoder does not know (or one reaching
+     * past the page) steps instead. */
+    if (p->alias && off <= 0x1000 - 8) {
+        int done;
+
+        EnterCriticalSection(&g_pgraph_cs);
+        done = mmio_emulate(ep->ContextRecord, off, p, regpage_rd, regpage_wr);
+        LeaveCriticalSection(&g_pgraph_cs);
+        if (done)
+            return EXCEPTION_CONTINUE_EXECUTION;
+        if (InterlockedIncrement(&p->undecoded) <= 3) {
+            const uint8_t *ip = (const uint8_t *)ep->ContextRecord->Rip;
+            fprintf(stderr, "  [GPU] %s write not decoded (%02X %02X %02X %02X);"
+                    " stepped\n", p->name, ip[0], ip[1], ip[2], ip[3]);
         }
-        pgraph_increment_check(s_pg_write_off, 4);
-        pgraph_line();
-        VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old);
+    }
+    /* Held until the step: one write at a time, and none beside the GPU
+     * thread's raise. */
+    EnterCriticalSection(&g_pgraph_cs);
+    if (!VirtualProtect(p->page, 0x1000, PAGE_READWRITE, &old)) {
+        LeaveCriticalSection(&g_pgraph_cs);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    s_rp_stepping = p;
+    s_rp_off = off;
+    s_rp_before = RP_REG(p, p->intr);
+    ep->ContextRecord->EFlags |= 0x100u;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+static LONG CALLBACK regpage_veh(PEXCEPTION_POINTERS ep)
+{
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+
+    if (code == EXCEPTION_SINGLE_STEP && s_rp_stepping) {
+        RegPage *p = s_rp_stepping;
+        DWORD old;
+
+        s_rp_stepping = NULL;
+        regpage_wrote(p, s_rp_off, 4, s_rp_before);
+        VirtualProtect(p->page, 0x1000, PAGE_READONLY, &old);
         LeaveCriticalSection(&g_pgraph_cs);
         ep->ContextRecord->EFlags &= ~0x100u;
         return EXCEPTION_CONTINUE_EXECUTION;
@@ -1409,195 +1468,68 @@ static LONG CALLBACK pgraph_write_veh(PEXCEPTION_POINTERS ep)
     if (code == EXCEPTION_ACCESS_VIOLATION
             && ep->ExceptionRecord->ExceptionInformation[0] == 1) {
         uintptr_t fault = ep->ExceptionRecord->ExceptionInformation[1];
-        uintptr_t base = (uintptr_t)g_pgraph_page;
 
-        if (fault < base || fault >= base + 0x1000)
-            return EXCEPTION_CONTINUE_SEARCH;
-        /* Decoded and done through the writable view, under the lock only
-         * for the store. An instruction the decoder does not know (or one
-         * reaching past the page) steps instead. */
-        if (g_pgraph_alias && fault - base <= 0x1000 - 8) {
-            static volatile LONG unknown;
-            int done;
+        for (size_t i = 0; i < sizeof g_reg_pages / sizeof g_reg_pages[0]; i++) {
+            RegPage *p = g_reg_pages[i];
+            uintptr_t base = (uintptr_t)p->page;
 
-            EnterCriticalSection(&g_pgraph_cs);
-            done = mmio_emulate(ep->ContextRecord, (uint32_t)(fault - base), NULL,
-                                pgraph_rd, pgraph_wr);
-            LeaveCriticalSection(&g_pgraph_cs);
-            if (done)
-                return EXCEPTION_CONTINUE_EXECUTION;
-            if (InterlockedIncrement(&unknown) <= 3) {
-                const uint8_t *ip = (const uint8_t *)ep->ContextRecord->Rip;
-                fprintf(stderr, "  [GPU] PGRAPH write not decoded (%02X %02X %02X %02X);"
-                        " stepped\n", ip[0], ip[1], ip[2], ip[3]);
-            }
+            if (p->page && fault >= base && fault < base + 0x1000)
+                return regpage_fault(p, ep, (uint32_t)(fault - base));
         }
-        /* Held until the step: one write at a time, and none beside the
-         * GPU thread's raise. */
-        EnterCriticalSection(&g_pgraph_cs);
-        if (!VirtualProtect(g_pgraph_page, 0x1000, PAGE_READWRITE, &old)) {
-            LeaveCriticalSection(&g_pgraph_cs);
-            return EXCEPTION_CONTINUE_SEARCH;
-        }
-        s_pg_intr_write = fault + 4 > base + PGRAPH_INTR_OFF
-                          && fault < base + PGRAPH_INTR_OFF + 4;
-        s_pg_intr_before = PG_REG(PGRAPH_INTR_OFF);
-        s_pg_write_off = (uint32_t)(fault - base);
-        s_pg_stepping = 1;
-        ep->ContextRecord->EFlags |= 0x100u;
-        return EXCEPTION_CONTINUE_EXECUTION;
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-/* PCRTC_INTR is write-1-to-clear too, and its vblank bit, masked by
- * PCRTC_INTR_EN, is the display's line in PMC_INTR_0. The PCRTC page is
- * kept as the PGRAPH page is: the vblank latches the bit
- * (xbox_Nv2aVblankLatch) and the title's write takes it down, and the line
- * with it, at that instruction. A title that acknowledges the vblank in its
- * interrupt routine then reads no vblank when a trap calls the routine a
- * moment later; with the line left up for a deferred handler's write, such
- * a title counted every vblank twice while it had flips queued. */
-#define PCRTC_PAGE             0x600000u
-#define PCRTC_INTR_OFF         0x100u
-#define PCRTC_INTR_EN_OFF      0x140u
-#define PCRTC_INTR_VBLANK      (1u << 0)
-#define PMC_INTR_PCRTC         (1u << 24)
-
-static char *g_pcrtc_page, *g_pcrtc_alias;
-static RECOMP_TLS int s_pc_stepping;
-static RECOMP_TLS uint32_t s_pc_intr_before;
-static RECOMP_TLS int s_pc_intr_write;
-
-#define PC_REG(off) (*(volatile uint32_t *)(g_pcrtc_page + (off)))
-#define PC_W(off) (*(volatile uint32_t *)((g_pcrtc_alias ? g_pcrtc_alias \
-                                                         : g_pcrtc_page) + (off)))
-
-/* Called with g_pgraph_cs held whenever PCRTC_INTR or its enable may have
- * changed. */
-static void pcrtc_line(void)
-{
-    volatile LONG *pmc = (volatile LONG *)((char *)g_nv2a_memory + NV2A_ACK_PMC_INTR_0);
-
-    if (PC_REG(PCRTC_INTR_OFF) & PC_REG(PCRTC_INTR_EN_OFF) & PCRTC_INTR_VBLANK)
-        InterlockedOr(pmc, (LONG)PMC_INTR_PCRTC);
-    else
-        InterlockedAnd(pmc, (LONG)~PMC_INTR_PCRTC);
-}
-
-static uint64_t pcrtc_rd(void *dev, uint32_t off, int size)
-{
-    uint64_t v = 0;
-
-    (void)dev;
-    memcpy(&v, g_pcrtc_page + off, (size_t)size);
-    return v;
-}
-
-static void pcrtc_wr(void *dev, uint32_t off, uint64_t val, int size)
-{
-    uint32_t before = PC_REG(PCRTC_INTR_OFF);
-
-    (void)dev;
-    memcpy(g_pcrtc_alias + off, &val, (size_t)size);
-    if (off < PCRTC_INTR_OFF + 4 && off + (uint32_t)size > PCRTC_INTR_OFF)
-        PC_W(PCRTC_INTR_OFF) = before & ~PC_REG(PCRTC_INTR_OFF);
-    pcrtc_line();
-}
-
-/* The PCRTC page's part of pgraph_write_veh. */
-static LONG pcrtc_write_veh(PEXCEPTION_POINTERS ep)
-{
-    DWORD code = ep->ExceptionRecord->ExceptionCode;
-    DWORD old;
-
-    if (code == EXCEPTION_SINGLE_STEP && s_pc_stepping) {
-        s_pc_stepping = 0;
-        if (s_pc_intr_write)
-            PC_W(PCRTC_INTR_OFF) = s_pc_intr_before & ~PC_REG(PCRTC_INTR_OFF);
-        pcrtc_line();
-        VirtualProtect(g_pcrtc_page, 0x1000, PAGE_READONLY, &old);
-        LeaveCriticalSection(&g_pgraph_cs);
-        ep->ContextRecord->EFlags &= ~0x100u;
-        return EXCEPTION_CONTINUE_EXECUTION;
-    }
-    if (g_pcrtc_page && code == EXCEPTION_ACCESS_VIOLATION
-            && ep->ExceptionRecord->ExceptionInformation[0] == 1) {
-        uintptr_t fault = ep->ExceptionRecord->ExceptionInformation[1];
-        uintptr_t base = (uintptr_t)g_pcrtc_page;
-
-        if (fault < base || fault >= base + 0x1000)
-            return EXCEPTION_CONTINUE_SEARCH;
-        if (g_pcrtc_alias && fault - base <= 0x1000 - 8) {
-            int done;
-
-            EnterCriticalSection(&g_pgraph_cs);
-            done = mmio_emulate(ep->ContextRecord, (uint32_t)(fault - base), NULL,
-                                pcrtc_rd, pcrtc_wr);
-            LeaveCriticalSection(&g_pgraph_cs);
-            if (done)
-                return EXCEPTION_CONTINUE_EXECUTION;
-        }
-        EnterCriticalSection(&g_pgraph_cs);
-        if (!VirtualProtect(g_pcrtc_page, 0x1000, PAGE_READWRITE, &old)) {
-            LeaveCriticalSection(&g_pgraph_cs);
-            return EXCEPTION_CONTINUE_SEARCH;
-        }
-        s_pc_intr_write = fault + 4 > base + PCRTC_INTR_OFF
-                          && fault < base + PCRTC_INTR_OFF + 4;
-        s_pc_intr_before = PC_REG(PCRTC_INTR_OFF);
-        s_pc_stepping = 1;
-        ep->ContextRecord->EFlags |= 0x100u;
-        return EXCEPTION_CONTINUE_EXECUTION;
-    }
-    return EXCEPTION_CONTINUE_SEARCH;
-}
-
-/* The vblank: PCRTC_INTR's bit latched and the line raised. 0 when the page
- * is not kept (traps could not be armed). */
+/* PCRTC_INTR's vblank bit, masked by PCRTC_INTR_EN, is the display's line
+ * in PMC_INTR_0: the vblank latches the bit here and the title's write
+ * takes it down, and the line with it, at that instruction. A title that
+ * acknowledges the vblank in its interrupt routine then reads no vblank
+ * when a trap calls the routine a moment later; with the line left up for
+ * a deferred handler's write, such a title counted every vblank twice
+ * while it had flips queued. 0 when the page is not kept (traps could not
+ * be armed). */
 int xbox_Nv2aVblankLatch(void)
 {
-    DWORD old;
-
-    if (!xbox_Nv2aPgraphTrapOn() || !g_pcrtc_page)
+    if (!xbox_Nv2aPgraphTrapOn() || !g_pc.page)
         return 0;
     EnterCriticalSection(&g_pgraph_cs);
-    if (!g_pcrtc_alias)
-        VirtualProtect(g_pcrtc_page, 0x1000, PAGE_READWRITE, &old);
-    PC_W(PCRTC_INTR_OFF) = PC_REG(PCRTC_INTR_OFF) | PCRTC_INTR_VBLANK;
-    if (!g_pcrtc_alias)
-        VirtualProtect(g_pcrtc_page, 0x1000, PAGE_READONLY, &old);
-    pcrtc_line();
+    regpage_open(&g_pc);
+    RP_W(&g_pc, PCRTC_INTR_OFF) = RP_REG(&g_pc, PCRTC_INTR_OFF) | PCRTC_INTR_VBLANK;
+    regpage_close(&g_pc);
+    regpage_line(&g_pc);
     LeaveCriticalSection(&g_pgraph_cs);
+    return 1;
+}
+
+/* Keep `p`: its writable view, where there is one, and the page read-only. */
+static int regpage_keep(RegPage *p)
+{
+    char *page = (char *)g_nv2a_memory + p->base;
+    DWORD old;
+
+    if (g_nv2a_section)
+        p->alias = (char *)MapViewOfFile(g_nv2a_section, FILE_MAP_WRITE,
+                                         0, p->base, 0x1000);
+    if (!VirtualProtect(page, 0x1000, PAGE_READONLY, &old))
+        return 0;
+    p->page = page;
     return 1;
 }
 
 static void pgraph_trap_init(void)
 {
-    DWORD old;
     LONG on = 0;
 
     if (g_nv2a_memory) {
-        g_pgraph_page = (char *)g_nv2a_memory + PGRAPH_PAGE;
         InitializeCriticalSection(&g_pgraph_cs);
-        if (g_nv2a_section)
-            g_pgraph_alias = (char *)MapViewOfFile(g_nv2a_section, FILE_MAP_WRITE,
-                                                   0, PGRAPH_PAGE, 0x1000);
         /* First, before the title's crash reporter, as for AC'97. */
-        if (AddVectoredExceptionHandler(1, pgraph_write_veh)
-                && VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old)) {
-            char *pcrtc = (char *)g_nv2a_memory + PCRTC_PAGE;
-
+        if (AddVectoredExceptionHandler(1, regpage_veh) && regpage_keep(&g_pg)) {
             on = 1;
-            if (g_nv2a_section)
-                g_pcrtc_alias = (char *)MapViewOfFile(g_nv2a_section, FILE_MAP_WRITE,
-                                                      0, PCRTC_PAGE, 0x1000);
-            if (VirtualProtect(pcrtc, 0x1000, PAGE_READONLY, &old))
-                g_pcrtc_page = pcrtc;
+            regpage_keep(&g_pc);
         }
         fprintf(stderr, "  [GPU] software-method traps %s\n",
                 !on ? "could not be armed"
-                : g_pgraph_alias ? "on (PGRAPH_INTR write-1-to-clear, writes decoded)"
+                : g_pg.alias ? "on (PGRAPH_INTR write-1-to-clear, writes decoded)"
                 : "on (PGRAPH_INTR write-1-to-clear, writes stepped)");
         fflush(stderr);
     }
@@ -1618,14 +1550,14 @@ int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
     if (!xbox_Nv2aPgraphTrapOn())
         return 0;
     EnterCriticalSection(&g_pgraph_cs);
-    pg_open();
+    regpage_open(&g_pg);
     PG_W(PGRAPH_TRAPPED_ADDR) = trapped_addr;
     PG_W(PGRAPH_TRAPPED_DATA) = data;
     PG_W(PGRAPH_NSOURCE_OFF) = PGRAPH_NSOURCE_METHOD;
     PG_W(PGRAPH_INTR_OFF) = PG_REG(PGRAPH_INTR_OFF) | PGRAPH_INTR_ERROR;
     PG_W(PGRAPH_FIFO_OFF) = PG_REG(PGRAPH_FIFO_OFF) & ~1u;
-    pg_close();
-    pgraph_line();
+    regpage_close(&g_pg);
+    regpage_line(&g_pg);
     LeaveCriticalSection(&g_pgraph_cs);
     if (said < 3) {
         said++;
@@ -1690,18 +1622,18 @@ void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param)
     case NV097_SET_FLIP_MODULO: v = nv2a_flip_set(v, NV2A_FLIP_MODULO_SHIFT, param); break;
     case NV097_FLIP_INCREMENT_WRITE: v = nv2a_flip_increment_write(v); break;
     }
-    pg_open();
+    regpage_open(&g_pg);
     PG_W(PGRAPH_SURFACE_OFF) = v;
-    pg_close();
+    regpage_close(&g_pg);
     LeaveCriticalSection(&g_pgraph_cs);
 }
 
 static void pgraph_status(uint32_t v)
 {
     EnterCriticalSection(&g_pgraph_cs);
-    pg_open();
+    regpage_open(&g_pg);
     PG_W(PGRAPH_STATUS_OFF) = v;
-    pg_close();
+    regpage_close(&g_pg);
     LeaveCriticalSection(&g_pgraph_cs);
 }
 
