@@ -1426,6 +1426,17 @@ static void vp_ring_report(unsigned secs)
  * Sample fetching from voice buffers
  * ============================================================ */
 
+/* A stream voice is done with segment list `done` (played, or passed
+ * through empty): it goes on with the other list from its first segment,
+ * and the title is told the list is done. */
+static void ssl_list_done(MCPXAPUState *d, uint32_t v, int done)
+{
+    d->vp.ssl[v].ssl_index = done ^ 1;
+    d->vp.ssl[v].ssl_seg = 0;
+    set_notify_status(d, v, MCPX_HW_NOTIFIER_SSLA_DONE + done,
+                      NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
+}
+
 static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                        int num_samples_requested)
 {
@@ -1511,12 +1522,9 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
          * other holds segments the title wrote since it was played (played
          * lists are emptied below; see the top of this file). */
         if (count == 0 && persist && d->vp.ssl[v].count[ssl_index ^ 1] != 0) {
-            set_notify_status(d, v, MCPX_HW_NOTIFIER_SSLA_DONE + ssl_index,
-                              NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
+            ssl_list_done(d, v, ssl_index);
             ssl_index ^= 1;
             ssl_seg = 0;
-            d->vp.ssl[v].ssl_index = ssl_index;
-            d->vp.ssl[v].ssl_seg = 0;
             voice_set_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_OFFSET,
                            NV_PAVS_VOICE_PAR_OFFSET_CBO, 0);
             cbo = cbo_seen = 0;
@@ -1699,10 +1707,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                                  'A' + ssl_index, 'A' + next_index,
                                  d->vp.ssl[v].count[next_index]);
                 d->vp.ssl[v].count[ssl_index] = 0;
-                d->vp.ssl[v].ssl_index = next_index;
-                d->vp.ssl[v].ssl_seg = 0;
-                set_notify_status(d, v, MCPX_HW_NOTIFIER_SSLA_DONE + ssl_index,
-                                  NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
+                ssl_list_done(d, v, ssl_index);
             }
         } else {
             if (loop) {
