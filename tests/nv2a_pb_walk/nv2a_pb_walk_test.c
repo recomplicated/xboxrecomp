@@ -34,7 +34,6 @@ ptrdiff_t xbox_GetMemoryOffset(void)
 /* DMA_GET, as the walk publishes it. */
 static volatile uint32_t s_get_reg;
 
-int xbox_Nv2aPgraphTrapOn(void) { return 0; }
 volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
 {
     return offset == 0x800044u ? &s_get_reg : NULL;
@@ -83,7 +82,6 @@ void xbox_Nv2aAckKickoff(void) {}
 volatile long g_guest_guard_waiting;
 void guest_guard_poll(void) {}
 
-void nv2a_pb_resync(uint32_t get_phys);
 void nv2a_pb_scan(uint32_t put_phys);
 
 static int s_fail;
@@ -124,12 +122,11 @@ static void expect(int i, uint32_t method, uint32_t param)
     CHECK(i < s_n && s_seen[i].method == method && s_seen[i].param == param);
 }
 
-/* What the poll thread sees when the title writes DMA_GET: the register holds
- * the value, and it tells the walk. */
+/* The title writes DMA_GET between walks: the walk sees it in the register
+ * when it next starts. */
 static void title_sets_get(uint32_t get)
 {
     s_get_reg = get;
-    nv2a_pb_resync(get);
 }
 
 int main(void)
@@ -247,6 +244,28 @@ int main(void)
     expect(9, 0x0400, 31);
     expect(10, 0x0408, 33);
     CHECK(s_get_reg == 0xB08);
+
+    /* The title writes GET during the walk's last command: the walk ends
+     * without writing over it, and the next walk starts there. */
+    {
+        int n0 = s_n;
+
+        put(0x1500, hdr(1, 0, 0x0410)); put(0x1504, 34);
+        put(0x1600, hdr(1, 0, 0x0414)); put(0x1604, 35);
+        title_sets_get(0x1500);
+        s_title_moves_get_at = 0x0410;
+        s_title_get = 0x1600;
+        nv2a_pb_scan(0x1508);
+        s_title_moves_get_at = 0;
+        CHECK(s_n == n0 + 1);
+        expect(n0, 0x0410, 34);
+        CHECK(s_get_reg == 0x1600);
+        nv2a_pb_scan(0x1608);
+        CHECK(s_n == n0 + 2);
+        expect(n0 + 1, 0x0414, 35);
+        CHECK(s_get_reg == 0x1608);
+        s_n = n0;
+    }
 
     /* A jump out of RAM means the walk is reading data as commands: GET snaps
      * to PUT and nothing past it is executed. */

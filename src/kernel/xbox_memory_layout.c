@@ -1691,7 +1691,6 @@ void xbox_Nv2aPgraphTrapWait(void) { }
 
 /* The pushbuffer walk and the executor (nv2a_pb_scan.c, nv2a_pb_exec.c). */
 extern void nv2a_pb_scan(uint32_t put);
-extern void nv2a_pb_resync(uint32_t get);
 extern void nv2a_pb_scan_report(void);
 extern void nv2a_pb_exec_idle(void);
 extern void nv2a_pb_exec_idle_poll(void);
@@ -1714,28 +1713,12 @@ static void nv2a_walk_report(DWORD now_ms)
     }
 }
 
-/* Execute what the title submitted up to `put`; `last_put` is where the
- * last pass ended (0: none yet). */
-static void nv2a_walk_to(volatile uint32_t *regs, uint32_t put, uint32_t last_put,
-                         DWORD now_ms)
+/* Execute what the title submitted up to `put`. The walk moves DMA_GET
+ * itself, and follows the title when it moves it. */
+static void nv2a_walk_to(uint32_t put, DWORD now_ms)
 {
-    static uint32_t get_written = 0xFFFFFFFFu;  /* GET as this left it */
-    volatile uint32_t *get =
-        (volatile uint32_t *)((char *)regs + NV2A_USER_DMA_GET);
-
-    /* GET is ours to advance: when it is not what was written last, the
-     * title reset the ring. The first time it is where D3D started the
-     * ring, and walking from there keeps the device state sent before the
-     * first PUT. */
-    if (get_written == 0xFFFFFFFFu || *get != get_written)
-        nv2a_pb_resync(*get);
-    if (put != last_put)
-        nv2a_pb_scan(put);
+    nv2a_pb_scan(put);
     nv2a_walk_report(now_ms);
-    /* Consumed only now that it has been executed: GET tells the title how
-     * much of the ring it may reuse. */
-    *get = put;
-    get_written = put;
 }
 
 /* The GPU thread: its duties to the title, then whatever the title has
@@ -1757,7 +1740,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
         put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
         if (put != last_put || (now_ms - last_put_ms) > 2000) {
             nv2a_perf_phase(NV2A_PERF_WORK);
-            nv2a_walk_to(regs, put, last_put, now_ms);
+            nv2a_walk_to(put, now_ms);
             nv2a_pb_exec_idle();
             xbox_CpuDeviceEvent();          /* GET moved */
             nv2a_perf_phase(NV2A_PERF_TITLE);

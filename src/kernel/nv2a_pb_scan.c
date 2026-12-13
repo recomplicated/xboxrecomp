@@ -302,22 +302,21 @@ static int      s_pend_noninc;
  * is far enough on, patches a "wake me" software method into the pushbuffer at
  * the fence and sleeps on an event. If GET lagged the executor -- it used to
  * move only when the walk reached PUT -- D3D patched commands the executor had
- * already passed and slept for good. So under RECOMP_PB_EXEC the walk publishes
- * its position before every command (s_pub is the last value it wrote); a GET
- * that is not what it last wrote means the title moved it, and the walk
- * follows. */
+ * already passed and slept for good. So the walk is the register's only writer:
+ * it publishes its position before every command (s_pub is the last value it
+ * wrote), and a GET that is not what it last wrote means the title moved it,
+ * and the walk follows. */
 extern volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset);
-extern int xbox_Nv2aPgraphTrapOn(void);
 #define NV2A_USER_DMA_GET 0x800044u
 static uint32_t s_pub = 0xFFFFFFFFu;
 
 /* The title moved GET itself: XDK D3D resets the ring by writing DMA_PUT and
  * DMA_GET together (CDevice::KickOff's restart path). Walking on from the old
- * position would read whatever lies between as commands. */
-void nv2a_pb_resync(uint32_t get_phys)
+ * position would read whatever lies between as commands. The first walk starts
+ * here too, where D3D started the ring, which keeps the device state it sent
+ * before its first PUT. */
+static void pb_resync(uint32_t get_phys)
 {
-    if (!pb_walk_enabled())
-        return;
     pb_flow(s_get, 0xFFFFFFFFu, get_phys & PB_PHYS_MASK);
     s_get = get_phys & PB_PHYS_MASK;
     s_in_call = 0;
@@ -377,17 +376,20 @@ void nv2a_pb_scan(uint32_t put_phys)
 {
     const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
     uint32_t put = put_phys & PB_PHYS_MASK;
-    volatile uint32_t *get_reg = NULL;
+    volatile uint32_t *get_reg = xbox_Nv2aRegPtr(NV2A_USER_DMA_GET);
     uint32_t words = 0, jumps = 0, unknown = 0;
 
-    if (!pb_walk_enabled())
+    if (!pb_walk_enabled()) {                 /* nothing reads the ring */
+        if (get_reg)
+            *get_reg = put;
         return;
-    if (s_get == 0xFFFFFFFFu) {               /* never resynced: start at PUT */
+    }
+    if (get_reg && *get_reg != s_pub)         /* the first walk, or a reset */
+        pb_resync(*get_reg);
+    if (s_get == 0xFFFFFFFFu) {               /* no register: start at PUT */
         s_get = put, s_pend_left = 0;
         return;
     }
-    if (s_exec_enabled)
-        get_reg = xbox_Nv2aRegPtr(NV2A_USER_DMA_GET);
 
     pb_consume(mem, put, &words);             /* the method PUT stalled inside */
 
@@ -399,11 +401,7 @@ void nv2a_pb_scan(uint32_t put_phys)
             uint32_t g = *get_reg;
 
             if (g != s_pub) {                 /* the title moved GET mid-walk */
-                pb_flow(s_get, 0xFFFFFFFFu, g & PB_PHYS_MASK);
-                s_get = g & PB_PHYS_MASK;
-                s_in_call = 0;
-                s_pend_left = 0;
-                s_pub = s_get;
+                pb_resync(g);
                 continue;
             }
             *get_reg = s_get;
@@ -501,9 +499,15 @@ void nv2a_pb_scan(uint32_t put_phys)
         unknown++;
     }
 
-    if (get_reg) {                            /* what the poll thread writes too */
-        *get_reg = s_get;
-        s_pub = s_get;
+    /* At PUT, unless the title moved GET during the last command: then the
+     * next walk starts where it put it. */
+    if (get_reg) {
+        if (*get_reg != s_pub)
+            pb_resync(*get_reg);
+        else {
+            *get_reg = s_get;
+            s_pub = s_get;
+        }
     }
     s_tot_words += words;
     s_tot_unknown += unknown;
