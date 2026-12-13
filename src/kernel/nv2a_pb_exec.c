@@ -369,7 +369,7 @@ static struct {
     float    aa_sx, aa_sy;              /* anti-aliasing scale of the surface */
     uint32_t clear_color;
     uint32_t clears, unhandled_total;
-    uint32_t flip_read, flip_write, flip_modulo, flips;
+    uint32_t flips;         /* FLIP_INCREMENT_WRITEs seen: frames, for the reports */
     uint32_t tris_drawn, tris_skipped_offscreen, batches_untransformed;
     /* Why a batch came out flat. "Untextured" has two causes that look
      * identical on screen and want opposite fixes: the batch carried no
@@ -5783,26 +5783,20 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     case NV097_SET_FLIP_READ:
         if (s_ftrace == 2)
             fprintf(stderr, "[FTRACE] P_READ %u%c", param, 10);
-        s_gpu.flip_read = param;
         xbox_Nv2aFlipMethod(method, param);
         return;
 
     case NV097_SET_FLIP_WRITE:
         if (s_ftrace == 2)
             fprintf(stderr, "[FTRACE] P_WRITE %u%c", param, 10);
-        s_gpu.flip_write = param;
         xbox_Nv2aFlipMethod(method, param);
         return;
 
     case NV097_SET_FLIP_MODULO:
-        s_gpu.flip_modulo = param;
         xbox_Nv2aFlipMethod(method, param);
         return;
 
     case NV097_FLIP_INCREMENT_WRITE:
-        s_gpu.flip_write = s_gpu.flip_modulo
-                         ? (s_gpu.flip_write + 1) % s_gpu.flip_modulo
-                         : s_gpu.flip_write + 1;
         s_gpu.flips++;
         xbox_Nv2aFlipMethod(method, param);
         frame_trace_flip();
@@ -5814,9 +5808,6 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         if (s_ftrace == 2)
             fprintf(stderr, "[FTRACE] FLIP_STALL presenting %08X (color now %08X)%c",
                     s_gpu.drawn_offset, s_gpu.color_offset, 10);
-        /* The executor's own read index, for its report: the buffer just
-         * finished. The stall itself is on the register's indices, below. */
-        s_gpu.flip_read = s_gpu.flip_write;
         if (s_on_flip)
             s_on_flip();
         {
@@ -5891,8 +5882,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         if (exec_verbose()) {
             static unsigned n;
             if (n++ < 8) {
-                fprintf(stderr, "  [GPU] flip %u: read=%u write=%u\n",
-                        s_gpu.flips, s_gpu.flip_read, s_gpu.flip_write);
+                fprintf(stderr, "  [GPU] flip %u\n", s_gpu.flips);
                 fflush(stderr);
             }
         }
