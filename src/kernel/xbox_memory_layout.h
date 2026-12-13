@@ -193,6 +193,9 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset);
 int xbox_Nv2aPgraphTrapOn(void);
 int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data);
 int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms);
+/* With traps on: how many times the title has written PGRAPH_INCREMENT with
+ * READ_3D set, its release of a FLIP_STALL (nv2a_flip_hold.h). */
+uint32_t xbox_Nv2aPgraphIncrements(void);
 /* Registered counters the title turned out to move itself (its vblank DPC),
  * which the toolkit has stopped bumping; for the [GPU] report. */
 uint32_t xbox_Nv2aFrameCountersOwned(void);

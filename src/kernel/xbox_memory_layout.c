@@ -1560,6 +1560,7 @@ static HANDLE g_pgraph_acked;
 static RECOMP_TLS int s_pg_stepping;
 static RECOMP_TLS uint32_t s_pg_intr_before;
 static RECOMP_TLS int s_pg_intr_write;
+static RECOMP_TLS uint32_t s_pg_write_off;    /* the stepped write's offset */
 static volatile LONG g_pgraph_fifo_gate;      /* the FIFO was open at the raise */
 
 #define PG_REG(off) (*(volatile uint32_t *)(g_pgraph_page + (off)))
@@ -1624,6 +1625,25 @@ static uint64_t pgraph_rd(void *dev, uint32_t off, int size)
     return v;
 }
 
+/* The title's PGRAPH_INCREMENT writes with READ_3D set: its D3D's release
+ * of a FLIP_STALL, once its vblank interrupt has completed the flip. */
+#define PGRAPH_INCREMENT_OFF   0x71Cu
+#define PGRAPH_INCREMENT_3D    (1u << 1)
+static volatile LONG g_pgraph_incs;
+
+uint32_t xbox_Nv2aPgraphIncrements(void)
+{
+    return (uint32_t)g_pgraph_incs;
+}
+
+/* A write the page took at [off, off + size) has just landed. */
+static void pgraph_increment_check(uint32_t off, uint32_t size)
+{
+    if (off < PGRAPH_INCREMENT_OFF + 4 && off + size > PGRAPH_INCREMENT_OFF
+            && (PG_REG(PGRAPH_INCREMENT_OFF) & PGRAPH_INCREMENT_3D))
+        InterlockedIncrement(&g_pgraph_incs);
+}
+
 /* A store through the writable view. PGRAPH_INTR is write-1-to-clear: what
  * the store left in it is what it wrote, and those bits clear. */
 static void pgraph_wr(void *dev, uint32_t off, uint64_t val, int size)
@@ -1632,6 +1652,7 @@ static void pgraph_wr(void *dev, uint32_t off, uint64_t val, int size)
 
     (void)dev;
     memcpy(g_pgraph_alias + off, &val, (size_t)size);
+    pgraph_increment_check(off, (uint32_t)size);
     if (off < PGRAPH_INTR_OFF + 4 && off + (uint32_t)size > PGRAPH_INTR_OFF) {
         uint32_t v = before & ~PG_REG(PGRAPH_INTR_OFF);
         PG_W(PGRAPH_INTR_OFF) = v;
@@ -1652,6 +1673,7 @@ static LONG CALLBACK pgraph_write_veh(PEXCEPTION_POINTERS ep)
             PG_W(PGRAPH_INTR_OFF) = v;
             pgraph_intr_settled(v);
         }
+        pgraph_increment_check(s_pg_write_off, 4);
         if (pgraph_trap_over())
             SetEvent(g_pgraph_acked);
         VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old);
@@ -1697,6 +1719,7 @@ static LONG CALLBACK pgraph_write_veh(PEXCEPTION_POINTERS ep)
         s_pg_intr_write = fault + 4 > base + PGRAPH_INTR_OFF
                           && fault < base + PGRAPH_INTR_OFF + 4;
         s_pg_intr_before = PG_REG(PGRAPH_INTR_OFF);
+        s_pg_write_off = (uint32_t)(fault - base);
         s_pg_stepping = 1;
         ep->ContextRecord->EFlags |= 0x100u;
         return EXCEPTION_CONTINUE_EXECUTION;
@@ -1844,6 +1867,7 @@ int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
     return 0;
 }
 int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms) { (void)timeout_ms; return 1; }
+uint32_t xbox_Nv2aPgraphIncrements(void) { return 0; }
 #endif
 
 static DWORD WINAPI nv2a_ack_thread(LPVOID param)
