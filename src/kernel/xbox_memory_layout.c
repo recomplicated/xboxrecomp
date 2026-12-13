@@ -1101,9 +1101,8 @@ static int fence_readable(uint32_t va, uint32_t bytes)
  * are outstanding. That delay loop was 99.8 million of the dashboard's calls,
  * against 35 thousand for the next function down.
  *
- * This differs from xbox_Nv2aFrameCounter, which advances a counter on a 60 Hz
- * clock, in the way that matters for this pair: a free-running counter can
- * pass submitted, and then submitted - completed underflows to about four
+ * A counter advanced on a clock would not do for this pair: it can pass
+ * submitted, and then submitted - completed underflows to about four
  * billion, which is >= 2, and the spin never ends again. Mirroring cannot do
  * that, because completed is only ever whatever submitted already is.
  *
@@ -1155,136 +1154,6 @@ static void counter_mirrors_tick(void)
                 *dst = src;
         }
     }
-}
-
-/*
- * Frame counters the title polls to pace itself.
- *
- * D3D keeps a swap count inside the device and bumps it once per presented
- * frame; a title that wants to wait a frame reads it and spins until it moves.
- * Wreckless does exactly that at guest 0x000DC5E0 -- "loop while the counter
- * has advanced by less than 2" -- so a counter that never moves is not a
- * dropped frame, it is a hang with a full asset load behind it.
- *
- * Nothing here presents, so nothing would ever move it. Advancing it on a
- * clock is what makes the wait terminate, and 60 Hz is the rate the title
- * expects the display to run at. Followed through the device pointer for the
- * same reason the fence is: the device is allocated at runtime.
- */
-#define XBOX_MAX_FRAME_COUNTERS 4
-#define XBOX_FRAME_PERIOD_MS    16      /* ~60 Hz */
-
-/* A counter can belong to the title after all. A title may register the
- * miniport's own vblank count, which D3D's vblank DPC bumps itself once
- * vblanks reach the title (RECOMP_VBLANK); bumped here per flip as well, it
- * ran at 60 Hz plus the flip rate, and video and loads timed on it played
- * several times too fast. So under the flip hold each bump first checks
- * whether something else moved the counter since the last one; one that
- * keeps moving on its own is the title's and is left alone for as long as
- * it keeps moving (nv2a_flip_hold.h). The first bump only seeds: a field
- * D3D initialised is not the title counting. */
-static struct {
-    uint32_t device_ptr_va;
-    uint32_t counter_off;
-    XboxFrameCounterBump bump;
-} g_frame_counters[XBOX_MAX_FRAME_COUNTERS];
-static int   g_frame_counter_count = 0;
-static DWORD g_frame_counter_last_ms = 0;
-static uint32_t g_frame_counters_owned;
-
-extern int nv2a_pb_exec_flip_pacing(void);
-
-/* Registered counters the title is moving itself right now. */
-uint32_t xbox_Nv2aFrameCountersOwned(void) { return g_frame_counters_owned; }
-
-static void frame_counter_bump(int i)
-{
-    uint32_t dev;
-    volatile uint32_t *p;
-    int r;
-
-    if (!fence_readable(g_frame_counters[i].device_ptr_va, 4))
-        return;
-    dev = *(volatile uint32_t *)((uintptr_t)g_frame_counters[i].device_ptr_va
-                                 + g_memory_offset);
-    if (!fence_readable(dev + g_frame_counters[i].counter_off, 4))
-        return;
-    p = (volatile uint32_t *)((uintptr_t)(dev + g_frame_counters[i].counter_off)
-                              + g_memory_offset);
-    r = xbox_FrameCounterBump(&g_frame_counters[i].bump, p,
-                              nv2a_pb_exec_flip_pacing(), GetTickCount());
-    if (r == XBOX_FRAME_COUNTER_HANDED_OVER) {
-        g_frame_counters_owned++;
-        fprintf(stderr, "  Frame counter: device at 0x%08X, count +0x%X keeps"
-                " moving on its own (0x%08X): the title counts it, the"
-                " toolkit stops\n", g_frame_counters[i].device_ptr_va,
-                g_frame_counters[i].counter_off, *p);
-    } else if (r == XBOX_FRAME_COUNTER_HANDED_BACK) {
-        g_frame_counters_owned--;
-        fprintf(stderr, "  Frame counter: device at 0x%08X, count +0x%X has"
-                " stopped moving on its own: the toolkit bumps it again\n",
-                g_frame_counters[i].device_ptr_va,
-                g_frame_counters[i].counter_off);
-    }
-}
-
-int xbox_Nv2aFrameCounter(uint32_t device_ptr_va, uint32_t counter_off)
-{
-    if (g_frame_counter_count >= XBOX_MAX_FRAME_COUNTERS)
-        return -1;
-    g_frame_counters[g_frame_counter_count].device_ptr_va = device_ptr_va;
-    g_frame_counters[g_frame_counter_count].counter_off   = counter_off;
-    g_frame_counter_count++;
-    fprintf(stderr, "  Frame counter: device at 0x%08X, count +0x%X @ %d Hz\n",
-            device_ptr_va, counter_off, 1000 / XBOX_FRAME_PERIOD_MS);
-    return 0;
-}
-
-/* A real swap happened: advance every registered counter, and remember when.
- *
- * The timer below exists for a title nothing presents for. Once the
- * pushbuffer executor is actually running flips, the timer is the wrong
- * clock and an actively harmful one: Half-Life 2's loader paces its intro on
- * this count, so a 62 Hz timer against an executor managing a fraction of a
- * frame per second ran the video forward in virtual time far faster than it
- * could be drawn. Only every few hundredth frame was ever presented, each one
- * sampled part way through its own decode -- which looks exactly like a
- * stalling, blocky video rather than a clock running away.
- */
-static DWORD g_frame_counter_flip_ms;
-
-void xbox_Nv2aFrameCounterFlip(void)
-{
-    int i;
-
-    g_frame_counter_flip_ms = GetTickCount();
-    if (!g_frame_counter_flip_ms)
-        g_frame_counter_flip_ms = 1;          /* 0 means "never" */
-    for (i = 0; i < g_frame_counter_count; i++)
-        frame_counter_bump(i);
-}
-
-static void frame_counters_tick(void)
-{
-    DWORD now = GetTickCount();
-    int i;
-
-    if (!g_frame_counter_count)
-        return;
-    if (g_frame_counter_last_ms
-            && (now - g_frame_counter_last_ms) < XBOX_FRAME_PERIOD_MS)
-        return;
-    /* Something is presenting: let it drive the count instead. Two seconds,
-     * because the executor's flips are not evenly spaced and a title that
-     * genuinely stops presenting still has to be got moving again. */
-    if (g_frame_counter_flip_ms && (now - g_frame_counter_flip_ms) < 2000) {
-        g_frame_counter_last_ms = now;
-        return;
-    }
-    g_frame_counter_last_ms = now;
-
-    for (i = 0; i < g_frame_counter_count; i++)
-        frame_counter_bump(i);
 }
 
 /* Guest VA of the title's GPU fence word, found through the first registered
@@ -1511,7 +1380,6 @@ static void nv2a_thread_duties(int flip_held)
     dsp_ack_tick();
     poke_tick();
     counter_mirrors_tick();
-    frame_counters_tick();
     framebuffer_probe_tick();
     if (g_mcpx_regs && !g_apu_mmio_trapped) {
         for (size_t i = 0; i < sizeof(MCPX_COUNTERS) / sizeof(MCPX_COUNTERS[0]); i++) {

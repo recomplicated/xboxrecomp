@@ -31,7 +31,7 @@
 #include <string.h>
 #include <time.h>
 #include "kernel.h"   /* XBOX_CONTIG_BASE / XBOX_CONTIG_SIZE */
-#include "xbox_memory_layout.h"   /* xbox_Nv2aFrameCounterFlip */
+#include "xbox_memory_layout.h"
 #include "nv2a_flip_hold.h"
 #include "nv2a_perf.h"
 #include "platform/host_time.h"   /* xbox_HostNowNs */
@@ -5130,6 +5130,10 @@ static void tex_stage_method(uint32_t method, uint32_t param)
  * ack loop in xbox_memory_layout.c polls it each pass and, while it holds,
  * walks nothing, leaves DMA_GET behind PUT and the PFB flush unacknowledged.
  * Both run on the ack thread, so the state needs no lock. */
+/* Called at each FLIP_STALL, for a tool that counts frames. */
+static void (*s_on_flip)(void);
+void nv2a_pb_exec_on_flip(void (*fn)(void)) { s_on_flip = fn; }
+
 static XboxFlipHold s_flip_hold;
 static uint32_t s_vbl_count;        /* the vblank count last seen to move */
 static uint64_t s_vbl_moved_ns;
@@ -5273,10 +5277,9 @@ static void flip_hold_report(void)
         return;
     fprintf(stderr, "[GPU] flip hold: holds %u held_ms %.1f hold_timeouts %u"
             " clock_stops %u iv0 %u iv1 %u iv2 %u iv3 %u nonop %u"
-            " forced %u (to %u) counters_owned %u\n", h->holds,
+            " forced %u (to %u)\n", h->holds,
             h->held_ns / 1e6, h->timeouts, h->clock_stops, h->iv[0], h->iv[1],
-            h->iv[2], h->iv[3], h->nonop, h->forced, h->interval_forced,
-            xbox_Nv2aFrameCountersOwned());
+            h->iv[2], h->iv[3], h->nonop, h->forced, h->interval_forced);
     h->holds = h->timeouts = h->clock_stops = h->nonop = h->forced = 0;
     h->iv[0] = h->iv[1] = h->iv[2] = h->iv[3] = 0;
     h->held_ns = 0;
@@ -5950,9 +5953,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          * There is no scanout here to wait for, so that is now; when the
          * title may go on is the flip hold's (below). */
         s_gpu.flip_read = s_gpu.flip_write;
-        /* And this is a completed swap, which is what a title's own swap
-         * counter counts -- see xbox_Nv2aFrameCounterFlip. */
-        xbox_Nv2aFrameCounterFlip();
+        if (s_on_flip)
+            s_on_flip();
         {
         uint32_t done = s_gpu.drawn_offset ? s_gpu.drawn_offset : s_gpu.color_offset;
         uint32_t done_pitch = s_gpu.drawn_offset ? s_gpu.drawn_pitch : s_gpu.pitch;

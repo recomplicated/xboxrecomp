@@ -46,13 +46,11 @@ int nv2a_pb_dma_walk(void) { return 1; }             /* RECOMP_PB_WALK=dma: 0x03
 void xbox_FramebufferWindowStart(void) {}
 void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
 void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
-void xbox_Nv2aFrameCounterFlip(void) {}
 /* The flip hold (nv2a_flip_hold.c, linked in). No vblank moves here, so the
  * executor never holds a flip; the walk is never inside a pushbuffer CALL. */
 int nv2a_pb_scan_in_call(void) { return 0; }
 uint32_t xbox_VblankCount(void) { return 0; }
 uint64_t xbox_HostNowNs(void) { return 0; }
-uint32_t xbox_Nv2aFrameCountersOwned(void) { return 0; }
 /* The software-method trap (RECOMP_PGRAPH_TRAP): never raised here. */
 int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
 void xbox_Nv2aPgraphTrapWait(void) { }

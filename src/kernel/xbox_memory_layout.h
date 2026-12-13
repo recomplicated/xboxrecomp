@@ -168,18 +168,12 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size);
  * Returns 0 on success, -1 if the table is full. */
 /* Mirror one field of the device struct onto another, for the counter pair a
  * swap throttle waits on: the title bumps "frames submitted" itself and waits
- * for "frames completed", which only the GPU moves on hardware. Unlike
- * xbox_Nv2aFrameCounter this cannot run ahead of the title, so the unsigned
- * submitted - completed it gets compared against cannot underflow. */
+ * for "frames completed", which only the GPU moves on hardware. It cannot
+ * run ahead of the title, so the unsigned submitted - completed it gets
+ * compared against cannot underflow. */
 int xbox_Nv2aMirrorCounter(uint32_t device_ptr_va,
                            uint32_t src_off, uint32_t dst_off);
 
-int xbox_Nv2aFrameCounter(uint32_t device_ptr_va, uint32_t counter_off);
-/* Advance those counters now, because a swap really completed. Called by the
- * pushbuffer executor on FLIP_STALL; while these arrive the 60 Hz fallback
- * stands down, so the count follows what was actually drawn. A counter the
- * title is seen to move itself is no longer bumped by either. */
-void xbox_Nv2aFrameCounterFlip(void);
 /* A word of the NV2A register file (offset from the register base); NULL until
  * the aperture is mapped. */
 volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset);
@@ -199,10 +193,6 @@ void xbox_Nv2aPgraphTrapWait(void);
  * at once, 1 waited. */
 void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param);
 int xbox_Nv2aFlipStall(void);
-/* Registered counters the title turned out to move itself (its vblank DPC),
- * which the toolkit has stopped bumping; for the [GPU] report. */
-uint32_t xbox_Nv2aFrameCountersOwned(void);
-
 /* Tell the runtime where the display framebuffer is (from AvSetDisplayMode). */
 void xbox_SetDisplayFramebuffer(uint32_t fb_va, uint32_t pitch);
 /* Read it back: 0 until the title sets a mode. Pitch is optional. */

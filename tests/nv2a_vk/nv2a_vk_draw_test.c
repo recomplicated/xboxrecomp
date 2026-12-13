@@ -94,7 +94,6 @@ uint32_t xbox_Nv2aFenceWordVa(void) { return 0; }
 int nv2a_pb_dma_walk(void) { return 1; }
 void xbox_FramebufferWindowStart(void) {}
 void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
-void xbox_Nv2aFrameCounterFlip(void) {}
 int nv2a_pb_scan_in_call(void) { return 0; }
 static volatile unsigned s_vblanks;
 uint32_t xbox_VblankCount(void) { return s_vblanks; }
@@ -161,7 +160,6 @@ uint32_t nv2a_hook_palette_snapshot(uint8_t rgb[256 * 3])
 }
 static uint64_t s_clock;
 uint64_t xbox_HostNowNs(void) { return s_clock += 1000; }
-uint32_t xbox_Nv2aFrameCountersOwned(void) { return 0; }
 void xbox_RegisterTitleEvent(uint32_t guest_va) { (void)guest_va; }
 void xbox_SetTitleEvent(uint32_t guest_va) { (void)guest_va; }
 int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
