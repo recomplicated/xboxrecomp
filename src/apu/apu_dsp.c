@@ -20,6 +20,7 @@
 #include "apu_state.h"
 #include "apu_gp.h"
 #include "fpconv.h"
+#include "apu_mixcap.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -228,6 +229,8 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
     /* The EP's stereo output. Mixbins 0-5 are the speakers (FL FR C LFE
      * BL BR); 6 on are sends, which DirectSound's effects read. */
     int off = (d->ep_frame_div % 8) * NUM_SAMPLES_PER_FRAME;
+    /* The VP's 32 mixbins as they are, before the effects use them. */
+    apu_mixcap_frame((const float (*)[NUM_SAMPLES_PER_FRAME])mixbins);
     /* With a translated chain, bins 0-5 are what the GP sends the EP. */
     int gp_fx = !s_gp_in_reset && apu_gp_frame(d, mixbins);
 

@@ -23,11 +23,17 @@
 #include "apu_regs.h"
 #include "apu_shim.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#endif
 
-#define GP_CMD_BLOCK   0x800u      /* scratch: the six-word command block */
+#define GP_CMD_BLOCK  0x800u      /* scratch: the six-word command block */
 #define GP_CODE        0x818u      /* scratch: the effects code */
 #define GP_P_WORDS     0x1000u     /* code DirectSound may load, from P:$171 */
 #define GP_STATE_AT    0x80u
@@ -40,6 +46,8 @@ static int s_chain_count;
 static const apu_gp_chain *s_cur;
 static uint64_t s_logged_hash;
 static int s_y_logged;
+static int s_sends_out;            /* scratch $B000 holds a frame (sends_copy) */
+static int s_sends_stale;          /* reset left it there: logged when the GP runs again */
 
 void apu_gp_register(const apu_gp_chain *chains, int count)
 {
@@ -54,6 +62,13 @@ const apu_gp_chain *apu_gp_current(void) { return s_cur; }
 void apu_gp_reset(void)
 {
     int i;
+    /* While the GP is held, nothing rewrites $B000: the voices that loop it
+     * play its last frame over and over, a buzz. Logged to find it. */
+    s_sends_stale = s_sends_out;
+    if (s_cur)
+        fprintf(stderr, "[APU-GP] GP reset: chain %s unloaded%s\n", s_cur->name,
+                s_sends_stale ? "; scratch $B000 keeps its last frame, replayed by the voices"
+                                " that loop it until the GP runs again" : "");
     memset(&s_gp, 0, sizeof s_gp);
     for (i = 0; i < 8; i++)
         s_gp.m[i] = M24;                   /* linear addressing */
@@ -151,6 +166,48 @@ static void load_state(MCPXAPUState *d, uint32_t src, uint32_t dest, uint32_t n)
     }
 }
 
+static void make_dir(const char *dir)
+{
+#ifdef _WIN32
+    (void)_mkdir(dir);
+#else
+    (void)mkdir(dir, 0777);
+#endif
+}
+
+/* DIAG RECOMP_APU_GP_DUMP=<folder>: each command logged, and GP X and Y
+ * memory after it written to <folder>/gpN.bin (the first 64). The folder
+ * is made if it does not exist. */
+static void dump_memory(const uint32_t blk[6])
+{
+    static int n;
+    const char *dir = getenv("RECOMP_APU_GP_DUMP");
+    char path[512];
+    FILE *f;
+
+    if (!dir || !*dir || n >= 64)
+        return;
+    snprintf(path, sizeof path, "%s/gp%02d.bin", dir, n);
+    {
+        /* Where the state words sit in the guest's own address space, for
+         * XR_WATCH on the code that fills them. */
+        extern ptrdiff_t g_xbox_mem_offset;
+        uint8_t *src = apu_gp_scratch(&s_gp, blk[2]);
+        fprintf(stderr, "[APU-GP] command %u: offset %u, code %u words, state %u words from 0x%X"
+                " (guest %08llX) -> %s\n", blk[4], blk[0], blk[1], blk[3], blk[2],
+                src ? (unsigned long long)((uintptr_t)src - (uintptr_t)g_xbox_mem_offset) : 0ull, path);
+    }
+    if (n++ == 0)
+        make_dir(dir);              /* its parent must exist */
+    if ((f = fopen(path, "wb")) != NULL) {
+        fwrite(s_gp.x, sizeof s_gp.x, 1, f);
+        fwrite(s_gp.y, sizeof s_gp.y, 1, f);
+        fclose(f);
+    } else {
+        fprintf(stderr, "[APU-GP] cannot write %s\n", path);
+    }
+}
+
 /* The CPU's window on GP memory, APU + $30000: X a word every 4 bytes, then Y
  * at +$6000. It is plain RAM, not trapped (titles bulk-copy it), so the
  * runtime copies its memory there after each command and frame.
@@ -184,6 +241,7 @@ static void cpu_window_update(void)
     memcpy(w + GP_MIXBUF_ALT, &s_gp.x[GP_MIXBUF], 4 * GP_MIXBUF_WORDS);
     memcpy(w + GP_X_CPU_WORDS, s_gp.y, sizeof s_gp.y);
 }
+
 void apu_gp_command(MCPXAPUState *d)
 {
     uint32_t blk[6];
@@ -201,6 +259,7 @@ void apu_gp_command(MCPXAPUState *d)
     if (blk[4] & ~3u)
         fprintf(stderr, "[APU-GP] command 0x%X: bits above 1 ignored\n", blk[4]);
     cpu_window_update();
+    dump_memory(blk);
 }
 
 /* The VP's mixbins as 24-bit words: a 16-bit sample at 0 dB is sample << 8
@@ -218,6 +277,53 @@ static float to_float(uint32_t w)
     return (float)sx24(w) / 8388608.0f;
 }
 
+/* Its cost, and how often the APU asked for a frame: one line every 10 s
+ * of host time. */
+static struct {
+    LARGE_INTEGER freq, since;
+    int64_t calls, frames, sum, worst;
+    /* Loudness, as energy per sample summed over the bins: what goes in on
+     * bins 0-5 (the dry mix) and 6-31 (sends), what comes out on 0-5, and
+     * what the effects changed there (out - in). */
+    double dry, sends, out, added;
+} s_cost;
+
+/* dB below full scale of an energy summed over the frames' samples */
+static double level_db(double energy, int64_t frames)
+{
+    double e = frames ? energy / ((double)frames * NUM_SAMPLES_PER_FRAME) : 0.0;
+    return e > 1e-15 ? 10.0 * log10(e) : -150.0;
+}
+
+static void cost_report(LARGE_INTEGER now)
+{
+    if (!s_cost.freq.QuadPart) {
+        QueryPerformanceFrequency(&s_cost.freq);
+        s_cost.since = now;
+    }
+    if (now.QuadPart - s_cost.since.QuadPart < 10 * s_cost.freq.QuadPart)
+        return;
+    if (s_cost.frames)
+        fprintf(stderr, "[APU-GP] %lld frames, %lld with the chain %s: mean %.1f us, worst %.1f us"
+                        " (%.2f%% of their audio time)\n", (long long)s_cost.calls,
+                (long long)s_cost.frames, s_cur ? s_cur->name : "(unloaded)",
+                1e6 * s_cost.sum / s_cost.frames / s_cost.freq.QuadPart,
+                1e6 * s_cost.worst / s_cost.freq.QuadPart,
+                100.0 * s_cost.sum / s_cost.freq.QuadPart / (s_cost.frames * 32 / 48000.0));
+    else
+        fprintf(stderr, "[APU-GP] %lld frames, none with a chain\n", (long long)s_cost.calls);
+    if (s_cost.frames)
+        fprintf(stderr, "[APU-GP] levels: dry (bins 0-5) %.1f dB, sends (6-31) %.1f dB;"
+                        " out (0-5) %.1f dB, the effects' change to 0-5 %.1f dB (%+.1f dB on the dry)"
+                        "\n", level_db(s_cost.dry, s_cost.frames),
+                level_db(s_cost.sends, s_cost.frames), level_db(s_cost.out, s_cost.frames),
+                level_db(s_cost.added, s_cost.frames),
+                level_db(s_cost.added, s_cost.frames) - level_db(s_cost.dry, s_cost.frames));
+    s_cost.calls = s_cost.frames = s_cost.sum = s_cost.worst = 0;
+    s_cost.dry = s_cost.sends = s_cost.out = s_cost.added = 0.0;
+    s_cost.since = now;
+}
+
 /* DirectSound's program, after the effects and the EP copy, sends mixbins
  * 11-30 to scratch $B000 (DMA node X:$1E: out, format 6, linear, $280 words
  * from X:$1560). DirectSound plays a bin back from there with a voice that
@@ -228,7 +334,6 @@ static float to_float(uint32_t w)
 #define GP_SENDS_FROM  11u
 #define GP_SENDS_AT    0xB000u
 #define GP_SENDS_WORDS 0x280u
-static int s_sends_out;
 
 static void sends_copy(MCPXAPUState *d, const uint32_t *words)
 {
@@ -246,12 +351,21 @@ static void sends_copy(MCPXAPUState *d, const uint32_t *words)
     }
     s_sends_out = words != NULL;
 }
+
 int apu_gp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
 {
+    LARGE_INTEGER t0, t1;
     int b, i;
 
+    QueryPerformanceCounter(&t0);
+    s_cost.calls++;
+    if (s_sends_stale) {
+        s_sends_stale = 0;
+        fprintf(stderr, "[APU-GP] GP running again: scratch $B000 rewritten\n");
+    }
     if (!s_cur) {
         sends_copy(d, NULL);
+        cost_report(t0);
         return 0;
     }
     for (b = 0; b < NUM_MIXBINS; b++)
@@ -261,6 +375,25 @@ int apu_gp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRA
     s_gp.err = 0;
     s_cur->run(&s_gp);
     cpu_window_update();
+    QueryPerformanceCounter(&t1);
+    s_cost.frames++;
+    s_cost.sum += t1.QuadPart - t0.QuadPart;
+    if (t1.QuadPart - t0.QuadPart > s_cost.worst)
+        s_cost.worst = t1.QuadPart - t0.QuadPart;
+    for (b = 0; b < NUM_MIXBINS; b++)
+        for (i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
+            double v = mixbins[b][i], o, c;
+            if (b >= GP_OUTPUTS) {
+                s_cost.sends += v * v;
+                continue;
+            }
+            o = to_float(s_gp.x[GP_MIXBUF + b * NUM_SAMPLES_PER_FRAME + i]);
+            c = o - v;
+            s_cost.dry += v * v;
+            s_cost.out += o * o;
+            s_cost.added += c * c;
+        }
+    cost_report(t1);
     if (s_gp.err) {
         if (s_gp.err == 44)
             fprintf(stderr, "[APU-GP] chain %s ran past its instruction budget, looping at"

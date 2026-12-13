@@ -1825,6 +1825,11 @@ void mcpx_apu_dispatch_mmio(MCPXAPUState *d, hwaddr addr, uint64_t val,
     } else if (addr >= 0x36000 && addr < 0x38000) {
         if (is_write)
             apu_gp_y_write((uint32_t)(addr - 0x36000), (uint32_t)val);
+    } else if (is_write && addr >= 0x30000 && addr < 0x40000) {
+        static int seen;                   /* DIAG: GP writes nothing models */
+        if (seen++ < 16 || !(seen & (seen - 1)))
+            fprintf(stderr, "[APU-GP] ignored GP write #%d: +0x%X = 0x%llX (%u bytes)\n", seen,
+                    (unsigned)(addr - 0x30000), (unsigned long long)val, size);
     }
     /* The rest of the GP (0x30000) and EP (0x50000) regions is ignored */
 }
