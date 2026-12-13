@@ -1490,7 +1490,9 @@ void xbox_Nv2aAckKickoff(void)
 }
 
 /* What the GPU thread owes the title on every pass, whatever it is doing:
- * kept in one place for the waits that must also do it. flip_held: the PFB flush is left unanswered. */
+ * its main loop calls this, and so does a wait inside a walk (FLIP_STALL),
+ * or the guest's tick count and every device poll answered here stop for as
+ * long as the GPU waits. flip_held: the PFB flush is left unanswered. */
 static void nv2a_thread_duties(int flip_held)
 {
     volatile uint32_t *regs = (volatile uint32_t *)g_nv2a_memory;
@@ -1609,6 +1611,7 @@ static volatile LONG g_pgraph_fifo_gate;      /* the FIFO was open at the raise 
  * one exception, without opening the page or stepping. NULL: the page is
  * opened around each write, which single-steps. */
 #include "platform/mmio_decode.h"
+#include "nv2a_flip_counters.h"
 static char *g_pgraph_alias;
 #define PG_W(off) (*(volatile uint32_t *)((g_pgraph_alias ? g_pgraph_alias \
                                                           : g_pgraph_page) + (off)))
@@ -1664,23 +1667,25 @@ static uint64_t pgraph_rd(void *dev, uint32_t off, int size)
     return v;
 }
 
-/* The title's PGRAPH_INCREMENT writes with READ_3D set: its D3D's release
- * of a FLIP_STALL, once its vblank interrupt has completed the flip. */
+/* The flip indices (nv2a_flip_counters.h), kept in PGRAPH_SURFACE where the
+ * title can read them. The title's write of PGRAPH_INCREMENT with READ_3D
+ * set moves the read index on: its D3D's release of a FLIP_STALL, once its
+ * vblank interrupt has completed the flip. The register reads back 0. */
+#define PGRAPH_STATUS_OFF      0x700u
+#define PGRAPH_SURFACE_OFF     0x710u
 #define PGRAPH_INCREMENT_OFF   0x71Cu
 #define PGRAPH_INCREMENT_3D    (1u << 1)
-static volatile LONG g_pgraph_incs;
 
-uint32_t xbox_Nv2aPgraphIncrements(void)
-{
-    return (uint32_t)g_pgraph_incs;
-}
-
-/* A write the page took at [off, off + size) has just landed. */
+/* A write the page took at [off, off + size) has just landed; the page is
+ * open (or the writable view is there) and g_pgraph_cs held. */
 static void pgraph_increment_check(uint32_t off, uint32_t size)
 {
     if (off < PGRAPH_INCREMENT_OFF + 4 && off + size > PGRAPH_INCREMENT_OFF
-            && (PG_REG(PGRAPH_INCREMENT_OFF) & PGRAPH_INCREMENT_3D))
-        InterlockedIncrement(&g_pgraph_incs);
+            && (PG_REG(PGRAPH_INCREMENT_OFF) & PGRAPH_INCREMENT_3D)) {
+        PG_W(PGRAPH_SURFACE_OFF) =
+            nv2a_flip_increment_read(PG_REG(PGRAPH_SURFACE_OFF));
+        PG_W(PGRAPH_INCREMENT_OFF) = 0;
+    }
 }
 
 /* A store through the writable view. PGRAPH_INTR is write-1-to-clear: what
@@ -1782,9 +1787,7 @@ static void pgraph_trap_init(void)
         /* First, before the title's crash reporter, as for AC'97. */
         if (g_pgraph_acked && AddVectoredExceptionHandler(1, pgraph_write_veh)
                 && VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old)) {
-            extern void nv2a_pb_exec_set_increments(uint32_t (*)(void));
             on = 1;
-            nv2a_pb_exec_set_increments(xbox_Nv2aPgraphIncrements);
         }
         fprintf(stderr, "  [GPU] software-method traps %s\n",
                 !on ? "could not be armed"
@@ -1901,7 +1904,90 @@ int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms)
     }
     return 0;
 }
+
+/* A flip method of the pushbuffer: the indices move in PGRAPH_SURFACE. */
+void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param)
+{
+    uint32_t v;
+
+    if (!xbox_Nv2aPgraphTrapOn())
+        return;
+    EnterCriticalSection(&g_pgraph_cs);
+    v = PG_REG(PGRAPH_SURFACE_OFF);
+    switch (method) {
+    case 0x0120: v = nv2a_flip_set(v, NV2A_FLIP_READ_SHIFT, param); break;
+    case 0x0124: v = nv2a_flip_set(v, NV2A_FLIP_WRITE_SHIFT, param); break;
+    case 0x0128: v = nv2a_flip_set(v, NV2A_FLIP_MODULO_SHIFT, param); break;
+    case 0x012C: v = nv2a_flip_increment_write(v); break;
+    }
+    pg_open();
+    PG_W(PGRAPH_SURFACE_OFF) = v;
+    pg_close();
+    LeaveCriticalSection(&g_pgraph_cs);
+}
+
+static void pgraph_status(uint32_t v)
+{
+    EnterCriticalSection(&g_pgraph_cs);
+    pg_open();
+    PG_W(PGRAPH_STATUS_OFF) = v;
+    pg_close();
+    LeaveCriticalSection(&g_pgraph_cs);
+}
+
+/* FLIP_STALL: the GPU thread waits here while the read index equals the
+ * write index, as the console's GPU does, until the title's vblank
+ * interrupt (on the guest CPU) writes PGRAPH_INCREMENT. There is no bound:
+ * a title that never completes the flip is stopped on the console too, and
+ * going on would put the GPU ahead of the title's flip queue for good. It
+ * is said once a second instead. Meanwhile the thread does what it owes
+ * the title on every pass, the PFB flush answered as when idle (measured),
+ * and PGRAPH_STATUS reads busy.
+ * Returns -1 when the indices are not kept (traps off, or
+ * RECOMP_FLIP_INCREMENT=0, the vblank count's release kept for A/B runs),
+ * 0 when the stall passed at once, 1 when it waited. */
+int xbox_Nv2aFlipStall(void)
+{
+    static int on = -1;
+    uint64_t start, said = 0;
+    int was;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_FLIP_INCREMENT");
+
+        on = xbox_Nv2aPgraphTrapOn() && !(e && !strcmp(e, "0"));
+        if (xbox_Nv2aPgraphTrapOn() && !on)
+            fprintf(stderr, "  [GPU] flips released on the vblank count"
+                    " (RECOMP_FLIP_INCREMENT=0)\n");
+    }
+    if (!on)
+        return -1;
+    if (!nv2a_flip_stalled(PG_REG(PGRAPH_SURFACE_OFF)))
+        return 0;
+    pgraph_status(1);
+    was = nv2a_perf_phase(NV2A_PERF_HOLD);
+    start = xbox_HostNowNs();
+    while (nv2a_flip_stalled(PG_REG(PGRAPH_SURFACE_OFF))
+           && !InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
+        uint64_t s = (xbox_HostNowNs() - start) / 1000000000u;
+
+        nv2a_thread_duties(0);
+        if (s > said && s <= 5) {
+            said = s;
+            fprintf(stderr, "  [GPU] FLIP_STALL: %u s with no PGRAPH_INCREMENT"
+                    " from the title (PGRAPH_SURFACE %08X)\n", (unsigned)s,
+                    PG_REG(PGRAPH_SURFACE_OFF));
+            fflush(stderr);
+        }
+        Sleep(0);
+    }
+    nv2a_perf_phase(was);
+    pgraph_status(0);
+    return 1;
+}
 #else
+void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param) { (void)method; (void)param; }
+int xbox_Nv2aFlipStall(void) { return -1; }
 int xbox_Nv2aPgraphTrapOn(void) { g_pgraph_trap_on = 0; return 0; }
 int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
 {
@@ -1909,7 +1995,6 @@ int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
     return 0;
 }
 int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms) { (void)timeout_ms; return 1; }
-uint32_t xbox_Nv2aPgraphIncrements(void) { return 0; }
 #endif
 
 static DWORD WINAPI nv2a_ack_thread(LPVOID param)

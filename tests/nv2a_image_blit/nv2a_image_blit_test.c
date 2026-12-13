@@ -42,6 +42,8 @@ void xbox_RegisterTitleEvent(uint32_t guest_va) { (void)guest_va; }
 void xbox_SetTitleEvent(uint32_t guest_va) { (void)guest_va; }
 int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
 int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms) { (void)timeout_ms; return 1; }
+void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param) { (void)method; (void)param; }
+int xbox_Nv2aFlipStall(void) { return -1; }
 
 /* PFIFO's hash table register (0 = at RAMIN, 4 KB) and RAMIN. */
 #define RAMIN 0x700000u

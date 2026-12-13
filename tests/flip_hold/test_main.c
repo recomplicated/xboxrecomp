@@ -344,37 +344,6 @@ int main(void)
         check(!xbox_FlipHoldDue(&h, &due), "edge rule: nothing to wait for");
     }
 
-    printf("flip hold: released by the title's PGRAPH_INCREMENT\n");
-    fresh(&h, 0, 900);
-    xbox_FlipHoldIncrements(&h, 0, 1);
-    check(!h.inc_on, "no increment yet: the vblank rule");
-    xbox_FlipHoldIncrements(&h, 1, 1);
-    check(h.inc_on, "one increment: the title's release from now");
-    xbox_FlipHoldSwap(&h, swap(1, 0));
-    check(!xbox_FlipHoldStall(&h, 900, t, 1),
-          "an increment before the stall lets it through");
-    xbox_FlipHoldSwap(&h, swap(1, 0));
-    check(xbox_FlipHoldStall(&h, 905, t, 1) && h.by_inc,
-          "none left: held, whatever the vblank count");
-    check(xbox_FlipHoldPoll(&h, 950, t += MS, 1),
-          "vblanks alone do not release it");
-    xbox_FlipHoldIncrements(&h, 2, 1);
-    check(!xbox_FlipHoldPoll(&h, 951, t += MS, 1) && h.last_flip == 951,
-          "the next increment does");
-    xbox_FlipHoldIncrements(&h, 5, 1);
-    xbox_FlipHoldSwap(&h, swap(1, 0));
-    check(!xbox_FlipHoldStall(&h, 952, t, 1), "three at once: one stall through");
-    xbox_FlipHoldSwap(&h, swap(1, 0));
-    check(xbox_FlipHoldStall(&h, 953, t, 1), "and not banked: the next is held");
-    check(!xbox_FlipHoldPoll(&h, 953, t += 100 * MS, 1)
-          && h.timeouts == 1 && h.early == 1,
-          "no increment in 100 ms: released, counted");
-    xbox_FlipHoldSwap(&h, swap(1, 0));
-    check(!xbox_FlipHoldStall(&h, 960, t, 0) && h.early == 2,
-          "a stall it cannot hold at passes, counted");
-    xbox_FlipHoldIncrements(&h, 6, 0);
-    check(!h.inc_on, "switched off: the vblank rule again");
-
     printf("%s\n", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
 }

@@ -47,6 +47,9 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va) { (void)xbox_va; return NUL
 #define PGRAPH_TRAPPED_ADDR 0x400704u
 #define PGRAPH_TRAPPED_DATA 0x400708u
 #define PGRAPH_FIFO         0x400720u
+#define PGRAPH_STATUS       0x400700u
+#define PGRAPH_SURFACE      0x400710u
+#define PGRAPH_INCREMENT    0x40071Cu
 #define INTR_NOTIFY         (1u << 0)
 #define PMC_PGRAPH          (1u << 12)
 
@@ -149,6 +152,48 @@ static void raise_and_ack(void)
     CloseHandle(h);
 }
 
+/* The title's vblank routine, late: it completes the flip. */
+static DWORD WINAPI increment_later(LPVOID arg)
+{
+    (void)arg;
+    Sleep(30);
+    *reg(PGRAPH_INCREMENT) = 2;
+    return 0;
+}
+
+/* The flip indices in PGRAPH_SURFACE, and FLIP_STALL waiting on them. */
+static void run_flip(void)
+{
+    HANDLE h;
+    long long t0, waited;
+    int r;
+
+    xbox_Nv2aFlipMethod(0x0128, 3);
+    xbox_Nv2aFlipMethod(0x0120, 0);
+    xbox_Nv2aFlipMethod(0x0124, 1);
+    check(*reg(PGRAPH_SURFACE) == 0x30100000u,
+          "6. the flip methods set PGRAPH_SURFACE's indices");
+    xbox_Nv2aFlipMethod(0x012C, 0);
+    check(*reg(PGRAPH_SURFACE) == 0x30200000u, "   FLIP_INCREMENT_WRITE moves the write index");
+    check(xbox_Nv2aFlipStall() == 0, "   indices differ: FLIP_STALL passes");
+    *reg(PGRAPH_INCREMENT) = 2;
+    check(*reg(PGRAPH_SURFACE) == 0x31200000u,
+          "   a write of PGRAPH_INCREMENT moves the read index");
+    check(*reg(PGRAPH_INCREMENT) == 0, "   and reads back 0");
+    xbox_Nv2aFlipMethod(0x012C, 0);
+    xbox_Nv2aFlipMethod(0x012C, 0);
+    check(*reg(PGRAPH_SURFACE) == 0x31100000u, "   the write index wraps at the modulo");
+    h = CreateThread(NULL, 0, increment_later, NULL, 0, NULL);
+    t0 = now_us();
+    r = xbox_Nv2aFlipStall();
+    waited = now_us() - t0;
+    check(r == 1 && waited >= 25000, "   indices equal: FLIP_STALL waits for the increment");
+    check(*reg(PGRAPH_SURFACE) == 0x32100000u && *reg(PGRAPH_STATUS) == 0,
+          "   and goes on with the read index moved, PGRAPH_STATUS idle");
+    WaitForSingleObject(h, INFINITE);
+    CloseHandle(h);
+}
+
 static void run_on(void)
 {
     HANDLE h;
@@ -204,6 +249,9 @@ static void run_on(void)
     check(waited >= 45000 && waited < 1000000, "   at its timeout");
     check(*reg(PGRAPH_INTR) == 0, "   PGRAPH_INTR is cleared");
     check(!(*reg(PMC_INTR_0) & PMC_PGRAPH), "   PMC_INTR_0's PGRAPH bit is down");
+
+    /* 6 */
+    run_flip();
 }
 
 static void run_off(void)
@@ -213,6 +261,9 @@ static void run_off(void)
     check(*reg(PGRAPH_INTR_EN) == INTR_NOTIFY, "the PGRAPH page is plain memory");
     check(xbox_Nv2aPgraphRaise(TRAP_ADDR, TRAP_DATA) == 0, "the raise returns 0");
     check(*reg(PGRAPH_TRAPPED_ADDR) == 0 && *reg(PGRAPH_INTR) == 0, "and latches nothing");
+    xbox_Nv2aFlipMethod(0x0124, 1);
+    check(*reg(PGRAPH_SURFACE) == 0 && xbox_Nv2aFlipStall() == -1,
+          "the flip indices are not kept");
 }
 
 static void run_spin_off(void)

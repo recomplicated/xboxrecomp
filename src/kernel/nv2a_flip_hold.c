@@ -21,26 +21,8 @@ int xbox_FlipHoldSwap(XboxFlipHold *h, uint32_t param)
     return 1;
 }
 
-void xbox_FlipHoldIncrements(XboxFlipHold *h, uint32_t count, int on)
-{
-    h->incs = count;
-    h->inc_on = on && count;
-}
-
-/* One of the title's increments for this stall: 1 when there was one. */
-static int take_increment(XboxFlipHold *h)
-{
-    if (h->incs == h->inc_used)
-        return 0;
-    if (h->incs - h->inc_used > 1u)
-        h->inc_used = h->incs - 1u;     /* not banked */
-    h->inc_used++;
-    return 1;
-}
-
 static void release(XboxFlipHold *h, uint64_t now_ns, int waited)
 {
-    h->by_inc = 0;
     /* last_flip = max(target, count at the stall); a hold only exists
      * while the stall's count was below the target. */
     h->last_flip = h->target;
@@ -57,11 +39,8 @@ int xbox_FlipHoldStall(XboxFlipHold *h, uint32_t count, uint64_t now_ns,
 
     /* A second stall in one walk: the first was never polled, so nothing
      * waited on it. Its target still counts as that flip's vblank. */
-    if (h->held) {
-        if (h->by_inc)
-            h->early++;
+    if (h->held)
         release(h, now_ns, 0);
-    }
     if (h->have_swap) {
         interval = h->swap_interval;
         immediate = h->swap_immediate;
@@ -88,25 +67,6 @@ int xbox_FlipHoldStall(XboxFlipHold *h, uint32_t count, uint64_t now_ns,
     }
     h->last_interval = interval;
 
-    if (h->inc_on) {
-        /* The title's handler paces the flip itself; the GPU waits for it. */
-        h->have_last = 1;
-        h->target = count;
-        h->last_flip = count;
-        if (take_increment(h))
-            return 0;
-        /* !clock_ok here also means a stall the walk cannot hold at. */
-        if (!clock_ok) {
-            h->early++;
-            return 0;
-        }
-        h->held = 1;
-        h->by_inc = 1;
-        h->stall_count = count;
-        h->held_since_ns = now_ns;
-        h->holds++;
-        return 1;
-    }
     if (!interval || !h->have_last || !clock_ok) {
         h->have_last = 1;
         h->last_flip = count;
@@ -133,21 +93,6 @@ int xbox_FlipHoldPoll(XboxFlipHold *h, uint32_t count, uint64_t now_ns,
 {
     if (!h->held)
         return 0;
-    if (h->by_inc) {
-        if (take_increment(h)) {
-            h->target = count;
-            release(h, now_ns, 1);
-            return 0;
-        }
-        if (now_ns - h->held_since_ns >= XBOX_FLIP_HOLD_MAX_NS) {
-            h->timeouts++;
-            h->early++;
-            h->target = count;
-            release(h, now_ns, 1);
-            return 0;
-        }
-        return 1;
-    }
     if ((int32_t)(count - h->target) >= 0) {
         release(h, now_ns, 1);
         return 0;
