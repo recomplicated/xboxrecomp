@@ -186,13 +186,12 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset);
 /* Software-method traps (RECOMP_PGRAPH_TRAP=1, Windows only): the pushbuffer
  * executor latches a NO_OPERATION with a value into PGRAPH's trap registers
  * and raises the graphics interrupt, as the GPU does, and the title's own
- * handler runs it. Raise returns 0 when traps are off or the title has not
- * enabled the interrupt in PGRAPH_INTR_EN; then nothing was latched. WaitAck
- * blocks until the title acknowledges (PGRAPH_INTR back to 0); past timeout_ms
- * it clears the trap itself and returns 0. */
+ * handler runs it. Raise returns 0 when traps are off; then nothing was
+ * latched. Else it has closed PGRAPH_FIFO, as the GPU does, and TrapWait
+ * blocks until the title writes 1 there, however long that takes. */
 int xbox_Nv2aPgraphTrapOn(void);
 int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data);
-int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms);
+void xbox_Nv2aPgraphTrapWait(void);
 /* With traps on, the flip indices live in PGRAPH_SURFACE
  * (nv2a_flip_counters.h). FlipMethod: SET_FLIP_READ, _WRITE, _MODULO or
  * FLIP_INCREMENT_WRITE from the pushbuffer. FlipStall: FLIP_STALL, which

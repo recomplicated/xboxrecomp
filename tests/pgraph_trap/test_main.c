@@ -11,20 +11,21 @@
  *
  * One process per mode, because the switches are read once:
  *
- *   on        RECOMP_PGRAPH_TRAP=1.
- *     1. With PGRAPH_INTR_EN at 0 nothing is latched or raised.
- *     2. With it set, the raise latches the method and value, sets NSOURCE,
- *        PGRAPH_INTR and PMC_INTR_0's PGRAPH bit, and the ack thread leaves
- *        those bits alone.
- *     3. A write of 0 to PGRAPH_INTR clears nothing; a write of the bit
- *        clears it, PMC_INTR_0's bit drops, and the wait returns 1.
- *     4. A trap raised with the FIFO open ends only when the handler has
- *        cleared PGRAPH_INTR and opened the FIFO again.
- *     5. A trap nobody acknowledges is cleared at the timeout; the wait
- *        returns 0.
+ *   on        RECOMP_PGRAPH_TRAP=1. What the console's GPU does (measured):
+ *     1. The raise latches the method and value, sets PGRAPH_INTR's error
+ *        bit and NSOURCE 2, and closes PGRAPH_FIFO itself.
+ *     2. Acknowledging PGRAPH_INTR does not start the GPU: the wait ends
+ *        only when 1 is written to PGRAPH_FIFO. A write of 0 to
+ *        PGRAPH_INTR clears nothing.
+ *     3. With PGRAPH_INTR_EN off the trap still stops the GPU and stays
+ *        pending, PMC_INTR_0's PGRAPH bit down; the bit rises when the
+ *        enable returns.
+ *     4. A trap left unacknowledged with its enable off is not raised
+ *        again; the GPU goes on when the FIFO is opened, PGRAPH_INTR as
+ *        the handler left it.
+ *     5. There is no timeout: 300 ms with the FIFO closed, still waiting.
+ *     6. The flip indices in PGRAPH_SURFACE.
  *   off       No switch: nothing is latched, and the page stays writable.
- *   spin-off  RECOMP_PGRAPH_TRAP=1, RECOMP_TRAP_SPIN=0: check 3 with the
- *             2 ms waits.
  */
 #include "kernel.h"
 #include "xbox_memory_layout.h"
@@ -50,7 +51,8 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va) { (void)xbox_va; return NUL
 #define PGRAPH_STATUS       0x400700u
 #define PGRAPH_SURFACE      0x400710u
 #define PGRAPH_INCREMENT    0x40071Cu
-#define INTR_NOTIFY         (1u << 0)
+#define INTR_ERROR          (1u << 20)
+#define NSOURCE_METHOD      (1u << 1)
 #define PMC_PGRAPH          (1u << 12)
 
 /* A NO_OPERATION on subchannel 0 carrying 0x304, as the executor raises it. */
@@ -103,53 +105,75 @@ static long long now_us(void)
     return c.QuadPart * 1000000 / f.QuadPart;
 }
 
-/* The title's handler. Each write to the PGRAPH page goes through the
- * single-step path, as a recompiled handler's would. */
-enum { ACK_PLAIN, ACK_FIFO };
-static volatile LONG s_ack_kind;
+/* The title's handler, on a thread of its own. Each write to the PGRAPH
+ * page goes through the page's handler, as a recompiled title's would. What
+ * it saw is checked by the caller once the wait is over. */
+enum { H_ACK, H_MASKED, H_UNACKED, H_LATE };
+static volatile LONG s_kind;
 static volatile long long s_fifo_opened_us;
+static volatile uint32_t s_seen[6];
 
 static DWORD WINAPI handler_thread(LPVOID unused)
 {
     (void)unused;
     Sleep(20);
-    if (s_ack_kind == ACK_FIFO) {
-        *reg(PGRAPH_FIFO) = 0;                  /* closed for the service */
-        *reg(PGRAPH_INTR) = INTR_NOTIFY;        /* acknowledged */
-        Sleep(20);                              /* still reading registers */
-        s_fifo_opened_us = now_us();
-        *reg(PGRAPH_FIFO) = 1;
-    } else {
+    switch (s_kind) {
+    case H_ACK:
+        s_seen[0] = *reg(PGRAPH_FIFO);
+        s_seen[1] = *reg(PGRAPH_STATUS);
         *reg(PGRAPH_INTR) = 0;                  /* clears nothing */
-        Sleep(5);
-        *reg(PGRAPH_INTR) = INTR_NOTIFY;
+        s_seen[2] = *reg(PGRAPH_INTR);
+        *reg(PGRAPH_INTR) = INTR_ERROR;         /* acknowledged */
+        s_seen[3] = *reg(PGRAPH_INTR);
+        s_seen[4] = *reg(PMC_INTR_0) & PMC_PGRAPH;
+        Sleep(30);                              /* the FIFO still closed */
+        break;
+    case H_MASKED:
+        s_seen[0] = *reg(PGRAPH_INTR);
+        s_seen[1] = *reg(PMC_INTR_0) & PMC_PGRAPH;
+        *reg(PGRAPH_INTR_EN) = INTR_ERROR;
+        Sleep(10);
+        s_seen[2] = *reg(PMC_INTR_0) & PMC_PGRAPH;
+        *reg(PGRAPH_INTR) = INTR_ERROR;
+        break;
+    case H_UNACKED:
+        *reg(PGRAPH_INTR_EN) = 0;               /* returns without the ack */
+        Sleep(10);
+        s_seen[0] = *reg(PMC_INTR_0) & PMC_PGRAPH;
+        Sleep(20);
+        break;
+    case H_LATE:
+        Sleep(280);
+        *reg(PGRAPH_INTR) = INTR_ERROR;
+        break;
     }
+    s_fifo_opened_us = now_us();
+    *reg(PGRAPH_FIFO) = 1;
     return 0;
 }
 
-static HANDLE start_handler(LONG kind)
-{
-    s_ack_kind = kind;
-    return CreateThread(NULL, 0, handler_thread, NULL, 0, NULL);
-}
-
-static void raise_and_ack(void)
+/* Raise a trap with the FIFO open, let the handler of `kind` answer it, and
+ * return how long the GPU waited (microseconds); the wait must not return
+ * before the handler opened the FIFO. */
+static long long trap(LONG kind, const char *what)
 {
     HANDLE h;
-    long long t0;
-    int r;
+    long long t0, t1;
 
-    check(xbox_Nv2aPgraphRaise(TRAP_ADDR, TRAP_DATA) == 1, "raise latches the trap");
-    check(*reg(PGRAPH_INTR) == INTR_NOTIFY, "before the handler runs, PGRAPH_INTR holds the bit");
-    h = start_handler(ACK_PLAIN);
+    memset((void *)s_seen, 0xEE, sizeof(s_seen));
+    s_kind = kind;
+    s_fifo_opened_us = 0;
+    *reg(PGRAPH_FIFO) = 1;
+    check(xbox_Nv2aPgraphRaise(TRAP_ADDR, TRAP_DATA) == 1, what);
+    h = CreateThread(NULL, 0, handler_thread, NULL, 0, NULL);
     t0 = now_us();
-    r = xbox_Nv2aPgraphWaitAck(1000);
-    check(r == 1, "the wait returns 1 on the acknowledgement");
-    check(now_us() - t0 < 500000, "  and well before its timeout");
-    check(*reg(PGRAPH_INTR) == 0, "PGRAPH_INTR is clear");
-    check(!(*reg(PMC_INTR_0) & PMC_PGRAPH), "PMC_INTR_0's PGRAPH bit is down");
+    xbox_Nv2aPgraphTrapWait();
+    t1 = now_us();
+    check(s_fifo_opened_us != 0 && t1 >= s_fifo_opened_us,
+          "   the GPU goes on only once 1 is written to PGRAPH_FIFO");
     WaitForSingleObject(h, INFINITE);
     CloseHandle(h);
+    return t1 - t0;
 }
 
 /* The title's vblank routine, late: it completes the flip. */
@@ -196,59 +220,56 @@ static void run_flip(void)
 
 static void run_on(void)
 {
-    HANDLE h;
-    int r;
-    long long t0, waited;
+    long long waited;
 
     check(xbox_Nv2aPgraphTrapOn() == 1, "traps are on");
 
     /* 1 */
-    *reg(PGRAPH_INTR_EN) = 0;
-    check(xbox_Nv2aPgraphRaise(TRAP_ADDR, TRAP_DATA) == 0,
-          "1. PGRAPH_INTR_EN 0: the raise returns 0");
-    check(*reg(PGRAPH_INTR) == 0 && *reg(PGRAPH_TRAPPED_ADDR) == 0,
-          "   and latches nothing");
-
-    /* 2 */
-    *reg(PGRAPH_INTR_EN) = INTR_NOTIFY;
-    *reg(PGRAPH_FIFO) = 0;
-    check(xbox_Nv2aPgraphRaise(TRAP_ADDR, TRAP_DATA) == 1, "2. the raise returns 1");
+    *reg(PGRAPH_INTR_EN) = INTR_ERROR;
+    *reg(PGRAPH_FIFO) = 1;
+    check(xbox_Nv2aPgraphRaise(TRAP_ADDR, TRAP_DATA) == 1, "1. the raise returns 1");
     check(*reg(PGRAPH_TRAPPED_ADDR) == TRAP_ADDR, "   TRAPPED_ADDR holds the method");
     check(*reg(PGRAPH_TRAPPED_DATA) == TRAP_DATA, "   TRAPPED_DATA holds the value");
-    check(*reg(PGRAPH_NSOURCE) == 1, "   NSOURCE is NOTIFY");
+    check(*reg(PGRAPH_INTR) == INTR_ERROR, "   PGRAPH_INTR is 0x00100000");
+    check(*reg(PGRAPH_NSOURCE) == NSOURCE_METHOD, "   NSOURCE is 2");
+    check(*reg(PGRAPH_FIFO) == 0, "   the GPU closed PGRAPH_FIFO");
     Sleep(50);  /* several passes of the ack thread */
-    check(*reg(PGRAPH_INTR) == INTR_NOTIFY, "   PGRAPH_INTR is set, and the ack thread leaves it");
+    check(*reg(PGRAPH_INTR) == INTR_ERROR, "   the ack thread leaves PGRAPH_INTR alone");
     check((*reg(PMC_INTR_0) & PMC_PGRAPH) != 0, "   PMC_INTR_0's PGRAPH bit is set, and stays");
-    *reg(PGRAPH_INTR) = INTR_NOTIFY;
+    *reg(PGRAPH_INTR) = INTR_ERROR;
     check(*reg(PGRAPH_INTR) == 0, "   a write of the bit clears it");
-    check(xbox_Nv2aPgraphWaitAck(100) == 1, "   so the wait returns at once");
+    check(!(*reg(PMC_INTR_0) & PMC_PGRAPH), "   and PMC_INTR_0's bit drops");
+    *reg(PGRAPH_FIFO) = 1;
+    xbox_Nv2aPgraphTrapWait();
+    check(1, "   with the FIFO opened the wait returns");
+
+    /* 2 */
+    waited = trap(H_ACK, "2. a handler that acknowledges, then opens the FIFO later");
+    check(s_seen[0] == 0, "   the handler finds PGRAPH_FIFO closed");
+    check(s_seen[1] == 0, "   and PGRAPH_STATUS idle");
+    check(s_seen[2] == INTR_ERROR, "   a write of 0 to PGRAPH_INTR clears nothing");
+    check(s_seen[3] == 0 && s_seen[4] == 0, "   a write of the bit clears it and PMC_INTR_0's");
+    check(waited >= 45000, "   the acknowledgement alone did not start the GPU");
 
     /* 3 */
-    printf("3. a handler that writes 0, then the bit\n");
-    raise_and_ack();
+    *reg(PGRAPH_INTR_EN) = 0;
+    waited = trap(H_MASKED, "3. PGRAPH_INTR_EN off: the raise still returns 1");
+    check(s_seen[0] == INTR_ERROR, "   the trap stays pending in PGRAPH_INTR");
+    check(s_seen[1] == 0, "   PMC_INTR_0's PGRAPH bit is down while the enable is off");
+    check(s_seen[2] != 0, "   and rises when the enable returns");
+    check(waited >= 25000, "   the GPU waited meanwhile");
 
     /* 4 */
-    *reg(PGRAPH_FIFO) = 1;
-    check(xbox_Nv2aPgraphRaise(TRAP_ADDR, TRAP_DATA) == 1, "4. raised with the FIFO open");
-    s_fifo_opened_us = 0;
-    h = start_handler(ACK_FIFO);
-    r = xbox_Nv2aPgraphWaitAck(1000);
-    t0 = now_us();
-    check(r == 1, "   the wait returns 1");
-    check(s_fifo_opened_us != 0 && t0 >= s_fifo_opened_us,
-          "   only after the handler opened the FIFO again");
-    WaitForSingleObject(h, INFINITE);
-    CloseHandle(h);
+    waited = trap(H_UNACKED, "4. a handler that turns the enable off and does not acknowledge");
+    check(s_seen[0] == 0, "   PMC_INTR_0's PGRAPH bit is down: not raised again");
+    check(*reg(PGRAPH_INTR) == INTR_ERROR, "   PGRAPH_INTR is as the handler left it");
+    *reg(PGRAPH_INTR) = INTR_ERROR;
+    *reg(PGRAPH_INTR_EN) = INTR_ERROR;
 
     /* 5 */
-    check(xbox_Nv2aPgraphRaise(TRAP_ADDR, TRAP_DATA) == 1, "5. raised, never acknowledged");
-    t0 = now_us();
-    r = xbox_Nv2aPgraphWaitAck(50);
-    waited = now_us() - t0;
-    check(r == 0, "   the wait returns 0");
-    check(waited >= 45000 && waited < 1000000, "   at its timeout");
-    check(*reg(PGRAPH_INTR) == 0, "   PGRAPH_INTR is cleared");
-    check(!(*reg(PMC_INTR_0) & PMC_PGRAPH), "   PMC_INTR_0's PGRAPH bit is down");
+    waited = trap(H_LATE, "5. a handler 300 ms late");
+    check(waited >= 280000, "   the GPU waited for it: no timeout");
+    check(*reg(PGRAPH_INTR) == 0, "   and nothing was cleared for it");
 
     /* 6 */
     run_flip();
@@ -257,8 +278,8 @@ static void run_on(void)
 static void run_off(void)
 {
     check(xbox_Nv2aPgraphTrapOn() == 0, "traps are off");
-    *reg(PGRAPH_INTR_EN) = INTR_NOTIFY;     /* a plain write: page writable */
-    check(*reg(PGRAPH_INTR_EN) == INTR_NOTIFY, "the PGRAPH page is plain memory");
+    *reg(PGRAPH_INTR_EN) = INTR_ERROR;      /* a plain write: page writable */
+    check(*reg(PGRAPH_INTR_EN) == INTR_ERROR, "the PGRAPH page is plain memory");
     check(xbox_Nv2aPgraphRaise(TRAP_ADDR, TRAP_DATA) == 0, "the raise returns 0");
     check(*reg(PGRAPH_TRAPPED_ADDR) == 0 && *reg(PGRAPH_INTR) == 0, "and latches nothing");
     xbox_Nv2aFlipMethod(0x0124, 1);
@@ -266,14 +287,6 @@ static void run_off(void)
           "the flip indices are not kept");
 }
 
-static void run_spin_off(void)
-{
-    check(xbox_Nv2aPgraphTrapOn() == 1, "traps are on");
-    *reg(PGRAPH_INTR_EN) = INTR_NOTIFY;
-    *reg(PGRAPH_FIFO) = 0;
-    printf("3. a handler that writes 0, then the bit (2 ms waits)\n");
-    raise_and_ack();
-}
 #endif
 
 static void set_env(const char *name, const char *value)
@@ -293,14 +306,12 @@ int main(int argc, char **argv)
     unsigned char *xbe;
 
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (strcmp(mode, "on") && strcmp(mode, "off") && strcmp(mode, "spin-off")) {
+    if (strcmp(mode, "on") && strcmp(mode, "off")) {
         printf("unknown mode '%s'\n", mode);
         return 2;
     }
     if (strcmp(mode, "off"))
         set_env("RECOMP_PGRAPH_TRAP", "1");
-    if (!strcmp(mode, "spin-off"))
-        set_env("RECOMP_TRAP_SPIN", "0");
 
     xbe = load_file(path, &xbe_len);
     if (!xbe) {
@@ -316,15 +327,14 @@ int main(int argc, char **argv)
 #ifdef _WIN32
     if (!strcmp(mode, "on"))
         run_on();
-    else if (!strcmp(mode, "off"))
-        run_off();
     else
-        run_spin_off();
+        run_off();
 #else
     /* Traps need the Windows page handler; elsewhere they stay off. */
     check(xbox_Nv2aPgraphTrapOn() == 0, "traps are off on this host");
     check(xbox_Nv2aPgraphRaise(TRAP_ADDR, TRAP_DATA) == 0, "the raise returns 0");
-    check(xbox_Nv2aPgraphWaitAck(10) == 1, "the wait has nothing to wait for");
+    xbox_Nv2aPgraphTrapWait();
+    check(1, "the wait has nothing to wait for");
 #endif
 
     printf("%s\n", failures ? "FAILED" : "all passed");

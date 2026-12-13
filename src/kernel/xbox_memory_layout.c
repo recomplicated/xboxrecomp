@@ -1570,18 +1570,23 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
 /* Software-method traps (RECOMP_PGRAPH_TRAP=1).
  *
  * D3D marks some pushbuffer points with a NO_OPERATION carrying a value. The
- * GPU stops there, latches the method and value into PGRAPH_TRAPPED_ADDR and
- * TRAPPED_DATA_LOW, and raises the graphics interrupt; D3D's handler reads
- * them back and acknowledges by writing PGRAPH_INTR's bits back, which clears
- * them. XDK 3925 flips this way: the handler queues the flip and the vblank
- * DPC shows it and counts it, and Present waits on that count.
+ * GPU stops there (measured on a console): it latches the method and value
+ * into PGRAPH_TRAPPED_ADDR and TRAPPED_DATA_LOW, sets PGRAPH_INTR's error
+ * bit and NSOURCE, and closes PGRAPH_FIFO itself. It goes on only when 1 is
+ * written to PGRAPH_FIFO, which D3D's handler does last, after it has read
+ * the registers and acknowledged by writing PGRAPH_INTR's bits back.
+ * Acknowledging alone does not start it, and nothing times out. The
+ * graphics interrupt is PGRAPH_INTR masked by PGRAPH_INTR_EN: a trap that
+ * arrives with the enable off stops the GPU all the same and is delivered
+ * when the enable returns. XDK 3925 flips this way: the handler queues the
+ * flip and the vblank DPC shows it and counts it, and Present waits on that
+ * count.
  *
  * PGRAPH_INTR is write-1-to-clear, and the aperture is plain memory, where
  * the handler's write-back leaves the bits set: its DPC re-reads them and runs
  * the same trap again. So with traps on, the PGRAPH page is read-only and a
  * write to it is decoded (or single-steps, like the AC'97 page); a write to PGRAPH_INTR clears
- * the bits it wrote. When none are left, PMC_INTR_0's PGRAPH bit drops and
- * the waiting GPU thread goes on. Reads run at full speed. */
+ * the bits it wrote. Reads run at full speed. */
 #define PGRAPH_PAGE            0x400000u
 #define PGRAPH_INTR_OFF        0x100u
 #define PGRAPH_NSOURCE_OFF     0x108u
@@ -1589,20 +1594,17 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
 #define PGRAPH_FIFO_OFF        0x720u
 #define PGRAPH_TRAPPED_ADDR    0x704u
 #define PGRAPH_TRAPPED_DATA    0x708u
-#define PGRAPH_INTR_NOTIFY     (1u << 0)
 #define PGRAPH_INTR_ERROR      (1u << 20)
-#define PGRAPH_NSOURCE_NOTIFY  (1u << 0)
+#define PGRAPH_NSOURCE_METHOD  (1u << 1)
 #define PMC_INTR_PGRAPH        (1u << 12)
 
 #if defined(_WIN32)
 static char *g_pgraph_page;
 static CRITICAL_SECTION g_pgraph_cs;          /* the page's open window */
-static HANDLE g_pgraph_acked;
 static RECOMP_TLS int s_pg_stepping;
 static RECOMP_TLS uint32_t s_pg_intr_before;
 static RECOMP_TLS int s_pg_intr_write;
 static RECOMP_TLS uint32_t s_pg_write_off;    /* the stepped write's offset */
-static volatile LONG g_pgraph_fifo_gate;      /* the FIFO was open at the raise */
 
 #define PG_REG(off) (*(volatile uint32_t *)(g_pgraph_page + (off)))
 
@@ -1631,29 +1633,16 @@ static void pg_close(void)
         VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old);
 }
 
-/* The trap is over once PGRAPH_INTR is empty and the title has let the FIFO
- * into PGRAPH again. Its handler closes NV_PGRAPH_FIFO for the whole
- * service and reads what the pushbuffer left in the registers after the
- * acknowledgement: a walker resumed at the acknowledgement overwrites them
- * with the next frame's. Read under the page's lock: while a write steps,
- * PGRAPH_INTR holds the value written, not what it leaves. */
-static int pgraph_trap_over(void)
-{
-    int over;
-
-    EnterCriticalSection(&g_pgraph_cs);
-    over = !PG_REG(PGRAPH_INTR_OFF)
-           && (!g_pgraph_fifo_gate || (PG_REG(PGRAPH_FIFO_OFF) & 1));
-    LeaveCriticalSection(&g_pgraph_cs);
-    return over;
-}
-
-/* PGRAPH_INTR has just changed to v: PMC_INTR_0 follows. */
-static void pgraph_intr_settled(uint32_t v)
+/* The graphics interrupt's line: PGRAPH_INTR masked by PGRAPH_INTR_EN, shown
+ * in PMC_INTR_0. Called with g_pgraph_cs held whenever either may have
+ * changed. */
+static void pgraph_line(void)
 {
     volatile LONG *pmc = (volatile LONG *)((char *)g_nv2a_memory + NV2A_ACK_PMC_INTR_0);
 
-    if (!v)
+    if (PG_REG(PGRAPH_INTR_OFF) & PG_REG(PGRAPH_INTR_EN_OFF))
+        InterlockedOr(pmc, (LONG)PMC_INTR_PGRAPH);
+    else
         InterlockedAnd(pmc, (LONG)~PMC_INTR_PGRAPH);
 }
 
@@ -1700,8 +1689,8 @@ static void pgraph_wr(void *dev, uint32_t off, uint64_t val, int size)
     if (off < PGRAPH_INTR_OFF + 4 && off + (uint32_t)size > PGRAPH_INTR_OFF) {
         uint32_t v = before & ~PG_REG(PGRAPH_INTR_OFF);
         PG_W(PGRAPH_INTR_OFF) = v;
-        pgraph_intr_settled(v);
     }
+    pgraph_line();
 }
 
 static LONG CALLBACK pgraph_write_veh(PEXCEPTION_POINTERS ep)
@@ -1715,11 +1704,9 @@ static LONG CALLBACK pgraph_write_veh(PEXCEPTION_POINTERS ep)
             /* What the write left is what it wrote: those bits clear. */
             uint32_t v = s_pg_intr_before & ~PG_REG(PGRAPH_INTR_OFF);
             PG_W(PGRAPH_INTR_OFF) = v;
-            pgraph_intr_settled(v);
         }
         pgraph_increment_check(s_pg_write_off, 4);
-        if (pgraph_trap_over())
-            SetEvent(g_pgraph_acked);
+        pgraph_line();
         VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old);
         LeaveCriticalSection(&g_pgraph_cs);
         ep->ContextRecord->EFlags &= ~0x100u;
@@ -1742,8 +1729,6 @@ static LONG CALLBACK pgraph_write_veh(PEXCEPTION_POINTERS ep)
             EnterCriticalSection(&g_pgraph_cs);
             done = mmio_emulate(ep->ContextRecord, (uint32_t)(fault - base), NULL,
                                 pgraph_rd, pgraph_wr);
-            if (done && pgraph_trap_over())
-                SetEvent(g_pgraph_acked);
             LeaveCriticalSection(&g_pgraph_cs);
             if (done)
                 return EXCEPTION_CONTINUE_EXECUTION;
@@ -1780,12 +1765,11 @@ static void pgraph_trap_init(void)
     if (e && *e == '1' && g_nv2a_memory) {
         g_pgraph_page = (char *)g_nv2a_memory + PGRAPH_PAGE;
         InitializeCriticalSection(&g_pgraph_cs);
-        g_pgraph_acked = CreateEventW(NULL, FALSE, FALSE, NULL);
         if (g_nv2a_section)
             g_pgraph_alias = (char *)MapViewOfFile(g_nv2a_section, FILE_MAP_WRITE,
                                                    0, PGRAPH_PAGE, 0x1000);
         /* First, before the title's crash reporter, as for AC'97. */
-        if (g_pgraph_acked && AddVectoredExceptionHandler(1, pgraph_write_veh)
+        if (AddVectoredExceptionHandler(1, pgraph_write_veh)
                 && VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old)) {
             on = 1;
         }
@@ -1808,101 +1792,69 @@ int xbox_Nv2aPgraphTrapOn(void)
 int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
 {
     static int said;
-    uint32_t en, bit;
 
     if (!xbox_Nv2aPgraphTrapOn())
-        return 0;
-    en = PG_REG(PGRAPH_INTR_EN_OFF);
-    bit = (en & PGRAPH_INTR_NOTIFY) ? PGRAPH_INTR_NOTIFY
-        : (en & PGRAPH_INTR_ERROR) ? PGRAPH_INTR_ERROR : 0;
-    if (said < 3) {
-        said++;
-        fprintf(stderr, "  [GPU] trap %08X data %08X: PGRAPH_INTR_EN %08X%s\n",
-                trapped_addr, data, en, bit ? "" : ", not raised");
-        fflush(stderr);
-    }
-    if (!bit)
         return 0;
     EnterCriticalSection(&g_pgraph_cs);
     pg_open();
     PG_W(PGRAPH_TRAPPED_ADDR) = trapped_addr;
     PG_W(PGRAPH_TRAPPED_DATA) = data;
-    PG_W(PGRAPH_NSOURCE_OFF) = PGRAPH_NSOURCE_NOTIFY;
-    InterlockedExchange(&g_pgraph_fifo_gate, PG_REG(PGRAPH_FIFO_OFF) & 1);
-    PG_W(PGRAPH_INTR_OFF) = PG_REG(PGRAPH_INTR_OFF) | bit;
-    ResetEvent(g_pgraph_acked);
+    PG_W(PGRAPH_NSOURCE_OFF) = PGRAPH_NSOURCE_METHOD;
+    PG_W(PGRAPH_INTR_OFF) = PG_REG(PGRAPH_INTR_OFF) | PGRAPH_INTR_ERROR;
+    PG_W(PGRAPH_FIFO_OFF) = PG_REG(PGRAPH_FIFO_OFF) & ~1u;
     pg_close();
+    pgraph_line();
     LeaveCriticalSection(&g_pgraph_cs);
-    InterlockedOr((volatile LONG *)((char *)g_nv2a_memory + NV2A_ACK_PMC_INTR_0),
-                  (LONG)PMC_INTR_PGRAPH);
+    if (said < 3) {
+        said++;
+        fprintf(stderr, "  [GPU] trap %08X data %08X: PGRAPH_INTR_EN %08X\n",
+                trapped_addr, data, PG_REG(PGRAPH_INTR_EN_OFF));
+        fflush(stderr);
+    }
     return 1;
 }
 
-int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms)
+/* The GPU thread waits here, PGRAPH_FIFO closed by the raise, until the
+ * title writes 1 to it. No bound, as for FLIP_STALL: it is said once a
+ * second instead. While the interrupt's line is up the ISR is asked for,
+ * again every 2 ms: a request that found the ISR masked stays latched for
+ * the DPC, which may have finished its pass just before. The title's
+ * handler can KickOff before it opens the FIFO, spinning on the PFB flush
+ * that only this thread clears, so that is answered on every turn and the
+ * thread's other duties every 200 us. */
+void xbox_Nv2aPgraphTrapWait(void)
 {
-    static volatile LONG giveups;
-    uint32_t waited;
-    static int spin = -1;
+    volatile LONG *flush = (volatile LONG *)((char *)g_nv2a_memory + NV2A_ACK_PFB_FLUSH);
+    volatile LONG *pmc = (volatile LONG *)((char *)g_nv2a_memory + NV2A_ACK_PMC_INTR_0);
+    uint64_t start, asked = 0, duties = 0, said = 0, now;
 
-    if (spin < 0) {
-        const char *e = getenv("RECOMP_TRAP_SPIN");
-        spin = !(e && !strcmp(e, "0"));
-    }
-    /* The title's handler can KickOff before it acknowledges, spinning on
-     * the PFB flush that only this thread clears: answered once per 2 ms
-     * wait, every trap cost milliseconds. So poll, and answer the flush as
-     * it appears. RECOMP_TRAP_SPIN=0: the 2 ms waits. */
-    if (spin) {
-        volatile LONG *flush = (volatile LONG *)((char *)g_nv2a_memory + NV2A_ACK_PFB_FLUSH);
-        uint64_t start = xbox_HostNowNs(), raised = 0, now;
-
-        for (;;) {
-            if (pgraph_trap_over()
-                    || WaitForSingleObject(g_pgraph_acked, 0) == WAIT_OBJECT_0)
-                return 1;
-            if (*flush & (LONG)NV2A_ACK[0].busy_mask)
-                InterlockedAnd(flush, ~(LONG)NV2A_ACK[0].busy_mask);
-            if (g_guest_guard_waiting)      /* the handler may read a picture */
-                guest_guard_poll();
-            now = xbox_HostNowNs();
-            if (now - start >= (uint64_t)timeout_ms * 1000000u)
-                break;
-            /* Asked again every 2 ms, as below. */
-            if (!raised || now - raised >= 2000000u) {
-                nv2a_ack_busy_bits(0);
-                xbox_Nv2aRaiseGpuIrq();
-                raised = now;
-            }
-            YieldProcessor();
+    if (!xbox_Nv2aPgraphTrapOn() || (PG_REG(PGRAPH_FIFO_OFF) & 1))
+        return;
+    start = xbox_HostNowNs();
+    while (!(PG_REG(PGRAPH_FIFO_OFF) & 1)
+           && !InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
+        if (*flush & (LONG)NV2A_ACK[0].busy_mask) {
+            InterlockedAnd(flush, ~(LONG)NV2A_ACK[0].busy_mask);
+            xbox_CpuDeviceEvent();
         }
+        now = xbox_HostNowNs();
+        if (!duties || now - duties >= 200000u) {
+            nv2a_thread_duties(0);
+            duties = now;
+        }
+        if ((*pmc & (LONG)PMC_INTR_PGRAPH) && (!asked || now - asked >= 2000000u)) {
+            xbox_Nv2aRaiseGpuIrq();
+            asked = now;
+        }
+        if ((now - start) / 1000000000u > said && said < 5) {
+            said = (now - start) / 1000000000u;
+            fprintf(stderr, "  [GPU] trap: %u s with PGRAPH_FIFO closed by it"
+                    " (PGRAPH_INTR %08X, PGRAPH_INTR_EN %08X)\n", (unsigned)said,
+                    PG_REG(PGRAPH_INTR_OFF), PG_REG(PGRAPH_INTR_EN_OFF));
+            fflush(stderr);
+        }
+        YieldProcessor();
     }
-
-    /* Asked again every 2 ms: a raise that found the ISR masked stays
-     * latched for the DPC, which may have finished its pass just before. */
-    for (waited = spin ? timeout_ms : 0; waited < timeout_ms; waited += 2) {
-        if (pgraph_trap_over())
-            return 1;
-        /* This is the walker's thread, which answers D3D's kickoffs
-         * between commands; a title kicking off meanwhile waits on it. */
-        nv2a_ack_busy_bits(0);
-        if (g_guest_guard_waiting)
-            guest_guard_poll();
-        xbox_Nv2aRaiseGpuIrq();
-        if (WaitForSingleObject(g_pgraph_acked, 2) == WAIT_OBJECT_0)
-            return 1;
-    }
-    EnterCriticalSection(&g_pgraph_cs);
-    pg_open();
-    PG_W(PGRAPH_INTR_OFF) = 0;
-    pg_close();
-    LeaveCriticalSection(&g_pgraph_cs);
-    pgraph_intr_settled(0);
-    if (InterlockedIncrement(&giveups) <= 3) {
-        fprintf(stderr, "  [GPU] trap not serviced in %u ms; cleared\n",
-                timeout_ms);
-        fflush(stderr);
-    }
-    return 0;
 }
 
 /* A flip method of the pushbuffer: the indices move in PGRAPH_SURFACE. */
@@ -1994,7 +1946,7 @@ int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
     (void)trapped_addr; (void)data;
     return 0;
 }
-int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms) { (void)timeout_ms; return 1; }
+void xbox_Nv2aPgraphTrapWait(void) { }
 #endif
 
 static DWORD WINAPI nv2a_ack_thread(LPVOID param)

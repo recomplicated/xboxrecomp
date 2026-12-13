@@ -5883,10 +5883,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          *
          * With RECOMP_PGRAPH_TRAP=1 the GPU traps it as the console does:
          * the method and value are latched, the graphics interrupt raised,
-         * and this thread stops until the title's handler acknowledges.
+         * and this thread stops until the title's handler lets it go on.
          * XDK 3925 needs it: its flips are queued by that handler. */
         if (param && xbox_Nv2aPgraphRaise((subch << 16) | method, param))
-            xbox_Nv2aPgraphWaitAck(100);
+            xbox_Nv2aPgraphTrapWait();
         if ((param & 0x1Fu) == 1u) {
             /* The swap: its payload is the frame buffer's address over the
              * interval's four bits (nv2a_flip_hold.c). */
