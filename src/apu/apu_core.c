@@ -1206,9 +1206,11 @@ static void se_frame(MCPXAPUState *d)
 
 /* What the frame thread does with the next frame.
  *
- * DirectSound's sample-limit service routine (XDK 5849, each SSL, 2048
- * samples) stops the sequencer and starts it again: SECTL 0x07, then 0x0F
- * 150-400 us later, every 43 ms. Hardware loses no slice to that. This thread
+ * DirectSound's sample-limit service routine (XDK 5849) stops the sequencer
+ * and starts it again: SECTL 0x07, then 0x0F 150-400 us later. When this
+ * thread raised that interrupt every 2048 samples, that came every 43 ms;
+ * it is no longer raised, and other titles stop the sequencer for their own
+ * reasons. Hardware loses no slice to a short stop. This thread
  * reads SECTL once per 32-sample frame, and a frame that read it inside the
  * gap took the lightweight branch, which plays the slice as silence: about
  * 1,300 holes of one slice of digital zero per 330 s in Def Jam: Fight for
@@ -1485,35 +1487,20 @@ static void *mcpx_apu_frame_thread(void *arg)
             mcpx_apu_pace_frame_rendered(d, div0);
         }
 
-        /* The SSL tick: the sequencer's periodic sample-limit interrupt.
+        /* The sequencer's sample counter (XGSCNT). Its sample-limit
+         * interrupt (ISTS bit 3, at SSL samples) is never raised.
          *
-         * DirectSound (Black, XDK 5849) resets XGSCNT to 0, programs SSL
-         * (0x800 = 2048 samples) and enables ISTS bit 3 in IEN. Its service
-         * routine -- dispatched on that bit, kicking the GP doorbell and
-         * reposting front-end commands -- is what lets the rest of
-         * DirectSound initialisation finish. Without the tick the title
-         * re-runs the sequencer setup forever and never gets past audio. */
-        {
-            uint32_t sectl = qatomic_read(&d->regs[NV_PAPU_SECTL]);
-            uint32_t ssl = qatomic_read(&d->regs[NV_PAPU_SSL]);
-            d->sample_count += NUM_SAMPLES_PER_FRAME;
-            /* RECOMP_APU_SSL_TICK=0: no tick. An early DirectSound (Halo,
-             * XDK 3911) answers this interrupt by setting the whole APU up
-             * again with a 10 ms stall, 23 times a second. */
-            static int tick = -1;
-            if (tick < 0) {
-                const char *e = getenv("RECOMP_APU_SSL_TICK");
-                tick = !(e && *e == '0');
-            }
-            if (ssl && tick
-                    && d->sample_count >= ssl
-                    && (sectl & NV_PAPU_SECTL_XCNTMODE)
-                           != NV_PAPU_SECTL_XCNTMODE_OFF) {
-                d->sample_count -= ssl;
-                qatomic_or(&d->regs[NV_PAPU_ISTS], NV_PAPU_ISTS_SSLINTSTS);
-                d->set_irq = true;
-            }
-        }
+         * DirectSound sets SSL to 2048 samples and answers bit 3 as "the
+         * DSPs fell behind": XDK 3911 (Halo) sets the whole APU up again
+         * with a 10 ms stall; XDK 5849 (OutRun 2) stops the sequencer,
+         * restarts both DSPs and zeroes XGSCNT. Raised every SSL samples, as
+         * it once was here, that ran 23 times a second: Halo's sound broke
+         * up and later titles restarted their DSPs throughout. On a console
+         * the bit rose once and not again for some 70 periods while the DSP
+         * kept up; what raises it is not measured. These DSPs never fall
+         * behind. A first interrupt was said to let Black (XDK 5849) finish
+         * starting its sound; none of ten titles needs one. */
+        d->sample_count += NUM_SAMPLES_PER_FRAME;
 
         /* What xemu's frame thread does after each frame: turn a pending
          * notification (set by the voice processor or a trapped method) into
