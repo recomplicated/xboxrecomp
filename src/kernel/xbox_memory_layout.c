@@ -1489,6 +1489,45 @@ void xbox_Nv2aAckKickoff(void)
     }
 }
 
+/* What the GPU thread owes the title on every pass, whatever it is doing:
+ * kept in one place for the waits that must also do it. flip_held: the PFB flush is left unanswered. */
+static void nv2a_thread_duties(int flip_held)
+{
+    volatile uint32_t *regs = (volatile uint32_t *)g_nv2a_memory;
+
+    if (g_guest_guard_waiting)
+        guest_guard_poll();
+    nv2a_ack_busy_bits(flip_held);
+    for (size_t i = 0; i < sizeof(NV2A_IDLE) / sizeof(NV2A_IDLE[0]); i++) {
+        volatile uint32_t *r =
+            (volatile uint32_t *)((char *)regs + NV2A_IDLE[i].offset);
+        if ((*r & NV2A_IDLE[i].idle_mask) != NV2A_IDLE[i].idle_mask) {
+            *r |= NV2A_IDLE[i].idle_mask;
+        }
+    }
+    fence_mirrors_tick();
+    dsp_ack_tick();
+    poke_tick();
+    counter_mirrors_tick();
+    frame_counters_tick();
+    framebuffer_probe_tick();
+    if (g_mcpx_regs && !g_apu_mmio_trapped) {
+        for (size_t i = 0; i < sizeof(MCPX_COUNTERS) / sizeof(MCPX_COUNTERS[0]); i++) {
+            volatile uint32_t *c =
+                (volatile uint32_t *)((char *)g_mcpx_regs + MCPX_COUNTERS[i]);
+            *c += 1;
+        }
+    }
+    /* Advance KeTickCount. It was written once at init and left frozen,
+     * which silently breaks every timeout that polls it: Halo's DHCP setup
+     * waits on a tick deadline that never arrives and spins forever bringing
+     * up XNet. A live clock is also just the truth -- KeTickCount ticks on
+     * hardware whether or not anyone is asleep. In 1 ms steps, as the
+     * console's clock interrupt adds them. KeInterruptTime and
+     * KeSystemTime move with it, from the same clock reading. */
+    xbox_KernelTimesPublish();
+}
+
 /* Device polls the NV2A model answers more slowly than the console's GPU
  * (device waits, kernel_guest_cpu.c). The PFB flush bit:
  * the console clears it within microseconds (the kernel_threads title's
@@ -1877,8 +1916,6 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 {
     volatile uint32_t *regs = (volatile uint32_t *)param;
     while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
-        if (g_guest_guard_waiting)
-            guest_guard_poll();
         /* A flip held for its vblank (nv2a_flip_hold.h): this pass walks
          * nothing, leaves DMA_GET where it is and acknowledges no PFB flush,
          * which is how the title feels the console's FLIP_STALL. Nothing is
@@ -1894,14 +1931,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
         extern int nv2a_pb_exec_flip_poll(void);
         int flip_held = nv2a_pb_exec_flip_poll();
         nv2a_perf_phase(flip_held ? NV2A_PERF_HOLD : NV2A_PERF_TITLE);
-        nv2a_ack_busy_bits(flip_held);
-        for (size_t i = 0; i < sizeof(NV2A_IDLE) / sizeof(NV2A_IDLE[0]); i++) {
-            volatile uint32_t *r =
-                (volatile uint32_t *)((char *)regs + NV2A_IDLE[i].offset);
-            if ((*r & NV2A_IDLE[i].idle_mask) != NV2A_IDLE[i].idle_mask) {
-                *r |= NV2A_IDLE[i].idle_mask;
-            }
-        }
+        nv2a_thread_duties(flip_held);
         /* DMA_GET used to be set to DMA_PUT here, at the top of the tick,
          * before the scan below had executed anything.
          *
@@ -1915,12 +1945,6 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          *
          * The advance now happens after the scan, further down, which is
          * also the only ordering that gives the title real back-pressure. */
-        fence_mirrors_tick();
-        dsp_ack_tick();
-        poke_tick();
-        counter_mirrors_tick();
-        frame_counters_tick();
-        framebuffer_probe_tick();
 
         /* Which framebuffer the display would be scanning out.
          *
@@ -2079,23 +2103,6 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                 fflush(stderr);
             }
         }
-
-        if (g_mcpx_regs && !g_apu_mmio_trapped) {
-            for (size_t i = 0; i < sizeof(MCPX_COUNTERS) / sizeof(MCPX_COUNTERS[0]); i++) {
-                volatile uint32_t *c =
-                    (volatile uint32_t *)((char *)g_mcpx_regs + MCPX_COUNTERS[i]);
-                *c += 1;
-            }
-        }
-
-        /* Advance KeTickCount. It was written once at init and left frozen,
-         * which silently breaks every timeout that polls it: Halo's DHCP setup
-         * waits on a tick deadline that never arrives and spins forever bringing
-         * up XNet. A live clock is also just the truth -- KeTickCount ticks on
-         * hardware whether or not anyone is asleep. In 1 ms steps, as the
-         * console's clock interrupt adds them. KeInterruptTime and
-         * KeSystemTime move with it, from the same clock reading. */
-        xbox_KernelTimesPublish();
 
         Sleep(0);  /* yield; the waiter is spinning on another core */
     }
