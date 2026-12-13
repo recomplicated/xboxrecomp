@@ -37,7 +37,7 @@ uint64_t xbox_HostNowNs(void) { return 0; }
 int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
 void xbox_Nv2aPgraphTrapWait(void) { }
 void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param) { (void)method; (void)param; }
-int xbox_Nv2aFlipStall(void) { return -1; }
+int xbox_Nv2aFlipStall(void) { return 0; }
 
 /* PFIFO's hash table register (0 = at RAMIN, 4 KB) and RAMIN. */
 #define RAMIN 0x700000u

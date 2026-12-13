@@ -49,7 +49,7 @@ uint64_t xbox_HostNowNs(void) { return 0; }
 int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
 void xbox_Nv2aPgraphTrapWait(void) { }
 void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param) { (void)method; (void)param; }
-int xbox_Nv2aFlipStall(void) { return -1; }
+int xbox_Nv2aFlipStall(void) { return 0; }
 volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
 {
     (void)offset;

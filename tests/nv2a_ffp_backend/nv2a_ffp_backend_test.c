@@ -50,7 +50,7 @@ uint64_t xbox_HostNowNs(void) { return 0; }
 int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
 void xbox_Nv2aPgraphTrapWait(void) { }
 void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param) { (void)method; (void)param; }
-int xbox_Nv2aFlipStall(void) { return -1; }
+int xbox_Nv2aFlipStall(void) { return 0; }
 /* D3D's far-fence event (software method 5): no title events here. */
 
 /* The registers the executor reads: PGRAPH 0x400B10, and one graphics object

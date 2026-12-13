@@ -3166,9 +3166,6 @@ static long long kernel_clock_ms(void)
 /* Vblanks no ISR was called for, or whose ISR declined them: with the XDK
  * ISR, ones that came while its DPC had the interrupt masked. */
 static volatile LONG g_vbl_declined;
-/* Up from the vblank's post until its ISR has returned: a later tick while
- * it is pending only counts, as a latched line coalesces. */
-static volatile LONG g_vbl_tick_busy;
 
 /* RECOMP_VBLANK: unset, empty or 0, no vblanks. Any
  * other value ("paced" by convention) is the schedule below. The ~50 Hz
@@ -3236,14 +3233,13 @@ static void kernel_vblank_count(long long now)
 }
 
 
-/* The vblank ISR and what follows it, on whichever thread runs it: the
- * timer thread, or the CPU's holder at a safe point. */
+/* The vblank ISR and what follows it, run by the CPU's holder at a safe
+ * point: kernel_hal.c has put it on a worker stack at the device IRQL. */
 static void kernel_vblank_deliver(void)
 {
     static unsigned n;
     int claimed = kernel_call_isr(NV2A_VECTOR);
 
-    InterlockedExchange(&g_vbl_tick_busy, 0);
     if (claimed == 0)
         InterlockedIncrement(&g_vbl_declined);
     if (n++ < 3) {
@@ -3252,13 +3248,6 @@ static void kernel_vblank_deliver(void)
                 claimed ? "claimed it" : "declined it");
         fflush(stderr);
     }
-}
-
-/* The holder's run of a posted vblank: kernel_hal.c has put it on a worker
- * stack at the device IRQL. */
-static void kernel_vblank_on_holder(void)
-{
-    kernel_vblank_deliver();
 }
 
 /* The NV2A asserts its interrupt line only while PMC_INTR_EN_0 is on. The
@@ -3272,7 +3261,7 @@ static void kernel_vblank_raise(void)
 {
     if (!xbox_GetConnectedInterrupt(NV2A_VECTOR))
         return;
-    xbox_IrqSetHandler(XBOX_IRQ_VBLANK, kernel_vblank_on_holder);
+    xbox_IrqSetHandler(XBOX_IRQ_VBLANK, kernel_vblank_deliver);
 
     /* PCRTC_INTR_EN_0: D3D enables the vblank interrupt once it has
      * connected its ISR. Until then the hardware raises nothing. */
@@ -3293,7 +3282,6 @@ static void kernel_vblank_raise(void)
         InterlockedIncrement(&g_vbl_declined);
         return;
     }
-    InterlockedExchange(&g_vbl_tick_busy, 1);
 
     /* Never waits (this is the frame clock). The ISR is posted to the CPU
      * and runs at the holder's next safe point. A later tick while it is

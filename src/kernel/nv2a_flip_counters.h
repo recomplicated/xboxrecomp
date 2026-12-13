@@ -19,6 +19,13 @@
 
 #include <stdint.h>
 
+/* The pushbuffer's flip methods (3D class). */
+#define NV097_SET_FLIP_READ               0x0120
+#define NV097_SET_FLIP_WRITE              0x0124
+#define NV097_SET_FLIP_MODULO             0x0128
+#define NV097_FLIP_INCREMENT_WRITE        0x012C
+#define NV097_FLIP_STALL                  0x0130
+
 #define NV2A_FLIP_WRITE_SHIFT   20
 #define NV2A_FLIP_READ_SHIFT    24
 #define NV2A_FLIP_MODULO_SHIFT  28

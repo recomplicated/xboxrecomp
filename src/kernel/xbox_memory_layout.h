@@ -147,8 +147,8 @@ void xbox_Nv2aPgraphTrapWait(void);
 /* With traps on, the flip indices live in PGRAPH_SURFACE
  * (nv2a_flip_counters.h). FlipMethod: SET_FLIP_READ, _WRITE, _MODULO or
  * FLIP_INCREMENT_WRITE from the pushbuffer. FlipStall: FLIP_STALL, which
- * waits while the indices are equal; -1 when they are not kept, 0 passed
- * at once, 1 waited. */
+ * waits while the indices are equal; 0 passed at once (or they are not
+ * kept), 1 waited. */
 void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param);
 int xbox_Nv2aFlipStall(void);
 /* Tell the runtime where the display framebuffer is (from AvSetDisplayMode). */

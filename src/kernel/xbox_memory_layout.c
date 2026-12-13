@@ -1139,7 +1139,7 @@ static volatile LONG g_pgraph_trap_on = -1;   /* -1 until the first raise */
  * and a level load, thousands of kickoffs long, looked frozen. Clearing them
  * from inside the walk answers the kickoff within a few hundred commands,
  * without a thread of its own spinning on a host core. */
-static void nv2a_ack_busy_bits(void)
+void xbox_Nv2aAckBusyBits(void)
 {
     volatile uint32_t *regs = (volatile uint32_t *)g_nv2a_memory;
 
@@ -1171,11 +1171,6 @@ static void nv2a_ack_busy_bits(void)
     }
 }
 
-void xbox_Nv2aAckBusyBits(void)
-{
-    nv2a_ack_busy_bits();
-}
-
 /* The PFB flush kick alone, one load when nothing is pending: the walker
  * answers it at every command, since D3D's KickOff spins on it and the whole
  * table every 256 commands left the title spinning for much of its frame. */
@@ -1202,7 +1197,7 @@ static void nv2a_thread_duties(void)
 
     if (g_guest_guard_waiting)
         guest_guard_poll();
-    nv2a_ack_busy_bits();
+    xbox_Nv2aAckBusyBits();
     for (size_t i = 0; i < sizeof(NV2A_IDLE) / sizeof(NV2A_IDLE[0]); i++) {
         volatile uint32_t *r =
             (volatile uint32_t *)((char *)regs + NV2A_IDLE[i].offset);
@@ -1650,7 +1645,6 @@ int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
  * thread's other duties every 200 us. */
 void xbox_Nv2aPgraphTrapWait(void)
 {
-    volatile LONG *flush = (volatile LONG *)((char *)g_nv2a_memory + NV2A_ACK_PFB_FLUSH);
     volatile LONG *pmc = (volatile LONG *)((char *)g_nv2a_memory + NV2A_ACK_PMC_INTR_0);
     uint64_t start, asked = 0, duties = 0, said = 0, now;
 
@@ -1659,10 +1653,7 @@ void xbox_Nv2aPgraphTrapWait(void)
     start = xbox_HostNowNs();
     while (!(PG_REG(PGRAPH_FIFO_OFF) & 1)
            && !InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
-        if (*flush & (LONG)NV2A_ACK[0].busy_mask) {
-            InterlockedAnd(flush, ~(LONG)NV2A_ACK[0].busy_mask);
-            xbox_CpuDeviceEvent();
-        }
+        xbox_Nv2aAckKickoff();
         now = xbox_HostNowNs();
         if (!duties || now - duties >= 200000u) {
             nv2a_thread_duties();
@@ -1693,10 +1684,10 @@ void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param)
     EnterCriticalSection(&g_pgraph_cs);
     v = PG_REG(PGRAPH_SURFACE_OFF);
     switch (method) {
-    case 0x0120: v = nv2a_flip_set(v, NV2A_FLIP_READ_SHIFT, param); break;
-    case 0x0124: v = nv2a_flip_set(v, NV2A_FLIP_WRITE_SHIFT, param); break;
-    case 0x0128: v = nv2a_flip_set(v, NV2A_FLIP_MODULO_SHIFT, param); break;
-    case 0x012C: v = nv2a_flip_increment_write(v); break;
+    case NV097_SET_FLIP_READ:   v = nv2a_flip_set(v, NV2A_FLIP_READ_SHIFT, param); break;
+    case NV097_SET_FLIP_WRITE:  v = nv2a_flip_set(v, NV2A_FLIP_WRITE_SHIFT, param); break;
+    case NV097_SET_FLIP_MODULO: v = nv2a_flip_set(v, NV2A_FLIP_MODULO_SHIFT, param); break;
+    case NV097_FLIP_INCREMENT_WRITE: v = nv2a_flip_increment_write(v); break;
     }
     pg_open();
     PG_W(PGRAPH_SURFACE_OFF) = v;
@@ -1754,7 +1745,7 @@ int xbox_Nv2aFlipStall(void)
 }
 #else
 void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param) { (void)method; (void)param; }
-int xbox_Nv2aFlipStall(void) { return -1; }
+int xbox_Nv2aFlipStall(void) { return 0; }
 int xbox_Nv2aPgraphTrapOn(void) { g_pgraph_trap_on = 0; return 0; }
 int xbox_Nv2aVblankLatch(void) { return 0; }
 int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
