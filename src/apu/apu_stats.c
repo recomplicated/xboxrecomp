@@ -59,7 +59,7 @@ static const struct { const char *name, *hint; int cat; } s_kind[APU_ST_KINDS] =
     { "stall", "The device stopped taking sound for 200 ms; the host clock paces the APU and periods are dropped.", APU_CAT_HOST },
     { "frame gap", "The APU frame thread produced nothing for over 20 ms.", APU_CAT_TIMING },
     { "trap", "The title's sound code held the APU front end stopped for over 20 ms.", APU_CAT_TIMING },
-    { "seq stop", "The title stopped the sequencer longer than the hold, so frames went out silent.", APU_CAT_TIMING },
+    { "seq stop", "The title stopped the sequencer while the VP was rendering, so frames went out silent.", APU_CAT_TIMING },
     { "slow read", "A file read took 5 ms or more on the host. Reads run on the title's thread, so a sound whose data is still loading starts late.", APU_CAT_TITLE },
     { "dpc stall", "The title busy-waited 1 ms or more (KeStallExecutionProcessor), often on its timer thread.", APU_CAT_TITLE },
     { "starved", "A stream voice ran out of segments and the title refilled it later: the title's feeder was late.", APU_CAT_STREAM },

@@ -508,9 +508,7 @@ struct MCPXAPUState {
     int pace_span_us;           /* eight frames take this long */
     unsigned pace_full_asks;    /* pacing asks refused at a full queue */
     bool seq_ran;               /* the VP has rendered since the sequencer last
-                                 * stayed off (mcpx_apu_frame_kind) */
-    bool seq_off;               /* the sequencer reads off; since seq_off_us */
-    int64_t seq_off_us;
+                                 * read off (mcpx_apu_frame_kind) */
 
     struct {
         struct {
@@ -574,16 +572,15 @@ int64_t mcpx_apu_pace_step(MCPXAPUState *d, int64_t now_us);
 void mcpx_apu_pace_frame_rendered(MCPXAPUState *d, int frame);
 
 /* What the frame thread does with the next 32-sample frame, from SECTL and
- * FECTL: render it through the VP, nothing while the front end is trapped or
- * the sequencer is briefly stopped, or a lightweight frame (software mixer and
- * test tone only). See apu_core.c. */
+ * FECTL: render it through the VP, nothing while the front end is trapped,
+ * or a lightweight frame (software mixer and test tone only) while the
+ * sequencer is stopped. See apu_core.c. */
 enum {
     APU_FRAME_RENDER,
     APU_FRAME_TRAPPED,
-    APU_FRAME_HELD,
     APU_FRAME_LIGHT,
 };
-int mcpx_apu_frame_kind(MCPXAPUState *d, int64_t now_us);
+int mcpx_apu_frame_kind(MCPXAPUState *d);
 
 /* Host starvation accounting (RECOMP_AUDIO_HOST; see apu_core.c). The
  * deficit is the wall clock since the baseline, in samples, less what the

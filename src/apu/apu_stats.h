@@ -38,7 +38,7 @@ enum {
     APU_ST_STALL,       /* device stopped consuming; periods dropped */
     APU_ST_GAP,         /* no APU frame for over 20 ms; value: us */
     APU_ST_TRAP,        /* front end trapped for over 20 ms; value: us */
-    APU_ST_SEQ,         /* sequencer stop outlasted the hold: silent frames */
+    APU_ST_SEQ,         /* sequencer stopped while the VP rendered: silent frames */
     APU_ST_SLOW_READ,   /* a file read took 5 ms or more; APU_ST_SREAD_VALUE */
     APU_ST_DPC_STALL,   /* KeStallExecutionProcessor of 1 ms or more; us */
     APU_ST_STARVED,     /* a stream voice ran dry and was refilled later;

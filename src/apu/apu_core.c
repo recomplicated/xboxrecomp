@@ -1204,88 +1204,31 @@ static void se_frame(MCPXAPUState *d)
     mcpx_debug_end_frame();
 }
 
-/* What the frame thread does with the next frame.
+/* What the frame thread does with the next frame. A sequencer the title has
+ * stopped (SECTL XCNTMODE off) gets lightweight frames: the software mixer
+ * and the test tone keep running, the VP does not. Stopped after the VP has
+ * rendered, with voices playing, that is a gap in the sound: "seq stop"
+ * counts each one.
  *
- * DirectSound's sample-limit service routine (XDK 5849) stops the sequencer
- * and starts it again: SECTL 0x07, then 0x0F 150-400 us later. When this
- * thread raised that interrupt every 2048 samples, that came every 43 ms;
- * it is no longer raised, and other titles stop the sequencer for their own
- * reasons. Hardware loses no slice to a short stop. This thread
- * reads SECTL once per 32-sample frame, and a frame that read it inside the
- * gap took the lightweight branch, which plays the slice as silence: about
- * 1,300 holes of one slice of digital zero per 330 s in Def Jam: Fight for
- * NY's opening scene. A sequencer that was rendering and reads off is now held
- * like a trapped front end -- no frame, a wait for the title's next SECTL write
- * -- for up to APU_SEQ_HOLD_US. One that stays off longer (the title stopped
- * it) gets lightweight frames as before, so the software mixer and the test
- * tone keep running, and is not held again until the VP has rendered. */
-#define APU_SEQ_HOLD_US 5000
-
-/* RECOMP_APU_SEQ_HOLD_US=<us> replaces the hold (0: none). */
-static int64_t apu_seq_hold_us(void)
-{
-    static int64_t us = -1;
-    if (us < 0) {
-        const char *e = getenv("RECOMP_APU_SEQ_HOLD_US");
-        us = e && *e ? atoll(e) : APU_SEQ_HOLD_US;
-        if (us < 0 || us > 1000000)
-            us = APU_SEQ_HOLD_US;
-    }
-    return us;
-}
-
-/* Holds that ran out: the sequencer stayed off past the hold with voices
- * playing, so the frames until it started again went out silent, a hole in
- * the sound each time. Counted always; "[APU-SEQ]" says so at the first and
- * every 5 s while the count moves. */
-static struct {
-    unsigned holds, expired, silent_frames;
-    int64_t max_off_us;
-    unsigned shown;
-    int64_t shown_us;
-} s_seq;
-
-static void apu_seq_report(int64_t now_us)
-{
-    if (s_seq.expired == s_seq.shown || now_us - s_seq.shown_us < 5000000)
-        return;
-    apu_trace("[APU-SEQ] sequencer holds %u, ran out %u (%u silent frames),"
-              " longest stop %.1f ms; hold %.1f ms\n",
-              s_seq.holds, s_seq.expired, s_seq.silent_frames,
-              s_seq.max_off_us / 1000.0, apu_seq_hold_us() / 1000.0);
-    s_seq.shown = s_seq.expired;
-    s_seq.shown_us = now_us;
-}
-
-int mcpx_apu_frame_kind(MCPXAPUState *d, int64_t now_us)
+ * Frames were held for up to 5 ms at such a stop (RECOMP_APU_SEQ_HOLD_US),
+ * for the stop and restart DirectSound's sample-limit service routine made
+ * every 43 ms (Def Jam: Fight for NY). That routine ran only because this
+ * thread raised the interrupt every 2048 samples, which it no longer does;
+ * since then none of ten titles stops the sequencer for less than the hold
+ * in its first 35 s (Splinter Cell twice, 11-14 ms, the rest never). */
+int mcpx_apu_frame_kind(MCPXAPUState *d)
 {
     int xcntmode = GET_MASK(qatomic_read(&d->regs[NV_PAPU_SECTL]),
                             NV_PAPU_SECTL_XCNTMODE);
     uint32_t fectl = qatomic_read(&d->regs[NV_PAPU_FECTL]);
 
-    apu_seq_report(now_us);
     if (xcntmode == NV_PAPU_SECTL_XCNTMODE_OFF) {
-        if (!d->seq_ran || g_test_tone.active) {
-            if (d->seq_off)
-                s_seq.silent_frames++;
-            return APU_FRAME_LIGHT;
+        if (d->seq_ran) {
+            d->seq_ran = false;
+            apu_stats_event(APU_ST_SEQ, 0, 0);
         }
-        if (!d->seq_off) {
-            d->seq_off = true;
-            d->seq_off_us = now_us;
-            s_seq.holds++;
-        }
-        if (now_us - d->seq_off_us < apu_seq_hold_us())
-            return APU_FRAME_HELD;
-        d->seq_ran = false;
-        s_seq.expired++;
-        apu_stats_event(APU_ST_SEQ, 0, 0);
-        s_seq.silent_frames++;
         return APU_FRAME_LIGHT;
     }
-    if (d->seq_off && now_us - d->seq_off_us > s_seq.max_off_us)
-        s_seq.max_off_us = now_us - d->seq_off_us;
-    d->seq_off = false;
     if (g_test_tone.active)
         return APU_FRAME_LIGHT;
     /* A bit test, so HALTED (0x80, a subset of TRAPPED's 0xE0) counts
@@ -1340,7 +1283,7 @@ static void apu_irq_stats_line(void)
 typedef struct {
     int64_t from_us;            /* the last frame; 0 after an idle pause */
     int64_t slept_us;           /* in throttle since */
-    unsigned trapped, held, full0, passes;
+    unsigned trapped, full0, passes;
 } ApuFrameGap;
 
 static void apu_frame_gap_check(MCPXAPUState *d, ApuFrameGap *g, int64_t now_us)
@@ -1352,17 +1295,17 @@ static void apu_frame_gap_check(MCPXAPUState *d, ApuFrameGap *g, int64_t now_us)
     if (g->from_us && now_us - g->from_us > APU_GAP_WARN_US
             && shown < APU_GAP_WARN_MAX) {
         fprintf(stderr, "[APU] no frame for %.1f ms from %.3f ms: %u passes,"
-                        " front end trapped %u, sequencer held %u, queue full"
+                        " front end trapped %u, queue full"
                         " %u (%d queued now), throttle slept %.1f ms%s\n",
                 (now_us - g->from_us) / 1000.0, g->from_us / 1000.0,
-                g->passes, g->trapped, g->held, d->pace_full_asks - g->full0,
+                g->passes, g->trapped, d->pace_full_asks - g->full0,
                 xa2_is_active() ? xa2_queued_samples() : -1,
                 g->slept_us / 1000.0,
                 ++shown == APU_GAP_WARN_MAX ? " (no more shown)" : "");
     }
     g->from_us = now_us;
     g->slept_us = 0;
-    g->trapped = g->held = g->passes = 0;
+    g->trapped = g->passes = 0;
     g->full0 = d->pace_full_asks;
 }
 
@@ -1437,9 +1380,8 @@ static void *mcpx_apu_frame_thread(void *arg)
          * sub_002F805E polling the same doorbell it was acked on at init. */
         mcpx_apu_dsp_ack_poll(d);
 
-        int kind = mcpx_apu_frame_kind(d, qemu_clock_get_us(QEMU_CLOCK_REALTIME));
+        int kind = mcpx_apu_frame_kind(d);
         bool fe_trapped = kind == APU_FRAME_TRAPPED;
-        bool seq_held = kind == APU_FRAME_HELD;
 
         if (fe_trapped) {
             if (!trap_from_us)
@@ -1450,9 +1392,8 @@ static void *mcpx_apu_frame_thread(void *arg)
             trap_from_us = 0;
         }
 
-        hs_trap(fe_trapped || seq_held);
+        hs_trap(fe_trapped);
         gap.trapped += fe_trapped;
-        gap.held += seq_held;
 
         if (kind == APU_FRAME_RENDER) {
             /* Full pipeline: VP voices → DSP → monitor → waveOut */
@@ -1472,10 +1413,6 @@ static void *mcpx_apu_frame_thread(void *arg)
              * zero in streamed music every few seconds). The interrupt is
              * delivered below; the wait is after it. */
             apu_irq_stats.fe_trapped_frames++;
-        } else if (seq_held) {
-            /* The sequencer is stopped for the moment (DirectSound's SSL
-             * service routine; mcpx_apu_frame_kind): no frame, as for a
-             * trapped front end. The wait is below. */
         } else {
             /* Lightweight: just monitor frame (test tone + software mixer) */
             mcpx_apu_monitor_frame(d);
@@ -1538,11 +1475,6 @@ static void *mcpx_apu_frame_thread(void *arg)
             /* Still trapped after the delivery (held off at raised IRQL, or
              * cleared from a DPC): give the title a millisecond with the lock
              * dropped rather than spinning on it. */
-            qemu_cond_timedwait(&d->cond, &d->lock, 1);
-        } else if (seq_held &&
-                   GET_MASK(qatomic_read(&d->regs[NV_PAPU_SECTL]),
-                            NV_PAPU_SECTL_XCNTMODE) == NV_PAPU_SECTL_XCNTMODE_OFF) {
-            /* The SECTL write that starts it again signals d->cond. */
             qemu_cond_timedwait(&d->cond, &d->lock, 1);
         }
     }
