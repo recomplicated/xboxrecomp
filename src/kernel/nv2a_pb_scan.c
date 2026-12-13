@@ -1,15 +1,10 @@
 /*
- * Read-only survey of the pushbuffer a title submits.
+ * The pushbuffer walk: reads the commands a title submits the way the GPU's
+ * DMA engine does, up to DMA_PUT, and moves DMA_GET as it goes.
  *
- * The title builds NV2A commands in guest RAM and advances DMA_PUT; nothing
- * here executes them, so the framebuffer stays black however far the game
- * gets. Before any of that can be made to draw, the question is what it
- * actually asks for -- which methods, on which object classes, how many of
- * them -- because that is the difference between "the existing PGRAPH
- * translator nearly covers this" and "this needs a real one".
- *
- * Purely a reader: it walks the buffer and counts, and never writes to guest
- * memory or to the GPU state. Enabled with RECOMP_PB_SCAN.
+ * Each method goes to the executor (nv2a_pb_exec.c) under RECOMP_PB_EXEC.
+ * RECOMP_PB_SCAN also counts the methods by (subchannel, method), an
+ * inventory of what a title asks for, printed with the walk's report.
  *
  * Pushbuffer encoding (NV20/NV2A), one dword per command header:
  *   (w & 0xE0030003) == 0x00000000  increasing methods
@@ -205,24 +200,15 @@ void nv2a_pb_scan_report(void)
     fflush(stderr);
 }
 
-/* Walk the pushbuffer the way the GPU's DMA engine does, from our own read
- * position up to the title's DMA_PUT.
+/* The walk keeps a GET of its own (physical, like the register), follows JUMP
+ * and CALL/RETURN (NV2A has one level of subroutine), and stops when GET
+ * reaches PUT. XDK D3D sends state through CALLs into pre-built pushbuffers
+ * and wraps its ring with a JUMP, so every one must be followed (see
+ * docs/technical/pushbuffer-executor.md). Addresses are physical; the
+ * contiguous window at XBOX_CONTIG_BASE is the physical view.
  *
- * This used to scan only the bytes between the previous PUT and this one,
- * stop at the first jump, skip subroutine calls, and skip the whole segment
- * whenever PUT wrapped back to the start of the ring. Each of those drops
- * commands: XDK D3D sends state and vertex-program uploads through CALLs into
- * pre-built pushbuffers, and every wrap lost a segment. What survived drew
- * with stale state -- untransformed meshes run through the pre-transformed
- * pass-through program, garbled text.
- *
- * So: keep a GET of our own (physical, like the register), follow JUMP and
- * CALL/RETURN (NV2A has one level of subroutine), and stop when GET reaches
- * PUT. Addresses are physical; the contiguous window at XBOX_CONTIG_BASE is
- * the physical view.
- *
- * ponytail: if the walk desynchronises (a run of words that decode as
- * nothing), GET snaps to PUT rather than wandering through guest RAM. */
+ * If the walk desynchronises (a run of words that decode as nothing), GET
+ * snaps to PUT rather than wandering through guest RAM. */
 #define PB_PHYS_MASK 0x0FFFFFFCu
 #define PB_RAM_BYTES (64u * 1024u * 1024u)   /* XBOX_CONTIG_SIZE */
 
