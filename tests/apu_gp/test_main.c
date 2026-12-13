@@ -158,6 +158,44 @@ int main(void)
         ok &= window[0x1800 + k] == apu_gp_state()->y[k];
     check(ok, "APU + $30000 after a frame: the mixbins at $1400, Y memory at +$6000");
 
+    /* Mixbins 11-30 go to scratch $B000 after the chain. */
+    ok = 1;
+    for (k = 0; k < 0x280; k++)
+        ok &= scratch(0xB000)[k] == apu_gp_state()->x[0xC00 + 11 * 32 + k];
+    check(ok, "scratch $B000: mixbins 11-30 as the chain left them");
+
+    /* The A/B switch: bypassed, the chain still runs but the mixbins pass
+     * through, sends included; switched back, its output is heard again. */
+    {
+        int64_t ran = apu_gp_state()->icount;
+        check(xbox_AudioEffects() == 1, "A/B switch: effects heard by default");
+        xbox_AudioEffectsSet(0);
+        fill(mixbins);
+        memcpy(before, mixbins, sizeof mixbins);
+        check(xbox_AudioEffects() == 0 && apu_gp_frame(d, mixbins)
+              && !memcmp(before, mixbins, sizeof mixbins) && apu_gp_state()->icount > ran,
+              "A/B switch off: the chain runs, the mixbins pass through");
+        ok = 1;
+        for (k = 0; k < 0x280; k++)
+            ok &= scratch(0xB000)[k]
+                  == ((uint32_t)(int32_t)(before[11 + k / 32][k % 32] * 8388608.0f) & 0xFFFFFF);
+        check(ok, "A/B switch off: scratch $B000 gets mixbins 11-30 as they came in");
+        /* The EP mixdown with the chain loaded: front, centre and back only,
+         * so a send bin alone is silent. */
+        memset(mixbins, 0, sizeof mixbins);
+        for (i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
+            mixbins[6][i] = 0.5f;
+        mcpx_apu_dsp_frame(d, mixbins);
+        ok = 1;
+        for (i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
+            ok &= !d->monitor.frame_buf[i][0] && !d->monitor.frame_buf[i][1];
+        check(ok, "a chain loaded: the mixdown leaves send bin 6 out");
+        xbox_AudioEffectsSet(1);
+        fill(mixbins);
+        check(xbox_AudioEffects() == 1 && apu_gp_frame(d, mixbins),
+              "A/B switch on: the chain's output again");
+    }
+
     /* A state-only command keeps the chain and replaces the state. */
     doorbell(d, 2, 1);
     check(apu_gp_current() != NULL, "state-only command keeps the chain");
@@ -180,6 +218,42 @@ int main(void)
     /* GPRST resets the runtime on the next poll (the frame thread's). */
     doorbell(d, 3, sizeof test_state / 4);
     check(apu_gp_current() != NULL, "known code loaded again");
+
+    /* The menu's DSP tab, for a chain whose one effect is described: the
+     * mixbins its state header names, the words the game changed since the
+     * first upload, and the levels. */
+    {
+        static const uint16_t places[] = { 0x80, sizeof test_state / 4 };
+        static apu_gp_chain described;
+        XboxAudioFx fx;
+        float in_db[32], out_db[32];
+        int64_t ago;
+
+        described = *apu_gp_current();
+        described.effects = 1;
+        described.effect_state = places;
+        apu_gp_register(&described, 1);
+        doorbell(d, 3, sizeof test_state / 4);
+        scratch(STATE_AT)[0] = 0x1540;            /* reads mixbin 10 */
+        scratch(STATE_AT)[1] = 0x0CC0;            /* writes mixbin 6 */
+        scratch(0x800)[0] = 5;                    /* to X:$85 */
+        scratch(0x800)[3] = 2;
+        scratch(0x800)[4] = 2;
+        mcpx_apu_dsp_ack_poll(d);
+        check(xbox_AudioFxCount() == 1 && xbox_AudioFxGet(0, &fx) && fx.at == 0x80
+              && fx.delay_bytes == 0x123456 && fx.ins == 1 && fx.in[0] == 10
+              && fx.outs == 1 && fx.out[0] == 6,
+              "DSP tab: the effect's delay size and mixbins from its state");
+        check(fx.changed == 2 && fx.updates == 2 && xbox_AudioFxUpdates(&ago) == 2 && ago >= 0,
+              "DSP tab: two words changed since the first upload, two uploads");
+        for (f = 0; f < 8; f++) {
+            fill(mixbins);
+            apu_gp_frame(d, mixbins);
+        }
+        xbox_AudioFxLevels(in_db, out_db);
+        check(in_db[0] > -100.0f && in_db[0] < 0.0f && out_db[0] > -100.0f,
+              "DSP tab: levels of bin 0 before and after the chain");
+    }
     mcpx_apu_dsp_gprst_write(0);
     mcpx_apu_dsp_ack_poll(d);
     check(apu_gp_current() == NULL, "GPRST holding the GP: the runtime starts over");

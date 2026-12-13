@@ -27,6 +27,18 @@ int         xbox_AudioQueueHigh(void);
 int         xbox_AudioEvents(XboxAudioEvent *out, int max, uint32_t *cursor);
 void        xbox_AudioMark(void);
 int         xbox_AudioEventText(const XboxAudioEvent *e, char *buf, int size);
+int         xbox_AudioEffects(void);        /* src/apu/apu_gp.h, the A/B switch */
+void        xbox_AudioEffectsSet(int on);
+struct XboxAudioFx {                        /* src/apu/apu_gp.h, the effects */
+    uint32_t at, words, delay_bytes, flags;
+    int ins, outs, in[8], out[8], changed, updates;
+};
+const char *xbox_AudioFxChain(void);
+int         xbox_AudioFxCount(void);
+int         xbox_AudioFxGet(int k, XboxAudioFx *fx);
+int         xbox_AudioFxState(int k, uint32_t *words, uint8_t *changed, int max);
+int         xbox_AudioFxUpdates(int64_t *ms_ago);
+void        xbox_AudioFxLevels(float in_db[32], float out_db[32]);
 }
 
 /* Without the APU linked in, these stand in: no kinds, no events. */
@@ -47,6 +59,16 @@ NONE(int, xbox_AudioQueueHigh, (void), 0)
 NONE(int, xbox_AudioEvents, (XboxAudioEvent *, int, uint32_t *), 0)
 NONE(int, xbox_AudioEventText, (const XboxAudioEvent *, char *buf, int size),
      (size > 0 ? (buf[0] = 0) : 0))
+NONE(int, xbox_AudioEffects, (void), -1)
+extern "C" void xbox_AudioEffectsSet_none(int) {}
+#pragma comment(linker, "/alternatename:xbox_AudioEffectsSet=xbox_AudioEffectsSet_none")
+NONE(const char *, xbox_AudioFxChain, (void), nullptr)
+NONE(int, xbox_AudioFxCount, (void), 0)
+NONE(int, xbox_AudioFxGet, (int, XboxAudioFx *), 0)
+NONE(int, xbox_AudioFxState, (int, uint32_t *, uint8_t *, int), 0)
+NONE(int, xbox_AudioFxUpdates, (int64_t *), 0)
+extern "C" void xbox_AudioFxLevels_none(float *, float *) {}
+#pragma comment(linker, "/alternatename:xbox_AudioFxLevels=xbox_AudioFxLevels_none")
 extern "C" void xbox_AudioMark_none(void) {}
 #pragma comment(linker, "/alternatename:xbox_AudioMark=xbox_AudioMark_none")
 #undef NONE
@@ -62,6 +84,7 @@ const ImVec4 kHeard(1.0f, 0.45f, 0.4f, 1.0f);
 
 std::atomic<uint64_t> s_marked_at;              // GetTickCount64 of the last Pause
 std::atomic<unsigned> s_marks;
+std::atomic<int> s_note;                        // the last note: 0 a mark, 1 effects on, 2 off
 
 /* The events read so far, the last HISTORY of them (panel thread). */
 const unsigned HISTORY = 8192;
@@ -262,13 +285,178 @@ void kinds(void)
     ImGui::EndTable();
 }
 
+/* The DSP tab. Mixbin roles are DirectSound's: 6-9 feed the crosstalk
+ * effect, 10 the I3DL2 reverb, 11 on are free sends. */
+void bin_name(int b, char *buf, size_t size)
+{
+    static const char *const kBins[11] = {
+        "front L", "front R", "center", "LFE", "back L", "back R",
+        "crosstalk FL", "crosstalk FR", "crosstalk BL", "crosstalk BR", "reverb send" };
+    if (b >= 0 && b < 11)
+        snprintf(buf, size, "%d %s", b, kBins[b]);
+    else
+        snprintf(buf, size, "%d send", b);
+}
+
+void level(float db)
+{
+    if (db < -120.0f)
+        ImGui::TextDisabled("silent");
+    else
+        ImGui::Text("%.1f dB", db);
+}
+
+void bins_line(const char *what, const int *bins, int n, const float *db)
+{
+    char name[32];
+    ImGui::TextDisabled("%s", what);
+    for (int i = 0; i < n; i++) {
+        bin_name(bins[i], name, sizeof name);
+        ImGui::SameLine();
+        if (db[bins[i]] < -120.0f)
+            ImGui::TextDisabled("%s (silent)%s", name, i + 1 < n ? "," : "");
+        else
+            ImGui::Text("%s (%.0f dB)%s", name, db[bins[i]], i + 1 < n ? "," : "");
+    }
+}
+
+void state_words(int k)
+{
+    static uint32_t words[4096];
+    static uint8_t changed[4096];
+    int n = xbox_AudioFxState(k, words, changed, 4096);
+    XboxAudioFx fx;
+
+    xbox_AudioFxGet(k, &fx);
+    for (int i = 0; i < n; i += 8) {
+        ImGui::TextDisabled("X:$%04X", fx.at + i);
+        for (int j = i; j < i + 8 && j < n; j++) {
+            ImGui::SameLine();
+            if (changed[j])
+                ImGui::TextColored(kCause, "%06X", words[j]);
+            else
+                ImGui::Text("%06X", words[j]);
+        }
+    }
+}
+
 } // namespace
+
+void nv2a_vk_audio_dsp_tab(void)
+{
+    int fx = xbox_AudioEffects(), n;
+    const char *chain = xbox_AudioFxChain();
+    float in[32], out[32];
+    int64_t ago;
+    int uploads;
+
+    if (fx < 0) {
+        ImGui::TextDisabled("No audio in this program.");
+        return;
+    }
+    {
+        bool on = fx > 0;
+        if (ImGui::Checkbox("Effects heard (F9)", &on))
+            xbox_AudioEffectsSet(on);
+        tip("Hear the title's DSP effects (reverb, echo), or the game's mix without them, to "
+            "compare. They keep running either way, so the switch is instant.");
+    }
+    if (!chain) {
+        ImGui::TextDisabled("No effects loaded: the title has not uploaded any yet, or its code "
+                            "matched no translated chain (the log says which).");
+        return;
+    }
+    ImGui::Text("Chain: %s", chain);
+    tip("The title's effects image, translated to C at regen time and matched by its code.");
+    uploads = xbox_AudioFxUpdates(&ago);
+    if (ago >= 0)
+        ImGui::Text("Settings uploads from the game: %d, the last %.1f s ago", uploads, ago / 1000.0);
+    else
+        ImGui::Text("Settings uploads from the game: none");
+    tip("DirectSound uploads an effect's state when the game changes it, e.g. the reverb's "
+        "room when the player walks into another space.");
+    xbox_AudioFxLevels(in, out);
+
+    ImGui::SeparatorText("Speakers, last half second");
+    if (ImGui::BeginTable("speakers", 4, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
+        char name[32];
+        float em = ImGui::GetFontSize();
+        ImGui::TableSetupColumn("mixbin", ImGuiTableColumnFlags_WidthFixed, em * 7.0f);
+        ImGui::TableSetupColumn("the game's mix", ImGuiTableColumnFlags_WidthFixed, em * 7.0f);
+        ImGui::TableSetupColumn(fx > 0 ? "with the effects" : "with the effects (bypassed)",
+                                ImGuiTableColumnFlags_WidthFixed, em * 11.0f);
+        ImGui::TableSetupColumn("difference");
+        ImGui::TableHeadersRow();
+        for (int b = 0; b < 6; b++) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            bin_name(b, name, sizeof name);
+            ImGui::TextUnformatted(name);
+            ImGui::TableNextColumn();
+            level(in[b]);
+            ImGui::TableNextColumn();
+            level(out[b]);
+            ImGui::TableNextColumn();
+            if (in[b] < -120.0f && out[b] < -120.0f)
+                ImGui::TextDisabled("-");
+            else if (in[b] < -120.0f)
+                ImGui::TextColored(kCause, "only the effects");
+            else if (out[b] - in[b] >= 0.05f || out[b] - in[b] <= -0.05f)
+                ImGui::TextColored(kCause, "%+.1f dB", out[b] - in[b]);
+            else
+                ImGui::TextDisabled("%+.1f dB", out[b] - in[b]);
+        }
+        ImGui::EndTable();
+    }
+
+    ImGui::SeparatorText("Effects, in the order they run");
+    n = xbox_AudioFxCount();
+    if (!n)
+        ImGui::TextDisabled("This chain's effects are not described: run the game's regen "
+                            "(static-cling tools/gp_fx.sh) with this toolkit.");
+    for (int k = 0; k < n; k++) {
+        XboxAudioFx f;
+        if (!xbox_AudioFxGet(k, &f))
+            continue;
+        ImGui::PushID(k);
+        ImGui::Text("Effect %d", k);
+        ImGui::SameLine();
+        ImGui::TextDisabled("X:$%X, %u words, flags %06X", f.at, f.words, f.flags);
+        ImGui::Indent();
+        bins_line("reads", f.in, f.ins, out);
+        bins_line("writes", f.out, f.outs, out);
+        if (f.delay_bytes)
+            ImGui::Text("Delay lines: %u KB, %.2f s of samples", f.delay_bytes / 1024,
+                        f.delay_bytes / 4 / 48000.0);
+        ImGui::Text("Settings: %d of %u words changed by the game since the first upload, "
+                    "%d uploads", f.changed, f.words, f.updates);
+        if (ImGui::TreeNode("state", "State words (changed in orange)")) {
+            state_words(k);
+            ImGui::TreePop();
+        }
+        ImGui::Unindent();
+        ImGui::PopID();
+    }
+}
 
 void nv2a_vk_audio_mark(void)
 {
     xbox_AudioMark();
     s_marks++;
+    s_note = 0;
     s_marked_at = GetTickCount64();
+}
+
+int nv2a_vk_audio_effects_toggle(void)
+{
+    int fx = xbox_AudioEffects();
+
+    if (fx < 0)
+        return 0;
+    xbox_AudioEffectsSet(!fx);
+    s_note = fx ? 2 : 1;
+    s_marked_at = GetTickCount64();
+    return 1;
 }
 
 int nv2a_vk_audio_notice(void)
@@ -289,8 +477,12 @@ void nv2a_vk_audio_notice_draw(void)
     if (ImGui::Begin("###audio-mark", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs
                      | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing
-                     | ImGuiWindowFlags_NoNav))
-        ImGui::Text("Audio mark %u: the last 10 s saved", s_marks.load());
+                     | ImGuiWindowFlags_NoNav)) {
+        if (s_note == 0)
+            ImGui::Text("Audio mark %u: the last 10 s saved", s_marks.load());
+        else
+            ImGui::Text("Effects %s (F9)", s_note == 1 ? "on" : "off");
+    }
     ImGui::End();
 }
 
@@ -308,6 +500,17 @@ void nv2a_vk_audio_tab(void)
         nv2a_vk_audio_mark();
     tip("Saves the last 10 s of sound, the events, the voices and the pad input to "
         "RECOMP_AUDIO_MARK_DIR (runs/audio-marks). Press Pause in the game just after a glitch.");
+    ImGui::SameLine();
+    {
+        int fx = xbox_AudioEffects();
+        bool on = fx > 0;
+        ImGui::BeginDisabled(fx < 0);
+        if (ImGui::Checkbox("Effects (F9)", &on))
+            xbox_AudioEffectsSet(on);
+        ImGui::EndDisabled();
+        tip("Hear the title's DSP effects (reverb, echo), or the game's mix without them, to "
+            "compare. They keep running either way, so the switch is instant.");
+    }
     ImGui::SameLine();
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11.0f);
     ImGui::Combo("##window", &s_window, kWindows, 3);

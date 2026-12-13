@@ -368,6 +368,10 @@ void window(void)
                 nv2a_vk_audio_tab();
                 ImGui::EndTabItem();
             }
+            if (ImGui::BeginTabItem("DSP")) {
+                nv2a_vk_audio_dsp_tab();
+                ImGui::EndTabItem();
+            }
             if (ImGui::BeginTabItem("Rumble")) {
                 nv2a_vk_rumble_tab();
                 ImGui::EndTabItem();

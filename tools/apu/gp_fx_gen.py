@@ -35,10 +35,11 @@ def gp_hash(words):
 
 
 def uploads(data):
-    """(offset, code words, state words) for each effects image in data, as
-    DirectSound's loader puts them in scratch: the image's command block at
-    +$800 gives the code length (X:$1, from +$818) and the state's place and
-    length (X:$2, X:$3)."""
+    """(offset, code words, state words, effects) for each effects image in
+    data, as DirectSound's loader puts them in scratch: the image's command
+    block at +$800 gives the code length (X:$1, from +$818) and the state's
+    place and length (X:$2, X:$3). effects: each effect's state as
+    (X address, words), the state going to X:$80 on."""
     for base, fx in fximage.effects(data):
         blk = struct.unpack_from("<6I", data, base + 0x800)
         count, st_src, st_len = blk[1], blk[2], blk[3]
@@ -48,18 +49,21 @@ def uploads(data):
         # after the effects, the words the image itself ends the code with (an rts)
         words += struct.unpack_from(f"<{count - len(words)}I", data, base + 0x818 + 4 * len(words))
         state = struct.unpack_from(f"<{st_len}I", data, base + st_src)
-        yield base, [w & M24 for w in words], [w & M24 for w in state]
+        places = [(0x80 + (f["entry"][2] - st_src) // 4, f["entry"][3] // 4) for f in fx]
+        if any(at < 0x80 or at + n > 0x80 + st_len for at, n in places):
+            places = []                 # not inside the state upload: not described
+        yield base, [w & M24 for w in words], [w & M24 for w in state], places
 
 
 def collect(files):
     seen = {}
     for path in files:
         data = open(path, "rb").read()
-        for base, words, state in uploads(data):
+        for base, words, state, places in uploads(data):
             h = gp_hash(words)
             if h in seen:
                 continue
-            seen[h] = (f"{os.path.basename(os.path.dirname(os.path.abspath(path)))}/{os.path.basename(path)}@{base:X}", words, state)
+            seen[h] = (f"{os.path.basename(os.path.dirname(os.path.abspath(path)))}/{os.path.basename(path)}@{base:X}", words, state, places)
     return seen
 
 
@@ -68,7 +72,7 @@ def emit(chains):
            " * images: derived from game data, never commit. */",
            dsp_fx.C_HEADER.rstrip("\n"), ""]
     table = []
-    for k, (h, (label, words, _)) in enumerate(sorted(chains.items(), key=lambda c: c[1][0])):
+    for k, (h, (label, words, _, places)) in enumerate(sorted(chains.items(), key=lambda c: c[1][0])):
         name = f"apu_gp_chain_{k}"
         try:
             out.append(dsp_fx.Emit(words, name).emit())
@@ -76,7 +80,11 @@ def emit(chains):
             print(f"{label}: not translated: {e}", file=sys.stderr)
             continue
         out.append("")
-        table.append(f'    {{ "{label}", {len(words)}u, 0x{h:016X}ull, {name} }},')
+        fx = "NULL"
+        if places:
+            fx = f"{name}_fx"
+            out += [f"static const uint16_t {fx}[] = {{ " + ", ".join(f"0x{at:X}, {n}" for at, n in places) + " };", ""]
+        table.append(f'    {{ "{label}", {len(words)}u, 0x{h:016X}ull, {name}, {len(places)}, {fx} }},')
         print(f"{label}: {len(words)} words, hash {h:016X}", file=sys.stderr)
     if table:
         out += ["static const apu_gp_chain chains[] = {", *table, "};", "",
@@ -98,7 +106,7 @@ def main():
     chains = collect(a.files)
     if a.check:
         ok = all(dsp_fx.check(words, state, a.frames, a.seed, label)
-                 for label, words, state in chains.values())
+                 for label, words, state, _ in chains.values())
         sys.exit(0 if ok else 1)
     text = emit(chains)
     if a.o:

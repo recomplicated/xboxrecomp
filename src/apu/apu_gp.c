@@ -46,8 +46,31 @@ static int s_chain_count;
 static const apu_gp_chain *s_cur;
 static uint64_t s_logged_hash;
 static int s_y_logged;
+static int s_bypass;               /* the A/B switch: effects heard or not */
 static int s_sends_out;            /* scratch $B000 holds a frame (sends_copy) */
 static int s_sends_stale;          /* reset left it there: logged when the GP runs again */
+
+/* For the menu (xbox_AudioFx*): X as the first state upload after the code
+ * left it, the uploads since, and each mixbin's energy before and after the
+ * chain, smoothed over about half a second. */
+#define FX_MAX 16
+static uint32_t s_base[0x1000];
+static int s_base_set, s_updates, s_fx_updates[FX_MAX];
+static uint64_t s_last_update;
+static float s_energy_in[NUM_MIXBINS], s_energy_out[NUM_MIXBINS];
+
+int xbox_AudioEffects(void)
+{
+    return !qatomic_read(&s_bypass);
+}
+
+void xbox_AudioEffectsSet(int on)
+{
+    if (on == !qatomic_read(&s_bypass))
+        return;
+    qatomic_set(&s_bypass, !on);
+    fprintf(stderr, "[APU-GP] effects %s (A/B switch)\n", on ? "heard" : "bypassed");
+}
 
 void apu_gp_register(const apu_gp_chain *chains, int count)
 {
@@ -135,6 +158,9 @@ static void load_code(MCPXAPUState *d, uint32_t n)
         s_gp.m[i] = M24;
 
     s_cur = NULL;
+    s_base_set = 0;
+    s_updates = 0;
+    memset(s_fx_updates, 0, sizeof s_fx_updates);
     for (i = 0; i < s_chain_count; i++)
         if (s_chains[i].words == n && s_chains[i].hash == h)
             s_cur = &s_chains[i];
@@ -163,6 +189,105 @@ static void load_state(MCPXAPUState *d, uint32_t src, uint32_t dest, uint32_t n)
             return;
         }
         s_gp.x[gp_mixbuf(dest + i)] = v;
+    }
+    if (!s_base_set) {
+        memcpy(s_base, s_gp.x, sizeof s_base);
+        s_base_set = 1;
+    }
+    s_updates++;
+    s_last_update = GetTickCount64();
+    if (s_cur)
+        for (i = 0; i < (uint32_t)s_cur->effects && i < FX_MAX; i++) {
+            uint32_t at = s_cur->effect_state[2 * i], len = s_cur->effect_state[2 * i + 1];
+            if (dest < at + len && at < dest + n)
+                s_fx_updates[i]++;
+        }
+}
+
+/* The menu's view (apu_gp.h). */
+const char *xbox_AudioFxChain(void)
+{
+    const apu_gp_chain *c = s_cur;
+    return c ? c->name : NULL;
+}
+
+int xbox_AudioFxCount(void)
+{
+    const apu_gp_chain *c = s_cur;
+    if (!c || !c->effect_state)
+        return 0;
+    return c->effects < FX_MAX ? c->effects : FX_MAX;
+}
+
+int xbox_AudioFxGet(int k, XboxAudioFx *fx)
+{
+    const apu_gp_chain *c = s_cur;
+    uint32_t i, at, len;
+
+    memset(fx, 0, sizeof *fx);
+    /* The count from c itself: s_cur may be another chain by now. */
+    if (!c || !c->effect_state || k < 0 || k >= (c->effects < FX_MAX ? c->effects : FX_MAX))
+        return 0;
+    at = c->effect_state[2 * k];
+    len = c->effect_state[2 * k + 1];
+    fx->at = at;
+    fx->words = len;
+    /* The state's header, as DirectSound's images have it: delay scratch
+     * offset and size, Y offset and size, flags, then the mixbins read (as
+     * X:$1400 + 32 x bin) and written ($0C00 + 32 x bin). */
+    if (len > 4) {
+        fx->delay_bytes = s_gp.x[at + 1];
+        fx->flags = s_gp.x[at + 4];
+    }
+    for (i = 5; i < len; i++) {
+        uint32_t v = s_gp.x[at + i];
+        if (v & 0x1F)
+            break;
+        if (v >= GP_MIXBUF_ALT && v < GP_MIXBUF_ALT + GP_MIXBUF_WORDS && fx->ins < 8)
+            fx->in[fx->ins++] = (int)((v - GP_MIXBUF_ALT) / NUM_SAMPLES_PER_FRAME);
+        else if (v >= GP_MIXBUF && v < GP_MIXBUF + GP_MIXBUF_WORDS && fx->outs < 8)
+            fx->out[fx->outs++] = (int)((v - GP_MIXBUF) / NUM_SAMPLES_PER_FRAME);
+        else
+            break;
+    }
+    if (s_base_set)
+        for (i = 0; i < len; i++)
+            fx->changed += s_gp.x[at + i] != s_base[at + i];
+    fx->updates = s_fx_updates[k];
+    return 1;
+}
+
+int xbox_AudioFxState(int k, uint32_t *words, uint8_t *changed, int max)
+{
+    XboxAudioFx fx;
+    int i, n;
+
+    if (!xbox_AudioFxGet(k, &fx))
+        return 0;
+    n = (int)fx.words < max ? (int)fx.words : max;
+    for (i = 0; i < n; i++) {
+        words[i] = s_gp.x[fx.at + i];
+        if (changed)
+            changed[i] = s_base_set && words[i] != s_base[fx.at + i];
+    }
+    return n;
+}
+
+int xbox_AudioFxUpdates(int64_t *ms_ago)
+{
+    if (ms_ago)
+        *ms_ago = s_updates ? (int64_t)(GetTickCount64() - s_last_update) : -1;
+    return s_cur ? s_updates : 0;
+}
+
+void xbox_AudioFxLevels(float in_db[32], float out_db[32])
+{
+    int b;
+    for (b = 0; b < 32; b++) {
+        float i = b < NUM_MIXBINS ? s_energy_in[b] : 0.0f;
+        float o = b < NUM_MIXBINS ? s_energy_out[b] : 0.0f;
+        in_db[b] = i > 1e-15f ? 10.0f * log10f(i) : -150.0f;
+        out_db[b] = o > 1e-15f ? 10.0f * log10f(o) : -150.0f;
     }
 }
 
@@ -284,7 +409,7 @@ static struct {
     int64_t calls, frames, sum, worst;
     /* Loudness, as energy per sample summed over the bins: what goes in on
      * bins 0-5 (the dry mix) and 6-31 (sends), what comes out on 0-5, and
-     * what the effects changed there (out - in). */
+     * what the effects changed there (out - in), heard or bypassed. */
     double dry, sends, out, added;
 } s_cost;
 
@@ -315,10 +440,11 @@ static void cost_report(LARGE_INTEGER now)
     if (s_cost.frames)
         fprintf(stderr, "[APU-GP] levels: dry (bins 0-5) %.1f dB, sends (6-31) %.1f dB;"
                         " out (0-5) %.1f dB, the effects' change to 0-5 %.1f dB (%+.1f dB on the dry)"
-                        "\n", level_db(s_cost.dry, s_cost.frames),
+                        "%s\n", level_db(s_cost.dry, s_cost.frames),
                 level_db(s_cost.sends, s_cost.frames), level_db(s_cost.out, s_cost.frames),
                 level_db(s_cost.added, s_cost.frames),
-                level_db(s_cost.added, s_cost.frames) - level_db(s_cost.dry, s_cost.frames));
+                level_db(s_cost.added, s_cost.frames) - level_db(s_cost.dry, s_cost.frames),
+                qatomic_read(&s_bypass) ? ", bypassed now" : "");
     s_cost.calls = s_cost.frames = s_cost.sum = s_cost.worst = 0;
     s_cost.dry = s_cost.sends = s_cost.out = s_cost.added = 0.0;
     s_cost.since = now;
@@ -329,8 +455,9 @@ static void cost_report(LARGE_INTEGER now)
  * from X:$1560). DirectSound plays a bin back from there with a voice that
  * loops its 32 samples, so a bin an effect filters in place reaches the
  * speakers only that way. words: the bins to send, from GP X after the
- * chain. NULL, with no chain, zeroes them once: the mixdown then sums those
- * bins itself, and the voices would loop a stale frame. */
+ * chain or as they came in when it is bypassed. NULL, with no chain, zeroes
+ * them once: the mixdown then sums those bins itself, and the voices would
+ * loop a stale frame. */
 #define GP_SENDS_FROM  11u
 #define GP_SENDS_AT    0xB000u
 #define GP_SENDS_WORDS 0x280u
@@ -380,19 +507,26 @@ int apu_gp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRA
     s_cost.sum += t1.QuadPart - t0.QuadPart;
     if (t1.QuadPart - t0.QuadPart > s_cost.worst)
         s_cost.worst = t1.QuadPart - t0.QuadPart;
-    for (b = 0; b < NUM_MIXBINS; b++)
+    for (b = 0; b < NUM_MIXBINS; b++) {
+        float ein = 0.0f, eout = 0.0f;
         for (i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
             double v = mixbins[b][i], o, c;
+            o = to_float(s_gp.x[GP_MIXBUF + b * NUM_SAMPLES_PER_FRAME + i]);
+            ein += (float)(v * v);
+            eout += (float)(o * o);
             if (b >= GP_OUTPUTS) {
                 s_cost.sends += v * v;
                 continue;
             }
-            o = to_float(s_gp.x[GP_MIXBUF + b * NUM_SAMPLES_PER_FRAME + i]);
             c = o - v;
             s_cost.dry += v * v;
             s_cost.out += o * o;
             s_cost.added += c * c;
         }
+        /* the menu's meters: 1500 frames a second, so 1/750 is half a second */
+        s_energy_in[b] += (ein / NUM_SAMPLES_PER_FRAME - s_energy_in[b]) / 750.0f;
+        s_energy_out[b] += (eout / NUM_SAMPLES_PER_FRAME - s_energy_out[b]) / 750.0f;
+    }
     cost_report(t1);
     if (s_gp.err) {
         if (s_gp.err == 44)
@@ -405,6 +539,16 @@ int apu_gp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRA
         s_cur = NULL;
         sends_copy(d, NULL);
         return 0;
+    }
+    if (qatomic_read(&s_bypass)) {
+        /* A/B: the chain ran, its output unused. The mix goes on as the
+         * VP made it, as with DirectSound's empty chain. */
+        static uint32_t dry[GP_SENDS_WORDS];
+        for (i = 0; i < (int)GP_SENDS_WORDS; i++)
+            dry[i] = to_word(mixbins[GP_SENDS_FROM + i / NUM_SAMPLES_PER_FRAME]
+                                    [i % NUM_SAMPLES_PER_FRAME]);
+        sends_copy(d, dry);
+        return 1;
     }
     sends_copy(d, &s_gp.x[GP_MIXBUF + GP_SENDS_FROM * NUM_SAMPLES_PER_FRAME]);
     for (b = 0; b < NUM_MIXBINS; b++)

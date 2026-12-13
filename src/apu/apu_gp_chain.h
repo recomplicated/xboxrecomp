@@ -221,6 +221,10 @@ typedef struct apu_gp_chain {
     uint32_t words;
     uint64_t hash;              /* apu_gp_hash() of those words */
     void (*run)(dsp_t *s);
+    /* Each effect's state, for the menu: X address and words, in pairs
+     * (from the image's table). 0 and NULL: not described. */
+    int effects;
+    const uint16_t *effect_state;
 } apu_gp_chain;
 
 void apu_gp_register(const apu_gp_chain *chains, int count);
