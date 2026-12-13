@@ -44,7 +44,7 @@ static uint32_t s_vblanks;
 static uint64_t s_now_ns;
 uint32_t xbox_VblankCount(void) { return s_vblanks; }
 uint64_t xbox_HostNowNs(void) { return s_now_ns; }
-/* The software-method trap (RECOMP_PGRAPH_TRAP): never raised here. */
+/* The software-method trap: never raised here. */
 int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
 void xbox_Nv2aPgraphTrapWait(void) { }
 void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param) { (void)method; (void)param; }

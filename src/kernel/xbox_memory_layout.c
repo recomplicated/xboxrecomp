@@ -125,14 +125,13 @@ static void *g_contig_memory = NULL;
 static void *g_nv2a_memory = NULL;
 static HANDLE g_nv2a_section;   /* set when the aperture is a section view */
 
-/* Software-method traps with their page writes decoded (pgraph_write_veh):
- * RECOMP_PGRAPH_TRAP=1, unless RECOMP_PGRAPH_DECODE=0 asks for the
- * single-step path. */
+/* Software-method traps have their page writes decoded (pgraph_write_veh),
+ * unless RECOMP_PGRAPH_DECODE=0 asks for the single-step path. */
 static int pgraph_decode_wanted(void)
 {
-    const char *t = getenv("RECOMP_PGRAPH_TRAP"), *d = getenv("RECOMP_PGRAPH_DECODE");
+    const char *d = getenv("RECOMP_PGRAPH_DECODE");
 
-    return t && *t == '1' && !(d && *d == '0');
+    return !(d && *d == '0');
 }
 
 /* MCPX southbridge register span: APU 0xFE800000 through NIC 0xFEF00000. */
@@ -1435,7 +1434,7 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
     return (volatile uint32_t *)((char *)g_nv2a_memory + offset);
 }
 
-/* Software-method traps (RECOMP_PGRAPH_TRAP=1).
+/* Software-method traps.
  *
  * D3D marks some pushbuffer points with a NO_OPERATION carrying a value. The
  * GPU stops there (measured on a console): it latches the method and value
@@ -1752,11 +1751,10 @@ int xbox_Nv2aVblankLatch(void)
 
 static void pgraph_trap_init(void)
 {
-    const char *e = getenv("RECOMP_PGRAPH_TRAP");
     DWORD old;
     LONG on = 0;
 
-    if (e && *e == '1' && g_nv2a_memory) {
+    if (g_nv2a_memory) {
         g_pgraph_page = (char *)g_nv2a_memory + PGRAPH_PAGE;
         InitializeCriticalSection(&g_pgraph_cs);
         if (g_nv2a_section)

@@ -5884,7 +5884,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          * wakes D3D's far-fence wait (nv2a_pb_set_wake_event); the rest stay
          * no-ops.
          *
-         * With RECOMP_PGRAPH_TRAP=1 the GPU traps it as the console does:
+         * The GPU traps it as the console does:
          * the method and value are latched, the graphics interrupt raised,
          * and this thread stops until the title's handler lets it go on.
          * XDK 3925 needs it: its flips are queued by that handler. */

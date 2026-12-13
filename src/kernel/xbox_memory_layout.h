@@ -177,7 +177,7 @@ int xbox_Nv2aMirrorCounter(uint32_t device_ptr_va,
 /* A word of the NV2A register file (offset from the register base); NULL until
  * the aperture is mapped. */
 volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset);
-/* Software-method traps (RECOMP_PGRAPH_TRAP=1, Windows only): the pushbuffer
+/* Software-method traps (Windows only): the pushbuffer
  * executor latches a NO_OPERATION with a value into PGRAPH's trap registers
  * and raises the graphics interrupt, as the GPU does, and the title's own
  * handler runs it. Raise returns 0 when traps are off; then nothing was

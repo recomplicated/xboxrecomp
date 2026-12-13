@@ -1005,7 +1005,7 @@ enum {
     XBOX_IRQ_VBLANK,
     XBOX_IRQ_APU,
     XBOX_IRQ_OHCI,
-    XBOX_IRQ_PGRAPH,        /* a software-method trap (RECOMP_PGRAPH_TRAP) */
+    XBOX_IRQ_PGRAPH,        /* a software-method trap */
     XBOX_IRQ_LINES
 };
 /* The routine the holder runs for a line: it finds the connected ISR and

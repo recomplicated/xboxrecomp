@@ -1,5 +1,5 @@
 /*
- * Software-method traps (RECOMP_PGRAPH_TRAP=1).
+ * Software-method traps.
  *
  * The pushbuffer executor latches a NO_OPERATION carrying a value into
  * PGRAPH's trap registers and raises the graphics interrupt, and the title's
@@ -9,9 +9,7 @@
  * on the synthetic XBE from tools/conformance, with a second thread playing
  * the title's handler. No title and no game files.
  *
- * One process per mode, because the switches are read once:
- *
- *   on        RECOMP_PGRAPH_TRAP=1. What the console's GPU does (measured):
+ * What the console's GPU does (measured):
  *     1. The raise latches the method and value, sets PGRAPH_INTR's error
  *        bit and NSOURCE 2, and closes PGRAPH_FIFO itself.
  *     2. Acknowledging PGRAPH_INTR does not start the GPU: the wait ends
@@ -25,7 +23,7 @@
  *        the handler left it.
  *     5. There is no timeout: 300 ms with the FIFO closed, still waiting.
  *     6. The flip indices in PGRAPH_SURFACE.
- *   off       No switch: nothing is latched, and the page stays writable.
+ * Traps need the Windows page handler; elsewhere they stay off.
  */
 #include "kernel.h"
 #include "xbox_memory_layout.h"
@@ -275,44 +273,15 @@ static void run_on(void)
     run_flip();
 }
 
-static void run_off(void)
-{
-    check(xbox_Nv2aPgraphTrapOn() == 0, "traps are off");
-    *reg(PGRAPH_INTR_EN) = INTR_ERROR;      /* a plain write: page writable */
-    check(*reg(PGRAPH_INTR_EN) == INTR_ERROR, "the PGRAPH page is plain memory");
-    check(xbox_Nv2aPgraphRaise(TRAP_ADDR, TRAP_DATA) == 0, "the raise returns 0");
-    check(*reg(PGRAPH_TRAPPED_ADDR) == 0 && *reg(PGRAPH_INTR) == 0, "and latches nothing");
-    xbox_Nv2aFlipMethod(0x0124, 1);
-    check(*reg(PGRAPH_SURFACE) == 0 && xbox_Nv2aFlipStall() == -1,
-          "the flip indices are not kept");
-}
-
 #endif
-
-static void set_env(const char *name, const char *value)
-{
-#ifdef _WIN32
-    _putenv_s(name, value);
-#else
-    setenv(name, value, 1);
-#endif
-}
 
 int main(int argc, char **argv)
 {
-    const char *mode = argc > 1 ? argv[1] : "on";
-    const char *path = argc > 2 ? argv[2] : "tools/conformance/test.xbe";
+    const char *path = argc > 1 ? argv[1] : "tools/conformance/test.xbe";
     size_t xbe_len = 0;
     unsigned char *xbe;
 
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (strcmp(mode, "on") && strcmp(mode, "off")) {
-        printf("unknown mode '%s'\n", mode);
-        return 2;
-    }
-    if (strcmp(mode, "off"))
-        set_env("RECOMP_PGRAPH_TRAP", "1");
-
     xbe = load_file(path, &xbe_len);
     if (!xbe) {
         printf("cannot read %s -- run: python tools/conformance/mkxbe.py\n", path);
@@ -322,13 +291,8 @@ int main(int argc, char **argv)
         puts("xbox_MemoryLayoutInit failed");
         return 2;
     }
-    printf("mode: %s\n", mode);
-
 #ifdef _WIN32
-    if (!strcmp(mode, "on"))
-        run_on();
-    else
-        run_off();
+    run_on();
 #else
     /* Traps need the Windows page handler; elsewhere they stay off. */
     check(xbox_Nv2aPgraphTrapOn() == 0, "traps are off on this host");
