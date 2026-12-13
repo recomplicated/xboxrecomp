@@ -982,7 +982,7 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
     int16_t period[MIXER_FRAME_SAMPLES][2];
     int16_t extra[MIXER_FRAME_SAMPLES][2];
 
-    if ((d->ep_frame_div + 1) % 8) {
+    if ((d->ep_frame_div + 1) % FRAMES_PER_PERIOD) {
         return;
     }
 
@@ -1109,7 +1109,7 @@ static void pace_watch_stall(MCPXAPUState *d, int q, int high, int64_t now_us)
  * first call) restarts from now instead of rendering the backlog in a burst. */
 int64_t mcpx_apu_pace_step(MCPXAPUState *d, int64_t now_us)
 {
-    if (d->ep_frame_div % 8 == 0) {
+    if (d->ep_frame_div % FRAMES_PER_PERIOD == 0) {
         int span = EP_FRAME_US;
         if (xa2_is_active()) {
             int q    = xa2_queued_samples();
@@ -1120,7 +1120,7 @@ int64_t mcpx_apu_pace_step(MCPXAPUState *d, int64_t now_us)
             if (!d->pace_stalled) {
                 if (q >= high) {
                     d->pace_full_asks++;
-                    return EP_FRAME_US / 8;
+                    return EP_FRAME_US / FRAMES_PER_PERIOD;
                 }
                 if (q < low / 2)
                     span = 0;
@@ -1147,9 +1147,9 @@ int64_t mcpx_apu_pace_step(MCPXAPUState *d, int64_t now_us)
  * the span, eight of them exactly one span. */
 void mcpx_apu_pace_frame_rendered(MCPXAPUState *d, int frame)
 {
-    int k = frame % 8;
-    d->next_frame_time_us += (int64_t)(k + 1) * d->pace_span_us / 8
-                           - (int64_t)k * d->pace_span_us / 8;
+    int64_t k = frame % FRAMES_PER_PERIOD, span = d->pace_span_us;
+    d->next_frame_time_us += (k + 1) * span / FRAMES_PER_PERIOD
+                           - k * span / FRAMES_PER_PERIOD;
 }
 
 static void throttle(MCPXAPUState *d)

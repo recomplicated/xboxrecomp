@@ -2445,7 +2445,7 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
         int16_t isamp[NUM_SAMPLES_PER_FRAME * 2];
         src_float_to_short_array((float *)d->vp.sample_buf, isamp,
                                  NUM_SAMPLES_PER_FRAME * 2);
-        int off = (d->ep_frame_div % 8) * NUM_SAMPLES_PER_FRAME;
+        int off = (d->ep_frame_div % FRAMES_PER_PERIOD) * NUM_SAMPLES_PER_FRAME;
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
             d->monitor.frame_buf[off + i][0] += isamp[2 * i];
             d->monitor.frame_buf[off + i][1] += isamp[2 * i + 1];

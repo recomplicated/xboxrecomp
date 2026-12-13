@@ -333,6 +333,7 @@
 #define MCPX_HW_MAX_3D_VOICES 64
 
 #define NUM_SAMPLES_PER_FRAME 32
+#define FRAMES_PER_PERIOD 8     /* frames in a 256-sample EP period */
 #define NUM_MIXBINS 32
 
 #define ADPCM_SAMPLES_PER_BLOCK 64 // FIXME: Should be 65? Check interpolation

@@ -416,7 +416,7 @@ static bool device_drain(int64_t now_us, int64_t stall_from, int64_t stall_us,
 static bool render_frame(MCPXAPUState *d)
 {
     int div0 = d->ep_frame_div;
-    bool period_end = div0 % 8 == 7;
+    bool period_end = div0 % FRAMES_PER_PERIOD == FRAMES_PER_PERIOD - 1;
 
     if (period_end) {
         for (int i = 0; i < PERIOD; i++) {
@@ -655,10 +655,10 @@ static void frame_pacing_run(int granule, struct frame_pacing *r)
     if (!d) { failures++; return; }
     memset(r, 0, sizeof(*r));
     r->minq = 1 << 30;
-    while (frames < 8 * 1000) {
+    while (frames < FRAMES_PER_PERIOD * 1000) {
         for (;;) {                           /* throttle */
             r->underruns += device_drain(now, 1LL << 60, 0, granule);
-            if (d->ep_frame_div % 8 == 0 && now > 300000) {
+            if (d->ep_frame_div % FRAMES_PER_PERIOD == 0 && now > 300000) {
                 int q = xa2_queued_samples() / PERIOD;
                 if (q < r->minq) r->minq = q;
                 if (q > r->maxq) r->maxq = q;
@@ -724,7 +724,7 @@ static void frame_pacing_stall_case(void)
             if (device_drain(now, stall_from, stall_us, 512)
                     && now >= stall_from + stall_us)
                 after_underruns++;
-            if (d->ep_frame_div % 8 == 0 && now >= stall_from + stall_us + 300000) {
+            if (d->ep_frame_div % FRAMES_PER_PERIOD == 0 && now >= stall_from + stall_us + 300000) {
                 int q = xa2_queued_samples() / PERIOD;
                 if (q < minq) minq = q;
                 if (q > maxq) maxq = q;
