@@ -5131,6 +5131,7 @@ static void tex_stage_method(uint32_t method, uint32_t param)
  * walks nothing, leaves DMA_GET behind PUT and the PFB flush unacknowledged.
  * Both run on the ack thread, so the state needs no lock. */
 static XboxFlipHold s_flip_hold;
+static void flip_increments_feed(void);
 static uint32_t s_vbl_count;        /* the vblank count last seen to move */
 static uint64_t s_vbl_moved_ns;
 /* The vblank count when the walk that reaches a FLIP_STALL began, which is
@@ -5224,9 +5225,44 @@ int nv2a_pb_exec_flip_poll(void)
 
     if (!s_flip_hold.held)
         return 0;
+    flip_increments_feed();
     now = xbox_HostNowNs();
     c = flip_clock(now, &ok);
     return xbox_FlipHoldPoll(&s_flip_hold, c, now, ok);
+}
+
+/* The title's PGRAPH_INCREMENT count (xbox_Nv2aPgraphIncrements), handed
+ * over by the trap code when traps are on: a FLIP_STALL then waits for the
+ * title's release (nv2a_flip_hold.h). RECOMP_FLIP_INCREMENT=0 keeps the
+ * vblank count's release. */
+static uint32_t (*s_flip_incs)(void);
+static int s_flip_inc_gate;
+
+void nv2a_pb_exec_set_increments(uint32_t (*count)(void))
+{
+    const char *e = getenv("RECOMP_FLIP_INCREMENT");
+
+    s_flip_incs = count;            /* counted for the report either way */
+    s_flip_inc_gate = !(e && !strcmp(e, "0"));
+    if (!s_flip_inc_gate)
+        fprintf(stderr, "  [GPU] flips released on the vblank count"
+                " (RECOMP_FLIP_INCREMENT=0)\n");
+}
+
+/* A walk waiting at a FLIP_STALL for the title's release: a millisecond. */
+static void flip_wait_tick(void)
+{
+#if defined(_WIN32)
+    Sleep(1);
+#else
+    usleep(1000);
+#endif
+}
+
+static void flip_increments_feed(void)
+{
+    if (s_flip_incs)
+        xbox_FlipHoldIncrements(&s_flip_hold, s_flip_incs(), s_flip_inc_gate);
 }
 
 /* For the walk, right after a FLIP_STALL: 1 if it armed a hold. */
@@ -5263,11 +5299,14 @@ static void flip_hold_report(void)
         return;
     fprintf(stderr, "[GPU] flip hold: holds %u held_ms %.1f hold_timeouts %u"
             " clock_stops %u iv0 %u iv1 %u iv2 %u iv3 %u nonop %u"
-            " forced %u (to %u) counters_owned %u\n", h->holds,
+            " forced %u (to %u) counters_owned %u; title increments %u%s,"
+            " stalls passed without one %u\n", h->holds,
             h->held_ns / 1e6, h->timeouts, h->clock_stops, h->iv[0], h->iv[1],
             h->iv[2], h->iv[3], h->nonop, h->forced, h->interval_forced,
-            xbox_Nv2aFrameCountersOwned());
+            xbox_Nv2aFrameCountersOwned(), h->incs,
+            h->inc_on ? " (released by them)" : "", h->early);
     h->holds = h->timeouts = h->clock_stops = h->nonop = h->forced = 0;
+    h->early = 0;
     h->iv[0] = h->iv[1] = h->iv[2] = h->iv[3] = 0;
     h->held_ns = 0;
 }
@@ -6030,8 +6069,20 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          * early. */
         if (nv2a_pb_exec_flip_pacing()) {
             extern int nv2a_pb_scan_in_call(void);
+            flip_increments_feed();
             xbox_FlipHoldStall(&s_flip_hold, stall_vbl, stall_ns,
-                               clock_ok && !nv2a_pb_scan_in_call());
+                               s_flip_hold.inc_on
+                               || (clock_ok && !nv2a_pb_scan_in_call()));
+            /* Released by the title: the walk waits here, as the console's
+             * GPU does at FLIP_STALL. The segment scan would otherwise run
+             * the rest of the segment, and a second swap in it reached the
+             * title's handler before the first flip was done. The release
+             * comes from the title's vblank interrupt on the guest CPU,
+             * never from this thread; the hold's 100 ms bound ends it if
+             * none comes. */
+            while (s_flip_hold.held && s_flip_hold.by_inc
+                   && nv2a_pb_exec_flip_poll())
+                flip_wait_tick();
         }
         if (s_capture)
             s_capture->flip();

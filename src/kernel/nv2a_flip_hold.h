@@ -67,10 +67,28 @@ typedef struct {
     uint32_t target;
     uint32_t stall_count;
     uint64_t held_since_ns;
-    /* Statistics, for the [GPU] report; the caller resets them. */
-    uint32_t holds, timeouts, clock_stops, nonop, iv[4], forced;
+    /* The title's own release (xbox_FlipHoldIncrements): its PGRAPH_INCREMENT
+     * writes so far, and how many of them stalls have used. by_inc: the
+     * pending hold waits for one. */
+    int      inc_on;
+    uint32_t incs, inc_used;
+    int      by_inc;
+    /* Statistics, for the [GPU] report; the caller resets them. early: stalls
+     * passed with no increment of the title's to match (by the vblank rule,
+     * or on a timeout). */
+    uint32_t holds, timeouts, clock_stops, nonop, iv[4], forced, early;
     uint64_t held_ns;
 } XboxFlipHold;
+
+/* D3D completes a flip in its vblank interrupt and then writes
+ * PGRAPH_INCREMENT (READ_3D), which lets the console's GPU past FLIP_STALL.
+ * count: the title's writes so far. Once one has come (and on is set), a
+ * FLIP_STALL is held until the next one instead of to the vblank count:
+ * released on the count alone, the GPU could reach the next swap before the
+ * title had completed the previous flip, overfilling D3D's two-entry flip
+ * queue, which then waits for ever on a vblank that has passed. An increment
+ * before its stall lets the stall through; more than one is not banked. */
+void xbox_FlipHoldIncrements(XboxFlipHold *h, uint32_t count, int on);
 
 /* A NO_OPERATION parameter. Returns 1 when it is the swap (software method
  * 1) and was recorded, 0 for anything else, which changes nothing. */

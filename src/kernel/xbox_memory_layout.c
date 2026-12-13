@@ -1742,8 +1742,11 @@ static void pgraph_trap_init(void)
                                                    0, PGRAPH_PAGE, 0x1000);
         /* First, before the title's crash reporter, as for AC'97. */
         if (g_pgraph_acked && AddVectoredExceptionHandler(1, pgraph_write_veh)
-                && VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old))
+                && VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old)) {
+            extern void nv2a_pb_exec_set_increments(uint32_t (*)(void));
             on = 1;
+            nv2a_pb_exec_set_increments(xbox_Nv2aPgraphIncrements);
+        }
         fprintf(stderr, "  [GPU] software-method traps %s\n",
                 !on ? "could not be armed"
                 : g_pgraph_alias ? "on (PGRAPH_INTR write-1-to-clear, writes decoded)"
