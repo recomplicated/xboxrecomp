@@ -3765,6 +3765,7 @@ static void bridge_KeConnectInterrupt(void)
                                                     : vector;
         if (level < XBOX_MAX_VECTORS) {
             g_connected_isr[level] = interrupt_va;
+            BRIDGE_MEM8(interrupt_va + 16) = 1;     /* Connected */
             fprintf(stderr, "  [KERNEL] KeConnectInterrupt: vector 0x%X irql %u"
                             " -> routine 0x%08X context 0x%08X\n",
                     vector, BRIDGE_MEM8(interrupt_va + 12),
@@ -6145,10 +6146,22 @@ static void bridge_KeCancelTimer(void)
 }
 
 /* ── KeDisconnectInterrupt (ordinal 100, 1 arg) */
+/* Returns whether it was connected. The routine is no longer called: a
+ * title that connects another object on the same interrupt afterwards, and
+ * this one again later, gets each in turn. */
 static void bridge_KeDisconnectInterrupt(void)
 {
-    g_eax = (uint32_t)xbox_KeDisconnectInterrupt(
-        (PXBOX_KINTERRUPT)XBOX_TO_NATIVE(STACK_ARG(0)));
+    uint32_t interrupt_va = STACK_ARG(0);
+    uint32_t was = 0;
+
+    if (interrupt_va && bridge_buf_ok(interrupt_va, 44, "KeDisconnectInterrupt")) {
+        was = BRIDGE_MEM8(interrupt_va + 16);
+        BRIDGE_MEM8(interrupt_va + 16) = 0;
+        for (int i = 0; i < XBOX_MAX_VECTORS; i++)
+            if (g_connected_isr[i] == interrupt_va)
+                g_connected_isr[i] = 0;
+    }
+    g_eax = was;
 }
 
 /* ── KeSetBasePriorityThread (ordinal 143, 2 args) */
