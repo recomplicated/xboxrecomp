@@ -24,6 +24,7 @@ ptrdiff_t xbox_GetMemoryOffset(void)
 /* DMA_GET, as the walk publishes it. */
 static volatile uint32_t s_get_reg;
 
+int xbox_Nv2aPgraphTrapOn(void) { return 0; }
 volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
 {
     return offset == 0x800044u ? &s_get_reg : NULL;

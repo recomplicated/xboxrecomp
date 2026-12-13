@@ -326,6 +326,7 @@ static int      s_pend_noninc;
  * that is not what it last wrote means the title moved it, and the walk
  * follows. */
 extern volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset);
+extern int xbox_Nv2aPgraphTrapOn(void);
 #define NV2A_USER_DMA_GET 0x800044u
 static uint32_t s_pub = 0xFFFFFFFFu;
 
@@ -595,10 +596,22 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
     const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
     const uint32_t window_end = 0x80000000u + PB_RAM_BYTES;
     uint32_t words = 0;
+    /* With software-method traps on, the GPU can stop for the title in the
+     * middle of a segment, and the title reads DMA_GET meanwhile: it follows
+     * the walk, as the GPU's does. Left where the segment began, a title
+     * whose frame fills its ring took the ring for consumed at the wrap and
+     * wrote the next frame over commands not read yet. Inside a CALL it
+     * stays at the CALL. */
+    volatile uint32_t *get_reg = NULL;
+
+    if (!in_call && s_exec_enabled > 0 && xbox_Nv2aPgraphTrapOn())
+        get_reg = xbox_Nv2aRegPtr(NV2A_USER_DMA_GET);
 
     while (va < end_va && words < 0x100000u) {
         uint32_t w;
 
+        if (get_reg)
+            *get_reg = va & PB_PHYS_MASK;
         /* The 4 MB bounds are guesses: a pushbuffer near the top of the
          * window ends where the window does, and a target past it (data
          * read as a CALL or JUMP) is not followed. */

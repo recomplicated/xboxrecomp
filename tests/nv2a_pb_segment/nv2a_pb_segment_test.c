@@ -27,16 +27,26 @@ ptrdiff_t xbox_GetMemoryOffset(void)
     return (ptrdiff_t)s_mem - (ptrdiff_t)(WINDOW_END - MEM_BYTES);
 }
 
-volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset) { (void)offset; return NULL; }
+/* DMA_GET as the title reads it, and whether software-method traps are on. */
+static volatile uint32_t s_get_reg;
+static int s_trap_on;
+volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
+{
+    return offset == 0x800044u ? &s_get_reg : NULL;
+}
+int xbox_Nv2aPgraphTrapOn(void) { return s_trap_on; }
 volatile long g_guest_guard_waiting;
 void guest_guard_poll(void) {}
 
 static int s_n;
 static uint32_t s_last_method, s_last_param;
+static uint32_t s_get_seen[64];           /* DMA_GET at each method executed */
 
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 {
     (void)subch;
+    if (s_n < 64)
+        s_get_seen[s_n] = s_get_reg;
     s_n++;
     s_last_method = method;
     s_last_param = param;
@@ -204,6 +214,38 @@ int main(void)
         put(seg, 0x40000000u | hdr(2, 1, 0x1800));
         nv2a_pb_scan_segment(seg, seg + 12);
         CHECK(s_run_words == 130 && s_n == n0 + 6 && s_last_param == 10);
+    }
+
+    /* With traps on the GPU can stop for the title in the middle of a
+     * segment, so DMA_GET follows the walk: at each method it is the address
+     * of the command being read, and the CALL's while its subroutine runs. A
+     * title that reads GET where the segment began takes the whole ring for
+     * consumed and writes the next frame over commands not read yet. With
+     * traps off GET is left to the caller, as before. */
+    {
+        const uint32_t seg = WINDOW_END - 0x3000u, sub = WINDOW_END - 0x2000u;
+        const uint32_t phys = seg & 0x0FFFFFFCu;
+        int n0;
+
+        put(seg, hdr(1, 0, 0x0100)); put(seg + 4, 0);
+        put(seg + 8, sub | 2u);                            /* CALL sub */
+        put(seg + 12, hdr(1, 0, 0x0104)); put(seg + 16, 9);
+        put(sub, hdr(1, 0, 0x0200)); put(sub + 4, 5);
+        put(sub + 8, 0x00020000u);                         /* RETURN */
+
+        s_trap_on = 1;
+        s_get_reg = 0xDEAD0000u;
+        n0 = s_n;
+        CHECK(n0 <= 60);
+        nv2a_pb_scan_segment(seg, seg + 20);
+        CHECK(s_get_seen[n0] == phys);
+        CHECK(s_get_seen[n0 + 1] == phys + 8);
+        CHECK(s_get_seen[n0 + 2] == phys + 12);
+
+        s_trap_on = 0;
+        s_get_reg = 0xDEAD0000u;
+        nv2a_pb_scan_segment(seg, seg + 20);
+        CHECK(s_get_reg == 0xDEAD0000u);
     }
 
     if (!s_fail)
