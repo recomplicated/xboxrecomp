@@ -70,8 +70,8 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws);
 /* For a host renderer presenting to the window itself: the HWND (NULL until
  * the window exists), and a switch that stops the window drawing guest
  * memory; it still pumps messages and updates the title bar. The toolkit's own
- * says 2 until it presents: the window draws, but not with D3D11, which would
- * keep it for itself; then 3, and it draws the video overlay too. */
+ * says 2 until it presents: the window draws, with GDI; then 3, and it draws
+ * the video overlay too. */
 void *xbox_FramebufferWindowHandle(void);
 void  xbox_FramebufferWindowSetExternal(int on);
 /* A function key pressed in the window, on its thread: nonzero if it was the

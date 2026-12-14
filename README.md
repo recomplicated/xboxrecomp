@@ -1134,8 +1134,7 @@ below was looked at twice.*
   written in Morton order, so SSX 3's shadow maps sample correctly. A clear
   covers the clear rect alone, as xemu does —
   *[@koenhendriks](https://github.com/koenhendriks)* (#212)
-- **A scalable Windows window, fullscreen, and an opt-in D3D11 presenter**
-  (`RECOMP_D3D_PRESENT=1`, `RECOMP_PRESENT_VSYNC`). Closing the window exits
+- **A scalable Windows window and fullscreen.** Closing the window exits
   through the exit hook —
   *[@koenhendriks](https://github.com/koenhendriks)* (#215)
 - **PVIDEO overlay scanout.** Bink's Xbox player draws through the NV2A

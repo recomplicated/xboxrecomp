@@ -633,10 +633,9 @@ tools and the tests draw without a window.
   `immediate` or `0`: all at once. What the driver lacks becomes `fifo`, or
   `mailbox` for `immediate`.
 - **Until the first flip** the window draws guest memory, with GDI
-  (`xbox_FramebufferWindowSetExternal(2)`): a D3D11 swap chain would keep the
-  window for itself. If Vulkan cannot use it, then or later, that is said and the
-  process ends. A window closed with `RECOMP_CLOSE_KEEPS_RUNNING=1` only ends the
-  pictures.
+  (`xbox_FramebufferWindowSetExternal(2)`). If Vulkan cannot use it, then or
+  later, that is said and the process ends. A window closed with
+  `RECOMP_CLOSE_KEEPS_RUNNING=1` only ends the pictures.
 - **The performance panel** ([below](#the-panel)) is drawn over the picture by the
   same thread. It is drawn again twice a second when no
   picture comes, and at once when F10 changes it.

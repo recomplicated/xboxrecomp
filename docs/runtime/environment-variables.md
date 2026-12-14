@@ -147,9 +147,8 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_FULLSCREEN` | off | Starts fullscreen (Win32 and SDL presenters). | `fb_present.c`, `fb_present_sdl.c` |
 | `RECOMP_HEADLESS` | off | No window and a dummy audio driver. | `fb_present_sdl.c`, `apu_sdl2.c` |
 | `RECOMP_CLOSE_KEEPS_RUNNING=1` | off | Closing the window only closes it instead of exiting the process. | `fb_present.c` |
-| `RECOMP_D3D_PRESENT` | off | Presents through a D3D11 swap chain. | `gpu_present.c` |
-| `RECOMP_PRESENT_VSYNC` | on | `0` turns vsync off. In the Vulkan window also `fifo` (the default), `mailbox`, `adaptive` or `immediate` ([which](../technical/nv2a-vulkan.md#the-window)). | `gpu_present.c`, `fb_present_sdl.c`, `nv2a_vk_present.c` |
-| `RECOMP_PRESENT_FILTER` | default | Sampler filter for the D3D11 and Vulkan presents. | `gpu_present.c`, `nv2a_vk_present.c` |
+| `RECOMP_PRESENT_VSYNC` | on | `0` turns vsync off. In the Vulkan window also `fifo` (the default), `mailbox`, `adaptive` or `immediate` ([which](../technical/nv2a-vulkan.md#the-window)). | `fb_present_sdl.c`, `nv2a_vk_present.c` |
+| `RECOMP_PRESENT_FILTER` | default | Sampler filter for the Vulkan present. | `nv2a_vk_present.c` |
 | `RECOMP_VIDEO_WIDESCREEN=1` | off | Advertises the widescreen EEPROM flag to the title. This does not resize the host window or renderer output. | `kernel_xbox.c` |
 | `RECOMP_VIDEO_480P=1` | off | Advertises the 480p EEPROM flag to the title. This does not change host presentation by itself. | `kernel_xbox.c` |
 | `RECOMP_VIDEO=<letters>` | off | Adds dashboard video flags: `w` widescreen, `l` letterbox, `p` 480p, `h` 720p, `i` 1080i. Like the two above, the title only reads them. Either variable set (`RECOMP_VIDEO=0` too) overrides the Vulkan renderer's widescreen setting, which is on by default. | `kernel_xbox.c` |

@@ -11,8 +11,6 @@
  * whatever the guest actually wrote, so the fewer stages between guest memory
  * and the screen the better -- and it must keep working while the D3D8 layer
  * is busy with something else, such as the FMV player's own window.
- * RECOMP_D3D_PRESENT=1 shows the same frames through a D3D11 swap chain of
- * the window's own instead (gpu_present.c): scaled on the GPU, vsync-paced.
  *
  * The window opens at RECOMP_WINDOW_SCALE times the frame (default 2, made
  * smaller until it fits the desktop) and can be resized; the frame is
@@ -38,7 +36,6 @@
  * is the thing that receives the keys, so that is what has to remember
  * them. */
 #include "keyboard.h"   /* src/input */
-#include "gpu_present.h"
 #include "recomp_exit_hook.h"   /* src/platform */
 #include <stdbool.h>
 #include "pvideo_scanout.h"
@@ -297,8 +294,8 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws)
 }
 
 /* Alt+Enter / F11: borderless fullscreen on the window's monitor, and back.
- * (DXGI's own Alt+Enter, exclusive mode at the frame's 640x480, is off --
- * gpu_present.c; both presenters letterbox to any size.) */
+ * (Not DXGI exclusive mode at the frame's 640x480: the window letterboxes
+ * to any size.) */
 static volatile LONG s_full;
 #define WM_FB_FULLSCREEN (WM_APP + 1)   /* wParam: 1 fullscreen, 0 windowed */
 
@@ -526,8 +523,8 @@ int xbox_FramebufferDumpBmp(const char *path)
     return 0;
 }
 
-/* GDI: the frame letterboxed into the client area, like the D3D11
- * presenter; the borders are cleared when the size changes. */
+/* GDI: the frame letterboxed into the client area;
+ * the borders are cleared when the size changes. */
 static void gdi_blit(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
 {
     static LONG lw, lh;
@@ -553,15 +550,6 @@ static void gdi_blit(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
                   s_rgb, bi, DIB_RGB_COLORS, SRCCOPY);
 }
 
-/* The converted frame in s_rgb, on screen: D3D11 when it is up (which waits
- * for vsync, so returns 1 when the loop is already paced), else GDI. */
-static int fb_show(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
-{
-    if (gpu_present_active())
-        return gpu_present_frame(s_rgb);
-    gdi_blit(hwnd, hdc, bi);
-    return 0;
-}
 
 static DWORD WINAPI fb_thread(LPVOID unused)
 {
@@ -643,12 +631,9 @@ static DWORD WINAPI fb_thread(LPVOID unused)
 
     fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u)\n",
             s_fb_width, s_fb_height);
-    if (gpu_present_enabled() && !s_fb_external)
-        gpu_present_init(hwnd, s_fb_width, s_fb_height);
 
     while (InterlockedCompareExchange(&s_fb_running, 1, 1)) {
         MSG msg;
-        int paced = 0;
         LONG external;
         while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
@@ -664,7 +649,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
              * next flip lands mid-blit. */
             if (!fb_pinned)
                 xbox_FramebufferOverlay(s_rgb);
-            paced = fb_show(hwnd, hdc, &bi);
+            gdi_blit(hwnd, hdc, &bi);
         } else if (s_fb_va && s_fb_pitch && s_rgb) {
             /* No flip yet, or pinned with RECOMP_FB_VA: read guest memory as
              * before, which is also what a title that never flips needs. */
@@ -673,7 +658,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
             fb_convert(src, s_fb_pitch / s_fb_width);
             if (!fb_pinned)
                 xbox_FramebufferOverlay(s_rgb);
-            paced = fb_show(hwnd, hdc, &bi);
+            gdi_blit(hwnd, hdc, &bi);
         }
         {
             /* One dump a few seconds in, so the title has had time to render
@@ -713,11 +698,9 @@ static DWORD WINAPI fb_thread(LPVOID unused)
                 t0 = now; f0 = f;
             }
         }
-        if (!paced)
-            Sleep(16);                  /* D3D11's Present waited for vsync */
+        Sleep(16);
     }
 
-    gpu_present_shutdown();
     s_fb_hwnd = NULL;
     ReleaseDC(hwnd, hdc);
     DestroyWindow(hwnd);
