@@ -1581,7 +1581,7 @@ static void bridge_NtQueryVirtualMemory(void)
     uint32_t base_va = STACK_ARG(0);
     uint32_t info_va = STACK_ARG(1);
     uint32_t page_base = base_va & ~0xFFFu;
-    uint32_t region_size;               /* mem2 */
+    uint32_t region_size;
 
     if (!info_va) {
         g_eax = 0xC000000Du;               /* STATUS_INVALID_PARAMETER */
@@ -1699,7 +1699,7 @@ static void bridge_free_guest_pages(uint32_t base_ptr, uint32_t size_ptr,
     static unsigned long decommits, releases, refused;
     static uint64_t decommit_bytes;
     uint32_t base, size, page_base, end, left;
-    uint32_t mapped = XBOX_HEAP_TOP;    /* mem2: the heap's end, either model */
+    uint32_t mapped = XBOX_HEAP_TOP;    /* the heap's end */
 
     if (!base_ptr || !size_ptr || !bridge_va_mapped(base_ptr, 4)
             || !bridge_va_mapped(size_ptr, 4)) {
@@ -8020,7 +8020,7 @@ static int ke_event_header(uint32_t guest_va, int *type)
         return 0;
     if (guest_va >= 0x04000000u && (guest_va < 0x80000000u || guest_va >= 0x84000000u)
             && !xbox_mem2_arena_has(guest_va, 16))
-        return 0;                                  /* mem2: or the arena */
+        return 0;                                  /* RAM, the window or the arena */
     hdr = BRIDGE_MEM32(guest_va);
     if (((hdr & 0xFFu) != 0 && (hdr & 0xFFu) != 1) || ((hdr >> 16) & 0xFFu) != 4)
         return 0;

@@ -136,7 +136,7 @@ NTSTATUS __stdcall xbox_MmQueryStatistics(PXBOX_MM_STATISTICS MemoryStatistics)
     memset(MemoryStatistics, 0, sizeof(XBOX_MM_STATISTICS));
     MemoryStatistics->Length = sizeof(XBOX_MM_STATISTICS);
 
-    /* mem2: RAM less what the console would be using. Titles
+    /* RAM less what the console would be using. Titles
      * throttle on this figure; the arena absorbs what they allocate past it. */
     used = xbox_ConsoleRamUsedBytes();
     MemoryStatistics->TotalPhysicalPages = (ULONG)(ram / 4096);

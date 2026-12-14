@@ -1808,8 +1808,8 @@ uint32_t g_xbox_image_hi = 0;
  * the title asks (the [MEM] report names it). */
 static uint32_t g_image_bytes, g_image_preload_bytes;
 
-/* Toolkit region placement (xbox_memory_layout.h). The initial values are the
- * small-image layout; xbox_MemoryLayoutInit recomputes them from the image. */
+/* Toolkit region placement (xbox_memory_layout.h). Placeholders until
+ * xbox_mem2_place puts the region at the foot of the arena. */
 uint32_t g_xbox_region_base = XBOX_REGION_MIN;
 uint32_t g_xbox_stack_base  = XBOX_REGION_MIN + XBOX_REGION_STACK_OFF;
 uint32_t g_xbox_stack_size  = 8u * 1024 * 1024;
@@ -2088,7 +2088,7 @@ static int peek_readable(uint32_t va)
 {
     struct { const void *mapped; uint32_t base; uint64_t size; } win[] = {
         { g_memory_base,   XBOX_BASE_ADDRESS, (uint64_t)g_memory_size },
-        { g_memory_base,   g_xbox_arena_base,                 /* mem2 */
+        { g_memory_base,   g_xbox_arena_base,                 /* arena */
           (uint64_t)g_xbox_heap_top - g_xbox_arena_base },
         { g_contig_memory, XBOX_CONTIG_BASE,  XBOX_CONTIG_SIZE },
         { g_nv2a_memory,   XBOX_NV2A_BASE,    XBOX_NV2A_SIZE },
@@ -3742,7 +3742,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
             }
             fprintf(stderr, "  Tiled aperture: %u MB at Xbox VA 0x%08X"
                     " (aliases the contiguous window)\n",
-                    (unsigned)(g_memory_size / (1024 * 1024)),
+                    (unsigned)(tiled_size / (1024 * 1024)),
                     XBOX_TILED_BASE);
         } else {
             fprintf(stderr, "  WARNING: tiled aperture at 0x%08X failed"
@@ -4230,16 +4230,12 @@ void xbox_FreeThreadStack(uint32_t stack_top)
  * Some buffers have to be below 16 MB because the GPU addresses them with a
  * 24-bit offset. XDK D3D's EndVisibilityTest allocates its report pages with
  * MmAllocateContiguousMemoryEx(0x1000, 0, 0xFFFFFF, ...), the first time each
- * page of 256 tests is used. The console kernel fills contiguous memory from
- * the top, so low memory is still free when that call comes. This arena fills
- * it from the bottom, so a few minutes into one title the low 16 MB was full (26 MB
- * in use, all of it starting at 0). Every report-page call failed, 700 to 1,900
- * times a run, EndVisibilityTest returned E_OUTOFMEMORY, and
- * GetVisibilityTestResult read its results through a NULL page.
- *
- * The window is filled from the top now, as the console fills it, and the
- * reserve stays for a window that has filled all the way down. A request
- * whose range ends below 16 MB can use it; any other request skips it. */
+ * page of 256 tests is used. The window is filled from the top, as the console
+ * fills it, so low memory is usually still free then; the reserve is for a
+ * window that has filled all the way down. When a title's low 16 MB was full,
+ * every report-page call failed, EndVisibilityTest returned E_OUTOFMEMORY and
+ * GetVisibilityTestResult read its results through a NULL page. A request
+ * whose range ends below 16 MB can use the reserve; any other skips it. */
 #define CONTIG_LOW_RESERVE_START ((15u << 20) / CONTIG_PAGE)
 #define CONTIG_LOW_RESERVE_END   ((16u << 20) / CONTIG_PAGE)
 
@@ -4387,7 +4383,7 @@ uint32_t xbox_ContiguousAllocEx(uint32_t size, uint32_t alignment,
 
     contig_lock();
     if (lo_page < g_contig_first_free) lo_page = g_contig_first_free;
-    /* The highest run that fits, as the console's kernel chooses (mem2). Low
+    /* The highest run that fits, as the console's kernel chooses. Low
      * memory stays free for the requests that must be there and for blocks a
      * title places itself. */
     p = limit >= n ? (limit - n) & ~(align_pages - 1) : 0;
@@ -4544,13 +4540,9 @@ uint32_t xbox_ContiguousBlockSize(uint32_t va)
     return result;
 }
 
-/* High-water mark of the window: everything below it was, at some point,
- * memory a MmAllocateContiguousMemory call returned.
- *
- * Lets a caller holding a physical address decide whether it names contiguous
- * memory this runtime allocated. The pushbuffer executor needs exactly that:
- * a surface offset is physical, and only the window makes it addressable.
- * Never decreases, so a freed-and-reused texture stays addressable. */
+/* The contiguous window's host views, for guest_guard.c: the window, the
+ * tiled aperture over it and its size, and a view at no guest address made
+ * here. 0 when the window is not a section view at its own address. */
 int xbox_ContiguousViews(void **window, void **tiled, size_t *tiled_bytes,
                          void **spare, size_t *bytes)
 {
@@ -4607,9 +4599,9 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
     /* Enforce minimum allocation size.
      * The Xbox D3D8 code sometimes computes resource sizes from GPU
      * capabilities that return 0 (since we don't have real NV2A hardware),
-     * resulting in zero-size allocations. With a bump allocator, these all
-     * return the same address, causing overlapping structures. Enforce a
-     * minimum of 4096 bytes so each allocation gets its own memory. */
+     * resulting in zero-size allocations, which would otherwise all get the
+     * same address. Enforce a minimum of 16 bytes so each allocation gets
+     * its own memory. */
     if (size < 16) size = 16;
 
     /* Reuse a freed block first. Without this the heap only ever grows: Halo's
@@ -4777,9 +4769,4 @@ void xbox_HeapFree(uint32_t xbox_va)
         return;
     }
     ReleaseSRWLockExclusive(&g_heap_lock);
-}
-
-HANDLE xbox_GetMappingHandle(void)
-{
-    return g_mapping_handle;
 }

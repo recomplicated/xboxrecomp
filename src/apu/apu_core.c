@@ -67,9 +67,9 @@ void mcpx_debug_end_frame(void) {}
  * IRQ handling (stubbed - no PCI bus in standalone)
  * ============================================================ */
 
-/* Physical addresses, resolved much as the other bus masters here do it
- * (dma_resolve in nv2a_pb_exec.c, bus_resolve in usb/ohci.c), but in an
- * order of the APU's own.
+/* Physical addresses, resolved as the other bus masters here do it
+ * (dma_resolve_offset in nv2a_pb_exec.c, bus_resolve in usb/ohci.c), plus the
+ * console's wrap above the arena.
  *
  * DirectSound builds its voice, SGE and notifier structures in
  * MmAllocateContiguousMemory and hands the APU their physical addresses.

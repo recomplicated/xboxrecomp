@@ -23,7 +23,6 @@
  *
  * Freed memory is always given back, there are no RAM mirrors, and the
  * contiguous window is filled from the top, as the console's kernel fills it.
- * The hooks in the layout and device files are marked "mem2".
  *
  * docs/technical/memory-experiment.md has the background and the findings.
  */

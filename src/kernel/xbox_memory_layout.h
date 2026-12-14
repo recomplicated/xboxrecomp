@@ -7,16 +7,17 @@
  * per game. Section addresses are parsed dynamically from the XBE header
  * at runtime, so this module works with ANY Xbox game.
  *
- * On Windows, we:
- * 1. Create a 64MB file mapping (CreateFileMapping)
- * 2. Map the base view + 28 mirror views at 64MB intervals
- * 3. Parse the XBE section table and copy sections to their Xbox VAs
- * 4. Set up simulated stack, heap, TIB, and kernel data area
+ * The layout:
+ * 1. RAM is a section (CreateFileMapping) mapped at guest 0, so other
+ *    views can show the same pages (the tiled aperture, the image's
+ *    physical numbers).
+ * 2. The XBE's sections are copied to their Xbox VAs.
+ * 3. The arena above RAM holds the toolkit region, the main stack and the
+ *    heap (memory model 2, xbox_mem2.c); the contiguous window at
+ *    0x80000000 has storage of its own.
+ * 4. The device apertures, the TIB and the kernel data area are set up.
  *
- * The mirror views ensure Xbox RAM wrapping works correctly: the Xbox
- * memory controller uses a 26-bit address bus, so ALL addresses wrap
- * modulo 64MB. File mapping views backed by the same section give us
- * true aliases where writes at one address are visible at all mirrors.
+ * There are no RAM mirrors: the console has none in virtual address space.
  */
 
 #ifndef XBOX_MEMORY_LAYOUT_H
@@ -47,11 +48,10 @@ extern "C" {
  * xbox_SetTotalRam() before xbox_MemoryLayoutInit(); see g_xbox_total_ram. */
 #define XBOX_TOTAL_RAM          (64 * 1024 * 1024)  /* 64 MB (default) */
 #define XBOX_DEVKIT_RAM         (128 * 1024 * 1024) /* 128 MB (debug kit) */
-#define XBOX_GPU_RESERVED       (4 * 1024 * 1024)   /* ~4 MB for GPU */
 
-/* Actual mapped RAM for this run. Defaults to XBOX_TOTAL_RAM; a title with a
- * devkit build calls xbox_SetTotalRam(XBOX_DEVKIT_RAM) before init. Heap top and
- * mirror stride derive from this, not from the compile-time constant. */
+/* RAM for this run. Defaults to XBOX_TOTAL_RAM; a title with a devkit build
+ * calls xbox_SetTotalRam(XBOX_DEVKIT_RAM) before init. The arena starts
+ * here, and the console usage report measures against it. */
 extern size_t g_xbox_total_ram;
 
 /* How much guest address space to map, when that must exceed RAM.
@@ -113,8 +113,8 @@ void xbox_SetTotalRam(size_t bytes);
 /**
  * Initialize the Xbox memory layout.
  *
- * Reserves the virtual address range 0x00010000 through 0x0076F000
- * and maps the XBE sections to their expected addresses:
+ * Maps RAM, the arena above it and the device windows, and copies the
+ * XBE sections to their expected addresses:
  * - .rdata: copied from XBE, read-only
  * - .data: initialized portion copied from XBE, BSS zeroed
  *
@@ -156,8 +156,8 @@ void xbox_SetDisplayFramebuffer(uint32_t fb_va, uint32_t pitch);
 /* Read it back: 0 until the title sets a mode. Pitch is optional. */
 uint32_t xbox_GetDisplayFramebuffer(uint32_t *pitch);
 
-/* Allocate from the contiguous (physical-mirror) arena. Returns a guest VA
- * below 256 MB, or 0 when the arena is exhausted. */
+/* Allocate from the contiguous window. Returns a guest VA from
+ * XBOX_CONTIG_BASE, or 0 when the window is exhausted. */
 uint32_t xbox_ContiguousAlloc(uint32_t size, uint32_t alignment);
 /* The same, constrained to physical addresses [phys_lo, phys_hi] (inclusive),
  * as MmAllocateContiguousMemoryEx asks. Alignment is rounded up to a page and
@@ -240,9 +240,8 @@ void xbox_WatchInit(void);
  *  These are kernel exports that are DATA, not functions. The game reads
  *  their thunk entries and dereferences them to access the data. */
 /* Runtime, not a constant: the toolkit's own guest-side structures (this one,
- * the fake TIB/TLS data and the main stack) live in a region that starts above
- * the title image -- see g_xbox_region_base below. 0x00740000 for any image
- * that ends below 0x00700000. */
+ * the fake TIB/TLS data and the main stack) live in the toolkit region at the
+ * foot of the arena -- see g_xbox_region_base below. */
 #define XBOX_KERNEL_DATA_BASE   (g_xbox_region_base + XBOX_REGION_KDATA_OFF)
 #define XBOX_KERNEL_DATA_SIZE   4096   /* 4 KB - plenty for all data exports */
 
@@ -332,17 +331,10 @@ typedef union RecompXmm {
 
 /* The toolkit region: scratch structures, then the main stack, then the heap.
  *
- * These used to be fixed -- scratch at 0x00700000, stack at 0x00780000, heap
- * at 0x00F80000 -- which is right only while the title's image ends below
- * 0x00700000. A title whose 70-odd sections run past 0x03000000 had the
- * stack, the kernel data exports and the heap inside its .data/BSS, and the
- * first zeroed heap allocation wiped its globals.
- *
- * xbox_MemoryLayoutInit now places the region at the first 64 KB boundary
- * above the highest loaded section, never below 0x00700000, so a title that
- * fit before sees exactly the old addresses. Offsets inside the region are
- * the old ones relative to 0x00700000. Valid once xbox_MemoryLayoutInit has
- * loaded the sections; nothing reads them earlier. */
+ * xbox_mem2_place puts it at the foot of the arena, above RAM, so it never
+ * shares pages with the title's image whatever the image's size. Valid once
+ * xbox_MemoryLayoutInit has placed the arena; XBOX_REGION_MIN is only the
+ * value before that. */
 #define XBOX_REGION_MIN         0x00700000u
 #define XBOX_REGION_KDATA_OFF   0x00040000u  /* kernel data exports */
 #define XBOX_REGION_TLS_OFF     0x00060000u  /* fake TLS structure (fs:[0x28]) */
@@ -353,12 +345,11 @@ extern uint32_t g_xbox_region_base;
 extern uint32_t g_xbox_stack_base;
 extern uint32_t g_xbox_stack_size;
 
-/* 8 MB, unless that would leave less than 16 MB of heap -- then it shrinks,
- * to no less than 1 MB (hardware gives the main thread the XBE's stack
+/* 8 MB, in the arena (hardware gives the main thread the XBE's stack
  * commit, typically 64 KB). */
 #define XBOX_STACK_SIZE     g_xbox_stack_size
 
-/** Base VA of the stack area (above last XBE section). */
+/** Base VA of the main stack, in the toolkit region. */
 /* Where the fake TIB lives -- the linear address fs: is based at.
  *
  * Deliberately not 0. The TIB used to sit on page zero, because the lifter
@@ -420,7 +411,7 @@ extern RECOMP_TLS uint32_t g_fs_base;
  * adding it changes nothing for them.
  */
 #define XBOX_WORKER_STACK_SIZE   (256 * 1024)
-#define XBOX_WORKER_STACK_BASE   XBOX_STACK_BASE             /* 0x00780000 for small images */
+#define XBOX_WORKER_STACK_BASE   XBOX_STACK_BASE
 #define XBOX_WORKER_STACK_COUNT  16                          /* 4 MB total */
 #define XBOX_WORKER_STACK_END    (XBOX_WORKER_STACK_BASE + \
                                   XBOX_WORKER_STACK_SIZE * XBOX_WORKER_STACK_COUNT)
@@ -434,7 +425,7 @@ extern RECOMP_TLS uint32_t g_fs_base;
  * ================================================================ */
 
 /** Base VA of the dynamic heap area (above stack). */
-#define XBOX_HEAP_BASE      (XBOX_STACK_BASE + XBOX_STACK_SIZE)  /* 0x00F80000 for small images */
+#define XBOX_HEAP_BASE      (XBOX_STACK_BASE + XBOX_STACK_SIZE)
 
 /** Exclusive top of the dynamic heap: the end of RAM for this run. Runtime,
  *  not a macro, because RAM size is now configurable (retail 64 MB vs devkit
@@ -457,19 +448,16 @@ extern RECOMP_TLS uint32_t g_fs_base;
                              (uint32_t)(g_xbox_map_size ? g_xbox_map_size \
                                                         : g_xbox_total_ram))
 
-/** No static mirror/guard region. */
-#define XBOX_MIRROR_SIZE    0
-#define XBOX_GUARD_SIZE     0
-
 /** The guest range above RAM the layout holds, in RAM-sized slices (1.75 GB
  *  at 64 MB): where the RAM mirrors were mapped until memory model 2. The
  *  console has none (kernel lab v8); the slices are held, never mapped. */
 #define XBOX_NUM_MIRRORS    28
 
-/* Tiled / write-combined aperture. The NV2A shows physical RAM again here, and
- * titles render through it: physical page P is at XBOX_TILED_BASE + P. Aliases
- * the RAM mapping rather than getting its own storage, because a title writes a
- * surface through the tiled address and reads it back through the normal one. */
+/* Tiled / write-combined aperture. The NV2A shows physical memory again here,
+ * and titles render through it: physical page P is at XBOX_TILED_BASE + P. A
+ * view of the contiguous window rather than storage of its own, because a
+ * title writes a surface through the tiled address and reads it back through
+ * the window. */
 #define XBOX_TILED_BASE     0xF0000000u
 
 /**
@@ -501,12 +489,6 @@ void xbox_HeapNoteCommit(uint32_t va, uint32_t size, int commit);
  */
 uint32_t xbox_HeapBlockSize(uint32_t xbox_va);
 
-/**
- * Get the file mapping handle for the Xbox memory region.
- * Used by the VEH handler to map additional mirror views on demand.
- * Returns NULL if file mapping is not available.
- */
-HANDLE xbox_GetMappingHandle(void);
 
 #ifdef __cplusplus
 }

@@ -10,7 +10,7 @@ All 371 ordinals are routed: every export now has either a per-ordinal `bridge_*
 |------|-----|---------|
 | `kernel.h` | 829 | Master public header — all types, constants, and function prototypes |
 | `xbox_memory_layout.h` | 204 | Memory layout constants and API |
-| `xbox_memory_layout.c` | 534 | Memory mapping (CreateFileMapping + 28 mirror views) |
+| `xbox_memory_layout.c` | 534 | Memory mapping (RAM, the arena, the device windows), heap, contiguous window |
 | `kernel_bridge.c` | 8,390 | Core dispatcher — thunk table, ICALL resolution, all 371 per-ordinal bridges, kernel data exports |
 | `kernel_file.c` | 834 | File I/O — NtCreateFile, NtReadFile, path translation |
 | `kernel_thread.c` | 344 | Threading — PsCreateSystemThreadEx, thread priorities |
@@ -28,46 +28,36 @@ All 371 ordinals are routed: every export now has either a per-ordinal `bridge_*
 
 ## Memory Layout
 
-The Xbox has 64 MB of unified RAM. We reproduce the exact address layout using `CreateFileMapping` + `MapViewOfFileEx`:
+The Xbox has 64 MB of unified RAM. RAM is a section (`CreateFileMapping`)
+mapped at guest 0 with `MapViewOfFileEx`, so other views can show the same
+pages. The XBE's sections are copied to their own addresses in it. Above RAM
+is the arena (memory model 2, `xbox_mem2.c`), guest address space with host
+storage of its own:
 
 ```
 Xbox VA Range          Purpose                  Size
 ─────────────────────────────────────────────────────
-0x00010000-0x00010BCC  XBE header               ~3 KB
-0x00011000-0x002BBFFF  .text (code)             2.73 MB
-0x0036B7C0-0x003B2363  .rdata (constants)       283 KB
-0x003B2360-0x0076FFFF  .data (globals + BSS)    3.8 MB
-R+0x00000              RW data copy             256 KB
+0x00010000-...         XBE header and sections  the image
+R = end of RAM         toolkit region (arena foot)
 R+0x40000              Kernel data exports      128 KB
 R+0x60000              TLS area                 64 KB
 R+0x80000              Stack (8 MB, grows down) 8 MB
-R+0x880000-0x03FFFFFF  Heap (bump allocator)    rest of RAM
+R+0x880000-heap top    Heap                     to 256 MB, less the image's numbers
+0x80000000             contiguous window        64 MB, storage of its own
 ```
 
-`R` is the toolkit region base, `g_xbox_region_base`: the first 64 KB
-boundary above the highest loaded section, and never below `0x00700000`.
-An image that ends below `0x00700000` gets the addresses above
-(`R = 0x00700000`, kernel data at `0x00740000`). A larger image moves the
-whole region above it. The stack shrinks, down to 1 MB, when a full 8 MB
-would leave less than 16 MB of heap.
+`R` is the toolkit region base, `g_xbox_region_base`. The top of the arena is
+a second view of RAM from 0 to the end of the image: the image's physical
+numbers. Docs: `docs/technical/memory-layout.md`,
+`docs/technical/memory-experiment.md`.
 
 ### Why CreateFileMapping?
 
-The Xbox has **mirror regions** — the same physical memory appears at multiple virtual addresses (26-bit address bus wrapping). `CreateFileMapping` gives us true aliases where writes through one address are instantly visible at all mirrors. `VirtualAlloc` would give separate copies.
-
-We create 28 mirror views covering 1.75 GB of address space:
-
-```c
-// The core mapping
-HANDLE h = CreateFileMapping(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 64*1024*1024, NULL);
-
-// Primary view at Xbox base (0x10000000 on host)
-MapViewOfFileEx(h, FILE_MAP_ALL_ACCESS, 0, 0, XBOX_TOTAL_RAM, target_base);
-
-// Mirror views every 64 MB
-for (int i = 1; i < 28; i++)
-    MapViewOfFileEx(h, FILE_MAP_ALL_ACCESS, 0, 0, XBOX_TOTAL_RAM, target_base + i * 64MB);
-```
+A section can be mapped more than once, and every view shows the same bytes:
+the tiled aperture (a view of the contiguous window's section) and the
+image's physical numbers (a view of RAM's) rely on it. `VirtualAlloc` would
+give separate copies. There are no RAM mirrors: the console has none in
+virtual address space.
 
 ### Global State
 
@@ -92,11 +82,10 @@ void xbox_MemoryLayoutShutdown(void);
 void     *xbox_GetMemoryBase(void);    // Native pointer to Xbox VA 0
 ptrdiff_t xbox_GetMemoryOffset(void);  // g_xbox_mem_offset value
 BOOL      xbox_IsXboxAddress(uintptr_t address);
-HANDLE    xbox_GetMappingHandle(void); // For creating additional mirror views
 
-// Heap (bump allocator, no free)
+// Heap (in the arena; freed blocks are reused)
 uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
-void     xbox_HeapFree(uint32_t xbox_va);  // No-op currently
+void     xbox_HeapFree(uint32_t xbox_va);
 ```
 
 ### Customizing for Your Game
