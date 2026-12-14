@@ -1,8 +1,9 @@
 # One render back-end interface
 
-Status: being built on branch `one-backend`, 2026-12-14. Stages A to E done
-and checked (see [As built](#as-built)); F waits on a question; G not started.
-No game has run on the branch.
+Status: being built on branch `one-backend`, 2026-12-14. Stages A to F done
+and checked (see [As built](#as-built)); G not started. The nine games booted
+on stages A to E (35 s each, and one recorded route each); none has run
+with F.
 
 The pushbuffer executor (`src/kernel/nv2a_pb_exec.c`) decodes what a title
 asks the GPU to do. Something then has to draw it and show it. Today that
@@ -51,8 +52,8 @@ input, audio and rumble services. It is started by
 | D3D11 swap chain, from guest memory (`gpu_present.c`) | `RECOMP_D3D_PRESENT=1` | As above; skipped once a back end has the window |
 | The Vulkan renderer's swap chain on the same window (`nv2a_vk_present.c`) | `RECOMP_NV2A_VK=1` | Every game we build |
 
-At each flip the executor still tells the window where the frame buffer is
-(`xbox_FramebufferWindowSet`, `SetAA`, `FrameStats`), whoever shows it.
+At each flip the executor told the window where the frame buffer is
+(`xbox_FramebufferWindowSet`, `SetAA`, `FrameStats`), whoever showed it.
 
 ## What was measured
 
@@ -187,11 +188,34 @@ No behaviour changes here. `RECOMP_NV2A_VK_COPYBACK` stays as it is.
 ### 5. Showing the picture
 
 - **`RECOMP_D3D_PRESENT` and `gpu_present.c` go.** Nothing reaches them.
-- **The executor stops driving the window.** `xbox_FramebufferWindowSet`,
-  `SetAA`, `FrameStats` and `Present` move out of the flip into the
-  software back end's `flip` (it returns 0 and hands the window its
-  frame). The executor's flip is then: `flip()`, the flip dump, the frame
-  counters.
+- **The executor stops driving the window.** It tells the host about the
+  picture through one call with no platform types, and the host decides
+  (decided 2026-12-14, the user; it replaces the first plan, where the
+  software back end's `flip` handed the window its frame):
+
+      typedef struct {
+          uint32_t va, pitch;   /* the finished frame in guest memory; va 0: none */
+          uint32_t aa_sy;       /* 1 or 2; 0 keeps the last */
+          uint32_t format;      /* the surface's colour format; 0 keeps the last */
+          uint32_t draws;       /* in this frame, for the title bar */
+          int      shown;       /* the back end has put it on screen itself */
+      } HostFrame;
+      void xbox_HostFrameDone(const HostFrame *f);     /* once per flip */
+      void xbox_HostFrameDrawing(const HostFrame *f);  /* a surface drawn into */
+
+  The flip calls `xbox_HostFrameDone` once, right after the back end's
+  `flip()`, with `shown` from its return. `shown` 0: the host's window
+  shows the frame from guest memory; 1: the host only notes where it is.
+  No back end calls the window for this, and the software back end has no
+  window code: its `flip` is absent, so the frame is not shown by it.
+  `xbox_HostFrameDrawing` keeps the window's start where it was in time:
+  at a clear (the executor passes the surface only before the first flip,
+  so a clear-only intro is shown as it is written) and at `AvSetDisplayMode`.
+  They replace `xbox_FramebufferWindowSet`, `SetAA`, `FrameStats`,
+  `Present`, `Start` and the executor's `nv2a_pb_exec_shown_format()`,
+  which the window read for 16-bit pixels.
+- **Left for a later step on purpose:** the Vulkan presenter still borrows
+  the window's handle for its swap chain.
 - **The Vulkan presenter keeps the hand-off it has**: the host owns the
   window, input, the movie overlay and fullscreen; the presenter takes the
   handle and presents into it. The eight window functions it uses are
@@ -250,7 +274,7 @@ whose replay builds from the same sources as 417fc91b's. The software
 pictures are taken with `RECOMP_RASTER_THREADS=1`: with its threads the CPU
 rasteriser varies a few pixels from run to run on five night-vision
 captures (9 to 21 pixels, the same exe four times, four pictures), which
-is older than this work. Every stage A to E passed all three: test-all
+is older than this work. Every stage A to F passed all three: test-all
 92 projects, 0 failures (B's `nv2a_vk` once its include path was fixed in
 the commit); 60 of 60 captures the same; 60 of 60 software pictures the
 same.
@@ -309,16 +333,25 @@ own depth and stencil buffers (`zbuf_clear`, `stencil_clear`) still note
 clears whatever back end draws; they cost a flag each and are section 2's
 later work.
 
-**F, not built: a question.** Section 5 has the software back end's `flip`
-hand the window its frame, and the executor's flip only call `flip()`. But
-the Vulkan renderer's `flip` returns 0 when it has no window and copies
-back always (tools, tests, a closed window): today the executor then puts
-guest memory in the toolkit's window. If the executor stops doing that,
-either the Vulkan renderer calls the window itself in that case (the host's
-present service allows it) or `flip`'s 0 keeps meaning "the executor shows
-guest memory", which leaves the executor driving the window. The design
-does not say which; nor whether the window start on a clear-only frame
-(`show_cleared_surface`) moves too.
+**F.** Built as section 5 now says (the user's decision of 2026-12-14:
+`flip` returning 0 keeps meaning "the host shows guest memory", told to the
+host through one call). `HostFrame`, `xbox_HostFrameDone` and
+`xbox_HostFrameDrawing` are in `src/video/video_player.h`; both windows
+(`fb_present.c`, and `fb_present_sdl.c` for POSIX) implement them, and the
+old setters, `Present`, `Start` and `nv2a_pb_exec_shown_format()` are gone
+from the header and the executor (internal to each window now). Who calls:
+the executor's flip (`xbox_HostFrameDone`, once per flip, `va` 0 when the
+title has no surface yet), its clear (`xbox_HostFrameDrawing`, with the
+surface only before the first flip) and `AvSetDisplayMode` in
+`kernel_bridge.c` (`xbox_HostFrameDrawing`, format and AA 0: not known
+there). `nv2a-replay` takes the shown surface from the same two calls. The
+tests that stood in for the window take the two calls instead
+(`NV2A_STUBS_OWN_HOST_FRAME` replaces `_OWN_START` and `_OWN_PRESENT`); new
+checks: the present-sync test sees a frame its back end showed reach the
+host as `shown` and not be copied, and the `fb_present` test shows an
+X1R5G5B5 picture from the format the call carries. Not done: the SDL window
+was syntax-checked with gcc only (no SDL on this machine), not built or run;
+no game has run with stage F.
 
 ## Not in this work
 

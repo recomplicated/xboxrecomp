@@ -35,6 +35,7 @@
 #include "platform/host_time.h"
 #include "apu/apu_stats.h"
 #include "recomp_icall_feedback.h"
+#include "../video/video_player.h"   /* HostFrame */
 #include <stdio.h>
 /* stdlib.h is load-bearing, not tidiness. Without it C89 implicit declaration
  * makes malloc return `int`, so bridge_spawn_thread truncated its heap pointer
@@ -2703,8 +2704,7 @@ static void bridge_AvSetDisplayMode(void)
         /* Point the framebuffer window at whatever the title just set, and
          * start it on the first display mode -- before that there is nothing
          * to show and no pitch to interpret it with. */
-        extern void xbox_FramebufferWindowSet(uint32_t, uint32_t);
-        extern void xbox_FramebufferWindowStart(void);
+        HostFrame f;
         uint32_t fb_va = fb;
 
         /* AvSetDisplayMode reports the scanout address the way the CRTC wants
@@ -2718,8 +2718,12 @@ static void bridge_AvSetDisplayMode(void)
         if (fb_va && fb_va < XBOX_CONTIG_SIZE)
             fb_va = XBOX_CONTIG_BASE + fb_va;
 
-        xbox_FramebufferWindowSet(fb_va, pitch);
-        xbox_FramebufferWindowStart();
+        /* Neither the surface format nor anti-aliasing is known here: 0
+         * keeps what the host last had. */
+        memset(&f, 0, sizeof f);
+        f.va = fb_va;
+        f.pitch = pitch;
+        xbox_HostFrameDrawing(&f);
 
         /* Record the resolved address, not the physical one the title passed.
          * Every reader of this wants to read guest memory with it, and the

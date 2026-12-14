@@ -39,6 +39,7 @@
 #include "recomp_exit_hook.h"   /* src/platform */
 #include <stdbool.h>
 #include "pvideo_scanout.h"
+#include "video_player.h"
 #include "../nv2a/nv2a_mmio_hook.h"
 #include "../kernel/guest_guard.h"
 
@@ -159,13 +160,13 @@ int xbox_FramebufferOverlayState(void)
     return held;
 }
 
-/* A 16-bit picture is X1R5G5B5 when the executor drew it so (surface formats
- * 1 and 2, Fable's front buffer), otherwise R5G6B5. */
-extern uint32_t nv2a_pb_exec_shown_format(void);   /* nv2a_pb_exec.c */
+/* A 16-bit picture is X1R5G5B5 when it was drawn so (surface formats 1 and
+ * 2), otherwise R5G6B5. The format comes with each HostFrame. */
+static volatile uint32_t s_fb_format;
 
 static int fb_x555(void)
 {
-    uint32_t f = nv2a_pb_exec_shown_format();
+    uint32_t f = s_fb_format;
 
     return f == 1 || f == 2;
 }
@@ -185,7 +186,7 @@ static uint32_t fb_rgb16(uint16_t v, int x555)
     return (r << 16) | (g << 8) | b;
 }
 
-void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch)
+static void fb_set(uint32_t fb_va, uint32_t pitch)
 {
     /* RECOMP_FB_VA pins the window to one guest address instead of following
      * whichever surface is being drawn into. A black window cannot distinguish
@@ -203,13 +204,8 @@ void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch)
  * everything else (2x1 included). Only the pushbuffer executor knows it. */
 static uint32_t s_fb_aa_sy = 1;
 
-void xbox_FramebufferWindowSetAA(uint32_t sy)
-{
-    s_fb_aa_sy = sy ? sy : 1;
-}
-
-/* Called by the pushbuffer executor when the title flips. */
-void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
+/* A copy of the frame the title finished, for the window's thread. */
+static void fb_present(uint32_t fb_va, uint32_t pitch)
 {
     const uint8_t *src;
     LONG next;
@@ -287,7 +283,7 @@ void xbox_FramebufferWindowSetTitle(const uint16_t *name, int max_chars)
         s_title[i] = 0;
 }
 
-void xbox_FramebufferWindowFrameStats(uint32_t draws)
+static void fb_frame_stats(uint32_t draws)
 {
     InterlockedIncrement(&s_flips);
     InterlockedExchange(&s_frame_draws, (LONG)draws);
@@ -748,7 +744,7 @@ int xbox_FramebufferWindowFullscreen(int on)
     return (int)s_full;
 }
 
-void xbox_FramebufferWindowStart(void)
+static void fb_start(void)
 {
     HANDLE th;
 
@@ -761,6 +757,32 @@ void xbox_FramebufferWindowStart(void)
         CloseHandle(th);
     else
         InterlockedExchange(&s_fb_running, 0);
+}
+
+static void fb_take(const HostFrame *f)
+{
+    if (f->format)
+        s_fb_format = f->format;
+    if (f->aa_sy)
+        s_fb_aa_sy = f->aa_sy;
+    fb_set(f->va, f->pitch);
+}
+
+void xbox_HostFrameDone(const HostFrame *f)
+{
+    fb_frame_stats(f->draws);
+    if (!f->va)
+        return;
+    fb_take(f);
+    if (!f->shown)
+        fb_present(f->va, f->pitch);
+}
+
+void xbox_HostFrameDrawing(const HostFrame *f)
+{
+    if (f->va)
+        fb_take(f);
+    fb_start();
 }
 
 #endif /* _WIN32: POSIX hosts get the SDL2 window in fb_present_sdl.c */

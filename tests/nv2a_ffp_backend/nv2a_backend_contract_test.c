@@ -27,7 +27,7 @@ enum {
     ORDER_FLIP,
 };
 
-#define NV2A_STUBS_OWN_PRESENT
+#define NV2A_STUBS_OWN_HOST_FRAME
 #include "../common/nv2a_exec_stubs.h"
 
 static void append_order(unsigned value)
@@ -37,10 +37,15 @@ static void append_order(unsigned value)
         s_order[s_order_count++] = value;
 }
 
-void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch)
+void xbox_HostFrameDrawing(const HostFrame *f) { (void)f; }
+
+/* A frame the host shows from guest memory, as its window would. */
+void xbox_HostFrameDone(const HostFrame *f)
 {
-    CHECK(va == COLOR_AT);
-    CHECK(pitch == 64);
+    if (!f->va || f->shown)
+        return;
+    CHECK(f->va == COLOR_AT);
+    CHECK(f->pitch == 64);
     append_order(ORDER_PRESENT);
 }
 

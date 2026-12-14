@@ -24,18 +24,19 @@ static unsigned s_present_count, s_windows;
     fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); s_fail = 1; \
 } } while (0)
 
-#define NV2A_STUBS_OWN_START
-#define NV2A_STUBS_OWN_PRESENT
+#define NV2A_STUBS_OWN_HOST_FRAME
 #include "../common/nv2a_exec_stubs.h"
-void xbox_FramebufferWindowStart(void) { s_windows++; }
+void xbox_HostFrameDrawing(const HostFrame *f) { (void)f; s_windows++; }
 
-void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch)
+/* A frame the host shows from guest memory, as its window would. */
+void xbox_HostFrameDone(const HostFrame *f)
 {
-    (void)pitch;
+    if (!f->va || f->shown)
+        return;
     s_present_count++;
-    s_presented_va = va;
-    if (va <= MEM_BYTES - sizeof(uint32_t))
-        memcpy(&s_presented_pixel, s_mem + va, sizeof(uint32_t));
+    s_presented_va = f->va;
+    if (f->va <= MEM_BYTES - sizeof(uint32_t))
+        memcpy(&s_presented_pixel, s_mem + f->va, sizeof(uint32_t));
 }
 
 /* Clears, its pixels put into memory as a host renderer's copy would. */

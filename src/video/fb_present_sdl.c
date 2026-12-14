@@ -17,7 +17,7 @@
  * with RECOMP_HEADLESS=1, no display, or SDL video failing, the guest runs
  * on the calling thread exactly as before.
  *
- * Frames come from the executor's flip (xbox_FramebufferWindowPresent, on
+ * Frames come from the flip (xbox_HostFrameDone with a frame not shown, on
  * the executor's thread). The flip copies the finished surface into a free
  * slot of three and publishes it with an index swap under a mutex held for a
  * few instructions, so the executor never waits for the window and the
@@ -75,6 +75,7 @@ static Uint32          s_frame_event;        /* wakes the main loop */
 static volatile int    s_wake_pending;
 static volatile int    s_in_present;         /* executor inside Present */
 static volatile uint32_t s_fb_va, s_fb_pitch; /* AvSetDisplayMode surface */
+static volatile uint32_t s_fb_format;         /* the shown surface's, HostFrame */
 
 /* Counted at the flip, read once a second for the title bar. */
 static uint64_t s_flips;
@@ -87,19 +88,12 @@ static uint64_t now_ms(void)
     return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull;
 }
 
-void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch)
+static void fb_set(uint32_t fb_va, uint32_t pitch)
 {
     s_fb_va = fb_va;
     if (pitch)
         s_fb_pitch = pitch;
 }
-
-/* ponytail: the SDL window shows the surface unscaled; 2x2 anti-aliased
- * surfaces (#162) come through at twice the height until it honours this. */
-void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
-
-/* The window is opened by xbox_HostWindowMain, on the main thread. */
-void xbox_FramebufferWindowStart(void) {}
 
 /* The back slot is filled: make it the ready one. An unshown ready frame is
  * overwritten (dropped), never waited for. */
@@ -151,8 +145,7 @@ static void present_copy(uint32_t fb_va, uint32_t pitch)
     {
         /* The texture is R5G6B5: an X1R5G5B5 picture (surface formats 1
          * and 2) is widened to it, green's low bit copied from its top. */
-        extern uint32_t nv2a_pb_exec_shown_format(void);   /* nv2a_pb_exec.c */
-        uint32_t f = nv2a_pb_exec_shown_format();
+        uint32_t f = s_fb_format;
 
         if (bpp == 2 && (f == 1 || f == 2)) {
             uint16_t *p = (uint16_t *)s->px;
@@ -166,8 +159,8 @@ static void present_copy(uint32_t fb_va, uint32_t pitch)
     publish(bpp);
 }
 
-/* Called by the pushbuffer executor when the title flips. */
-void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
+/* A copy of the frame the title finished, for the main thread. */
+static void fb_present(uint32_t fb_va, uint32_t pitch)
 {
     /* Dekker-style handshake with the close path: each side stores its own
      * flag and then loads the other's, all seq_cst, so either the window sees
@@ -217,10 +210,31 @@ void xbox_FramebufferWindowSetTitle(const uint16_t *name, int max_chars)
     }
 }
 
-void xbox_FramebufferWindowFrameStats(uint32_t draws)
+/* ponytail: the SDL window shows the surface unscaled; 2x2 anti-aliased
+ * surfaces (#162) come through at twice the height, aa_sy unused. */
+static void fb_take(const HostFrame *f)
+{
+    if (f->format)
+        s_fb_format = f->format;
+    fb_set(f->va, f->pitch);
+}
+
+void xbox_HostFrameDone(const HostFrame *f)
 {
     __atomic_add_fetch(&s_flips, 1, __ATOMIC_RELAXED);
-    __atomic_store_n(&s_frame_draws, draws, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_frame_draws, f->draws, __ATOMIC_RELAXED);
+    if (!f->va)
+        return;
+    fb_take(f);
+    if (!f->shown)
+        fb_present(f->va, f->pitch);
+}
+
+/* The window is opened by xbox_HostWindowMain, on the main thread. */
+void xbox_HostFrameDrawing(const HostFrame *f)
+{
+    if (f->va)
+        fb_take(f);
 }
 
 /* ── The guest thread ─────────────────────────────────────────────────── */

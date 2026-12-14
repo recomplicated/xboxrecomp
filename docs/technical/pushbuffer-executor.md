@@ -248,6 +248,13 @@ program or the fixed function on the CPU, and `nv2a_backend_decode_texture`.
 
 Every call but `memory_freed` comes from the executor's thread, one at a time.
 
+After each flip the executor tells the host the finished frame and whether
+the back end showed it (`xbox_HostFrameDone` in `src/video/video_player.h`);
+the host's window shows it from guest memory when not. A clear tells it the
+surface being drawn (`xbox_HostFrameDrawing`), which opens the window and,
+before the first flip, is what it shows. Neither the executor nor a back end
+calls the window otherwise.
+
 Things a back end should get right. These come from a Direct3D 11 back end
 written against an earlier form of this interface (transformed triangles) for
 one title; that back end is not in this tree, so treat them as advice from one

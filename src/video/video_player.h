@@ -56,17 +56,28 @@ int  xbox_VideoIsPlaying(void);
  * pixels reached the renderer, which a log line cannot give. */
 int  video_dump_frame_bmp(const char *path);
 
-/* Show the guest framebuffer in its own window (RECOMP_FB_WINDOW). Whatever
- * the title renders into guest RAM appears there; nothing else scans it out. */
-void xbox_FramebufferWindowStart(void);
-void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch);
-/* Rows per displayed row: 2 for a 2x2 anti-aliased surface, else 1. */
-void xbox_FramebufferWindowSetAA(uint32_t sy);
+/* A picture in guest memory, as the toolkit tells the host about it. */
+typedef struct {
+    uint32_t va, pitch;   /* where it is; va 0: no picture */
+    uint32_t aa_sy;       /* rows per displayed row: 2 for 2x2 anti-aliasing,
+                           * else 1; 0 keeps the last */
+    uint32_t format;      /* the NV2A surface colour format; 0 keeps the last */
+    uint32_t draws;       /* draws in the frame, for the title bar */
+    int      shown;       /* the renderer has put it on screen itself */
+} HostFrame;
+
+/* Once per flip: the frame the title has finished. Not shown, the host's
+ * window (RECOMP_FB_WINDOW) shows it from guest memory; shown, the host only
+ * notes where it is. */
+void xbox_HostFrameDone(const HostFrame *f);
+/* A surface the title draws into (a clear used it, or a display mode was
+ * set): the window shows it as it is written until the first frame is done,
+ * and opens if it is not open. */
+void xbox_HostFrameDrawing(const HostFrame *f);
 int  xbox_FramebufferDumpBmp(const char *path);
 /* Title bar: "<XBE title> | FPS: n | draws: n". The name is the certificate's
  * UTF-16 title (40 chars max); the stats come from each flip. */
 void xbox_FramebufferWindowSetTitle(const uint16_t *name, int max_chars);
-void xbox_FramebufferWindowFrameStats(uint32_t draws);
 
 /* The host's present service: what a renderer that presents into the window
  * itself (the Vulkan renderer's presenter) may use of it, from here to

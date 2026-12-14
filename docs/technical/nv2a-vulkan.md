@@ -293,7 +293,7 @@ Sections 3, 5 and 6 of the [design](nv2a-vulkan-sync.md), without `touch`
 - **The picture** is not copied to the host: the flip records a copy on the
   card for [the window](#the-window), and the back end's `flip` tells the
   executor so; a back end whose `flip` returns 0 leaves the picture to the
-  toolkit's window, from guest memory.
+  host's window, from guest memory (`xbox_HostFrameDone`).
 - **What reads guest memory itself gets it, with a wait:** textures the card
   cannot make, palettes, vertex arrays in a drawn surface, frame dumps. A capture (`RECOMP_FRAME_CAPTURE`) does not
   ask: what it saves of drawn surfaces is stale with `never` and zero with

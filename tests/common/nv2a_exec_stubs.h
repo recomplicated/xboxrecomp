@@ -5,8 +5,8 @@
  * Before the include, a test may define:
  *   NV2A_STUBS_MEM             the guest memory's base (default: s_mem)
  *   NV2A_STUBS_OWN_PHYS        it defines xbox_mem2_phys_to_guest
- *   NV2A_STUBS_OWN_START       it defines xbox_FramebufferWindowStart
- *   NV2A_STUBS_OWN_PRESENT     it defines xbox_FramebufferWindowPresent
+ *   NV2A_STUBS_OWN_HOST_FRAME  it defines xbox_HostFrameDone and
+ *                              xbox_HostFrameDrawing
  *   NV2A_STUBS_OWN_CLOCK       it defines xbox_VblankCount and xbox_HostNowNs
  *   NV2A_STUBS_OWN_REGS        it defines xbox_Nv2aRegPtr */
 #ifndef NV2A_EXEC_STUBS_H
@@ -14,6 +14,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "../../src/video/video_player.h"   /* HostFrame */
 
 #ifndef NV2A_STUBS_MEM
 #define NV2A_STUBS_MEM s_mem
@@ -35,14 +36,9 @@ int xbox_GuestMapped(uint32_t va, uint32_t bytes)
         || (va >= 0x80000000u && end <= 0x80000000u + 0x04000000u);
 }
 
-void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
-void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
-void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
-#ifndef NV2A_STUBS_OWN_START
-void xbox_FramebufferWindowStart(void) {}
-#endif
-#ifndef NV2A_STUBS_OWN_PRESENT
-void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
+#ifndef NV2A_STUBS_OWN_HOST_FRAME
+void xbox_HostFrameDone(const HostFrame *f) { (void)f; }
+void xbox_HostFrameDrawing(const HostFrame *f) { (void)f; }
 #endif
 
 #ifndef NV2A_STUBS_OWN_CLOCK

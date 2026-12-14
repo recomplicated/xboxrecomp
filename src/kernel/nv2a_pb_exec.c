@@ -47,6 +47,7 @@
 #include "nv2a_backend.h"
 #include "nv2a_backend_services.h"
 #include "nv2a_capture.h"
+#include "../video/video_player.h"   /* HostFrame */
 #if defined(_WIN32)
 #include <windows.h>
 #define NV_TLS __declspec(thread)
@@ -55,9 +56,6 @@
 #endif
 
 extern ptrdiff_t xbox_GetMemoryOffset(void);
-extern void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch);
-extern void xbox_FramebufferWindowSetAA(uint32_t sy);
-extern void xbox_FramebufferWindowStart(void);
 extern uint32_t g_xbox_image_lo, g_xbox_image_hi;
 
 /* Would writing this surface land on the title's own image?
@@ -736,9 +734,6 @@ static uint32_t surface_bpp(void)
     return s_gpu.pitch / s_gpu.clip_w;
 }
 
-/* nv2a_pb_exec_shown_format(), below with the flip count. */
-static void nv2a_pb_exec_shown_is(uint32_t format);
-
 /* A 16-bit colour surface's pixels by its SET_SURFACE_FORMAT colour field:
  * 1 X1R5G5B5 with the top bit 0, 2 the same with it 1, otherwise R5G6B5.
  * Every 16-bit pixel used to be 5:6:5, so Fable's X1R5G5B5 front buffer came
@@ -1119,9 +1114,12 @@ static void surface_swizzle_update(void)
                            &s_swz_mx, &s_swz_my);
 }
 
-/* A surface was cleared: the window shows it until the title flips. */
+/* A surface was cleared: the host shows it until the title flips. */
 static void show_cleared_surface(void)
 {
+    HostFrame f;
+
+    memset(&f, 0, sizeof f);
     /* Show the surface actually being drawn into. A title that double-buffers
      * renders into the back buffer, so following AvSetDisplayMode's address
      * would show the one nothing is writing. */
@@ -1131,9 +1129,10 @@ static void show_cleared_surface(void)
      * shows the buffer being written right now, half a frame at a time; past
      * the first flip the window is repointed at the finished one instead. */
     if (s_gpu.flips == 0) {
-        nv2a_pb_exec_shown_is(s_gpu.format & 0xF);
-        xbox_FramebufferWindowSet(dma_resolve(s_gpu.color_offset), s_gpu.pitch);
-        xbox_FramebufferWindowSetAA(s_gpu.aa_sy > 1.5f ? 2 : 1);
+        f.va = dma_resolve(s_gpu.color_offset);
+        f.pitch = s_gpu.pitch;
+        f.aa_sy = s_gpu.aa_sy > 1.5f ? 2 : 1;
+        f.format = s_gpu.format & 0xF;
     }
 
     /* And open the window, rather than waiting for AvSetDisplayMode to do it.
@@ -1148,7 +1147,7 @@ static void show_cleared_surface(void)
      * Here is the better trigger anyway: this runs when a surface address is
      * known to be real, because a clear just used it. Idempotent and gated on
      * RECOMP_FB_WINDOW, so the cost is one interlocked compare per clear. */
-    xbox_FramebufferWindowStart();
+    xbox_HostFrameDrawing(&f);
 }
 
 /* A back end other than the software one cleared: as for a clear drawn here,
@@ -5035,21 +5034,6 @@ uint32_t nv2a_pb_flip_count(void)
     return *(volatile uint32_t *)&s_gpu.flips;
 }
 
-/* The colour format (SET_SURFACE_FORMAT's field) of the picture handed to the
- * window last, for its 16-bit pixels: 1 and 2 are X1R5G5B5, the rest R5G6B5.
- * Any thread. */
-static volatile uint32_t s_shown_format;
-
-uint32_t nv2a_pb_exec_shown_format(void)
-{
-    return s_shown_format;
-}
-
-static void nv2a_pb_exec_shown_is(uint32_t format)
-{
-    s_shown_format = format;
-}
-
 /* The stall's line in the periodic [GPU] report, then reset. */
 static void flip_stall_report(void)
 {
@@ -5717,7 +5701,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             p.aa_sy = aa_sy;
             shown = s_be->flip(&p);
         }
-        /* Hand the window a copy of the frame just finished.
+        /* Tell the host the frame just finished, and whether the back end
+         * showed it; if not, the host copies it from guest memory now.
          *
          * The buffer the title has finished is the one the last batch drew
          * into, which is what drawn_offset holds and why it exists: by the
@@ -5726,20 +5711,21 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          * clock, is what stops it showing a surface the rasteriser is still
          * writing. */
         {
-            extern void xbox_FramebufferWindowFrameStats(uint32_t);
             static uint32_t draws_at_flip;
-            xbox_FramebufferWindowFrameStats(s_gpu.draws - draws_at_flip);
-            draws_at_flip = s_gpu.draws;
-        }
-        if (done) {
-            extern void xbox_FramebufferWindowPresent(uint32_t, uint32_t);
+            HostFrame f;
 
-            nv2a_pb_exec_shown_is(s_gpu.drawn_offset ? s_gpu.drawn_format
-                                                     : s_gpu.format & 0xF);
-            xbox_FramebufferWindowSet(dma_resolve(done), done_pitch);
-            xbox_FramebufferWindowSetAA(aa_sy);
-            if (!shown)
-                xbox_FramebufferWindowPresent(dma_resolve(done), done_pitch);
+            memset(&f, 0, sizeof f);
+            if (done) {
+                f.va = dma_resolve(done);
+                f.pitch = done_pitch;
+                f.aa_sy = aa_sy;
+                f.format = s_gpu.drawn_offset ? s_gpu.drawn_format
+                                              : s_gpu.format & 0xF;
+            }
+            f.draws = s_gpu.draws - draws_at_flip;
+            f.shown = shown;
+            draws_at_flip = s_gpu.draws;
+            xbox_HostFrameDone(&f);
         }
         }
         {

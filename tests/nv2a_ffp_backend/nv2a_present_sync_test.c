@@ -26,7 +26,7 @@ static Nv2aBackendFixture s_backend;
 
 enum { EVENT_SYNC = 1, EVENT_PRESENT, EVENT_FLIP };
 
-#define NV2A_STUBS_OWN_PRESENT
+#define NV2A_STUBS_OWN_HOST_FRAME
 #define NV2A_STUBS_OWN_CLOCK
 #include "../common/nv2a_exec_stubs.h"
 static uint32_t s_vblanks;
@@ -41,9 +41,19 @@ static void event(unsigned value)
         s_events[s_event_count++] = value;
 }
 
-void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch)
+void xbox_HostFrameDrawing(const HostFrame *f) { (void)f; }
+
+/* A frame the host shows from guest memory, as its window would; one the
+ * back end showed itself is only counted. */
+static unsigned s_shown_by_backend;
+void xbox_HostFrameDone(const HostFrame *f)
 {
-    (void)pitch;
+    uint32_t va = f->va;
+
+    if (va && f->shown)
+        s_shown_by_backend++;
+    if (!va || f->shown)
+        return;
     event(EVENT_PRESENT);
     CHECK(s_present_count < sizeof s_presented / sizeof s_presented[0]);
     CHECK(va <= MEM_BYTES - sizeof(uint32_t));
@@ -213,7 +223,7 @@ int main(int argc, char **argv)
     write_pixel(OLD_PIXEL);
     flip_and_check_dump(argv[1], 2, NEW_PIXEL);
     CHECK(s_event_count == 2 && s_events[0] == EVENT_FLIP && s_events[1] == EVENT_SYNC);
-    CHECK(s_present_count == 0);
+    CHECK(s_present_count == 0 && s_shown_by_backend == 1);
     CHECK(s_flipped.va == FB_ADDR && s_flipped.pitch == 4);
 
     /* Without sync() the dump reads what guest memory holds. */
@@ -236,6 +246,7 @@ int main(int argc, char **argv)
     CHECK(s_present_count == 1 && s_presented[0] == OLD_PIXEL);
     CHECK(s_backend.flips == 0 && s_backend.syncs == 0);
     CHECK(s_backend.thread_mismatches == 0 && s_backend.dropped_events == 0);
+    CHECK(s_shown_by_backend == 1);
 
     if (!s_fail)
         puts("NV2A present synchronization: ok");

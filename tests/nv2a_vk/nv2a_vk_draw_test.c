@@ -63,7 +63,7 @@ static int s_fail;
 
 #define NV2A_STUBS_MEM s_base
 #define NV2A_STUBS_OWN_PHYS
-#define NV2A_STUBS_OWN_PRESENT
+#define NV2A_STUBS_OWN_HOST_FRAME
 #define NV2A_STUBS_OWN_CLOCK
 #define NV2A_STUBS_OWN_REGS
 #include "../common/nv2a_exec_stubs.h"
@@ -84,11 +84,12 @@ int xbox_ContiguousViews(void **window, void **tiled, size_t *tiled_bytes,
     return s_spare != NULL;
 }
 static unsigned s_windowed;                      /* from guest memory */
-void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch)
+void xbox_HostFrameDone(const HostFrame *f)
 {
-    (void)va; (void)pitch;
-    s_windowed++;
+    if (f->va && !f->shown)
+        s_windowed++;
 }
+void xbox_HostFrameDrawing(const HostFrame *f) { (void)f; }
 void recomp_exit_hook_run(const char *why) { (void)why; }
 static volatile unsigned s_vblanks;
 uint32_t xbox_VblankCount(void) { return s_vblanks; }

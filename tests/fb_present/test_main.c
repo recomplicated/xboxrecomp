@@ -20,6 +20,19 @@
 #define FRAME_BYTES (FRAME_PIXELS * 4u)
 #define THREAD_TIMEOUT_MS 5000
 
+/* The flip's call: a finished frame at FRAME_VA that the host is to show. */
+static void frame_done(uint32_t pitch, uint32_t aa_sy, uint32_t format)
+{
+    HostFrame f;
+
+    memset(&f, 0, sizeof f);
+    f.va = FRAME_VA;
+    f.pitch = pitch;
+    f.aa_sy = aa_sy;
+    f.format = format;
+    xbox_HostFrameDone(&f);
+}
+
 typedef void (*recomp_func_t)(void);
 
 static uint8_t *guest;
@@ -86,34 +99,38 @@ static int test_formats_and_gates(void)
     if (fb_copy_presented_frame(output))
         return 0;
     fill32(0x00112233u);
-    xbox_FramebufferWindowPresent(FRAME_VA, 640u * 4u);
+    frame_done(640u * 4u, 1, 0);
     if (!fb_copy_presented_frame(output) || !output_is(0x00112233u))
         return 0;
     if (_putenv_s("RECOMP_FB_VA", "1") != 0)
         return 0;
     fill32(0x00445566u);
-    xbox_FramebufferWindowPresent(FRAME_VA, 640u * 4u);
+    frame_done(640u * 4u, 1, 0);
     if (_putenv_s("RECOMP_FB_VA", "") != 0 ||
         !fb_copy_presented_frame(output) || !output_is(0x00112233u))
         return 0;
     InterlockedExchange(&s_fb_running, 0);
-    xbox_FramebufferWindowPresent(FRAME_VA, 640u * 4u);
+    frame_done(640u * 4u, 1, 0);
     InterlockedExchange(&s_fb_running, 1);
     if (!fb_copy_presented_frame(output) || !output_is(0x00112233u))
         return 0;
 
     for (i = 0; i < FRAME_PIXELS; ++i)
         rgb565[i] = 0xF800u;
-    xbox_FramebufferWindowPresent(FRAME_VA, 640u * 2u);
+    frame_done(640u * 2u, 1, 3);                    /* R5G6B5 */
+    if (!fb_copy_presented_frame(output) || !output_is(0x00FF0000u))
+        return 0;
+    for (i = 0; i < FRAME_PIXELS; ++i)
+        rgb565[i] = 0x7C00u;
+    frame_done(640u * 2u, 1, 1);                    /* X1R5G5B5 */
     if (!fb_copy_presented_frame(output) || !output_is(0x00FF0000u))
         return 0;
 
     for (i = 0; i < FRAME_PIXELS * 4u; ++i)
         wide[i] = (i / 1280u) % 2u == 0 && i % 2u == 0
                     ? 0x00010203u : 0x00AABBCCu;
-    xbox_FramebufferWindowSetAA(2);
-    xbox_FramebufferWindowPresent(FRAME_VA, 640u * 8u);
-    xbox_FramebufferWindowSetAA(1);
+    frame_done(640u * 8u, 2, 0);
+    s_fb_aa_sy = 1;
     return fb_copy_presented_frame(output) && output_is(0x00010203u);
 }
 
@@ -166,7 +183,7 @@ static DWORD WINAPI publish_frame(LPVOID unused)
 {
     (void)unused;
     SetEvent(started);
-    xbox_FramebufferWindowPresent(FRAME_VA, 640u * 4u);
+    frame_done(640u * 4u, 1, 0);
     SetEvent(finished);
     return 0;
 }
@@ -235,7 +252,7 @@ static DWORD WINAPI stress_publish(LPVOID unused)
     (void)unused;
     for (i = 0; i < 200; ++i) {
         fill32(i & 1u ? 0x00112233u : 0x00445566u);
-        xbox_FramebufferWindowPresent(FRAME_VA, 640u * 4u);
+        frame_done(640u * 4u, 1, 0);
     }
     InterlockedExchange(&stress_done, 1);
     return 0;
@@ -247,7 +264,7 @@ static int test_concurrent_frames(void)
     int ok = 1;
 
     fill32(0x00112233u);
-    xbox_FramebufferWindowPresent(FRAME_VA, 640u * 4u);
+    frame_done(640u * 4u, 1, 0);
     thread = CreateThread(NULL, 0, stress_publish, NULL, 0, NULL);
     if (thread == NULL)
         return 0;

@@ -8,6 +8,7 @@
 #include <time.h>
 
 #include "replay.h"
+#include "video/video_player.h"   /* HostFrame */
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -124,11 +125,15 @@ void replay_regs(uint32_t offset, const uint8_t *from, uint32_t bytes)
 
 /* ---- the display: only what was shown is kept -------------------------- */
 
-void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch)
+static void shown_is(const HostFrame *f)
 {
-    g_shown_va = va;
-    g_shown_pitch = pitch;
+    if (f->va) {
+        g_shown_va = f->va;
+        g_shown_pitch = f->pitch;
+    }
 }
+void xbox_HostFrameDone(const HostFrame *f) { shown_is(f); }
+void xbox_HostFrameDrawing(const HostFrame *f) { shown_is(f); }
 void replay_on_flip(void) { g_flips++; }
 
 /* ---- time --------------------------------------------------------------- */
@@ -152,10 +157,6 @@ double now_ms(void) { return (double)xbox_HostNowNs() / 1e6; }
 
 /* ---- the rest does nothing here ---------------------------------------- */
 
-void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
-void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
-void xbox_FramebufferWindowStart(void) {}
-void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
 uint32_t xbox_VblankCount(void) { return 0; }
 int xbox_DisplayIsWide(void) { return 0; }
 void xbox_SetVideoWidescreen(int on) { (void)on; }
