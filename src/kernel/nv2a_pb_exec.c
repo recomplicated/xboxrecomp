@@ -101,51 +101,19 @@ static int surface_hits_image(uint32_t base, uint32_t bytes)
  *
  * NV097_SET_SURFACE_COLOR_OFFSET is an offset inside the colour DMA object,
  * and for a framebuffer that object covers physical memory -- so the offset
- * is a physical address, not a guest VA. Those are the same number in this
- * runtime, which is why treating it as a VA works until it does not: on
- * hardware the image is mapped at VA 0x00010000 from arbitrary physical
- * pages, so a framebuffer at physical 0x84000 does not overlap it. Here it
- * would.
- *
- * The title tells us which it is by where it allocated. Half-Life 2's
- * framebuffer comes from MmAllocateContiguousMemory, which this runtime
- * serves from the window at XBOX_CONTIG_BASE, so physical P is visible at
- * XBOX_CONTIG_BASE + P -- clear of the image, and the same bytes the title's
- * own writes and the framebuffer window reach.
- *
- * So: use the offset as a VA when that is credible, and fall back to the
- * physical mirror exactly when it is not. Titles whose surfaces already sit
- * in ordinary RAM (Wreckless renders to the tiled alias of physical
- * 0x01954000) keep the first path and are unaffected.
+ * is a physical address, not a guest VA. Memory model 2 gives every page a
+ * physical number of its own, so the number names the page
+ * (xbox_mem2_phys_to_guest): a framebuffer from MmAllocateContiguousMemory is
+ * in the window at XBOX_CONTIG_BASE + P, the same bytes the title's own
+ * writes reach. Without a layout (tests) the offset is used as it is.
  */
 static uint32_t dma_resolve_offset(uint32_t offset)
 {
-    extern uint32_t xbox_ContiguousAllocatedBytes(void);
-    uint32_t mem2_va;
+    uint32_t va;
 
-    if (xbox_mem2_phys_to_guest(offset, &mem2_va))
-        return mem2_va;
-    /* Did this runtime hand the offset out as contiguous memory? Then the
-     * bytes live in the window, and that is not a guess: the arena is a bump
-     * allocator from XBOX_CONTIG_BASE, so everything below its high-water
-     * mark is memory some MmAllocateContiguousMemory call returned. The
-     * title's own writes go through the window, so the executor's must too.
-     *
-     * Checking this BEFORE the image test is the whole point. The image test
-     * only catches an offset that would land on the title's code, and whether
-     * it does is an accident of where the image happens to end: Half-Life 2's
-     * colour surface is physical 0x00A6C000, which clears the image by 700 KB.
-     * So it looked like an ordinary VA, and the executor cleared 1.2 MB of
-     * black straight through the guest heap -- which faulted the title three
-     * frames later on a pointer that had been overwritten, while the real
-     * framebuffer at 0x80A6C000 stayed untouched and the screen stayed black. */
-    if (offset < xbox_ContiguousAllocatedBytes())
-        return XBOX_CONTIG_BASE + offset;
-    if (!surface_hits_image(offset, 1))
-        return offset;
-    if ((uint64_t)offset < XBOX_CONTIG_SIZE)
-        return XBOX_CONTIG_BASE + offset;
-    return offset;                         /* nothing better to offer */
+    if (xbox_mem2_phys_to_guest(offset, &va))
+        return va;
+    return offset;
 }
 
 /* Who is saving what the GPU is asked to do (nv2a_capture.h), if anyone. */

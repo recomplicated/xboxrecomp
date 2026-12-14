@@ -140,8 +140,6 @@ int xbox_mem2_arena_has(uint32_t va, uint32_t bytes)
 
 int xbox_mem2_guest_to_phys(uint32_t va, uint32_t *pa)
 {
-    if (!g_xbox_arena_base)
-        return 0;
     if (va >= XBOX_CONTIG_BASE
             && (uint64_t)va < (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)
         *pa = va - XBOX_CONTIG_BASE;

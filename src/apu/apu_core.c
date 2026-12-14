@@ -80,107 +80,47 @@ void mcpx_debug_end_frame(void) {}
  * buffer never reported that it had stopped, and a frontend that waits on
  * IDirectSoundBuffer::GetStatus polled forever.
  *
- * Because the window is separate storage, one physical number below 64 MB can
- * name two different pages: a window page the contiguous allocator handed out
- * and a RAM page of the image or the heap. The cases below decide which one
- * the title meant. */
-extern uint32_t g_xbox_image_lo, g_xbox_image_hi;
-extern uint32_t xbox_ContiguousAllocatedBytes(void);
+ * Memory model 2 gives each page a physical number of its own
+ * (xbox_mem2_phys_to_guest): the window's below 64 MB, the image's and the
+ * arena's above. */
 extern size_t g_xbox_total_ram;
-extern size_t g_xbox_map_size;     /* host mapping; 0 means same as RAM */
 
-/* How far up the host actually mapped guest RAM: the map size when it was
- * set apart from the RAM size (xbox_SetMapSize), else the RAM size. */
+/* How far up guest RAM goes: the top of the arena (mem2), or the RAM size
+ * before the layout has placed it (tests). */
 static inline uint32_t apu_mapped_ram(void)
 {
-    if (g_xbox_arena_top)               /* mem2: the top of the arena */
-        return g_xbox_arena_top;
-    return (uint32_t)(g_xbox_map_size ? g_xbox_map_size : g_xbox_total_ram);
+    return g_xbox_arena_top ? g_xbox_arena_top : (uint32_t)g_xbox_total_ram;
 }
 
 uint8_t *mcpx_apu_phys(uint64_t addr)
 {
     uint32_t a = (uint32_t)addr & 0x0FFFFFFFu;
-    uint32_t alias = xbox_PhysRamAlias();
-    /* A heap page's name: its alias in the first RAM mirror
-     * (xbox_PhysRamName), so it is RAM whatever the window holds at the same
-     * offset. Before the 64 MB case, which would read a 128 MB map's alias as
-     * plain RAM. */
-    if (alias && a >= alias && a - alias < (64u << 20))
-        return g_apu_ram_ptr + (a - alias);
-    /* RAM above the window's 64 MB. On a 128 MB layout (a devkit) most of
-     * the heap sits above 0x04000000, and so do the sound buffers a title
-     * malloc()s and hands to DirectSound as plain pointers, which
-     * MmGetPhysicalAddress turns into physical addresses (the identity for
-     * RAM). Folding those into the low 64 MB, as the fallback below does,
-     * read code as PCM: full-scale white noise on every effect, and music
-     * that lost its upper half each time its ring crossed the boundary.
-     * There is no window up here, so it is RAM as far as the host mapped it;
-     * only above that does the address wrap. */
-    if (a >= (64u << 20)) {
-        if (a < apu_mapped_ram())
-            return g_apu_ram_ptr + a;
+    uint32_t va;
+    /* Above the arena there is nothing: the address wraps into RAM, as the
+     * console's memory controller wraps it. */
+    if (a >= (64u << 20) && a >= apu_mapped_ram())
         return g_apu_ram_ptr + (a & 0x03FFFFFFu);
-    }
-    {
-        uint32_t mem2_va;
-        if (xbox_mem2_phys_to_guest(a, &mem2_va))
-            return g_apu_ram_ptr + mem2_va;
-    }
-    /* A heap page the title named through MmGetPhysicalAddress is RAM, even
-     * where the contiguous allocator has handed out the same number as a
-     * window page. A title that loads its effect banks and music stream into
-     * the heap puts those physical numbers in the voices' SGE lists; read
-     * from the window, effects played whatever the window held there (white
-     * noise) and the stream played zeros. Only heap pages are recorded, so
-     * the voice-array case below still holds for the image. */
-    if (xbox_PhysRamNamedAt(a))
-        return g_apu_ram_ptr + a;
-    /* A page the contiguous allocator handed out is the window, even where
-     * it overlaps the image's physical range: an image whose BSS runs past
-     * 48 MB can have DirectSound's voice array at a window address inside
-     * that range. Resolved to RAM, the VP never saw the driver take an idle
-     * voice off its list and re-trapped it every frame. (The OHCI resolves
-     * the image first: a USB driver can read its descriptors into .data on a
-     * page the boot has also allocated as contiguous memory.) */
-    if (xbox_ContiguousPageMap()[a >> 12])
-        return g_apu_ram_ptr + 0x80000000u + a;
-    if (a >= g_xbox_image_lo && a < g_xbox_image_hi)
-        return g_apu_ram_ptr + a;
-    if (a < xbox_ContiguousAllocatedBytes())
-        return g_apu_ram_ptr + 0x80000000u + a;
-    return g_apu_ram_ptr + (a & 0x03FFFFFFu);
+    if (xbox_mem2_phys_to_guest(a, &va))
+        return g_apu_ram_ptr + va;
+    return g_apu_ram_ptr + a;           /* no layout (tests) */
 }
 
 /* Which of the cases above resolved an address, for the RECOMP_APU_TRACE
- * per-voice line and the doorbell line: "named" (a heap page
- * MmGetPhysicalAddress named: its mirror alias, or one the record holds), "win" (a page the contiguous allocator handed
- * out), "img" (inside the XBE image), "hiwin" (below the arena's high-water
- * mark but not a live page), "ram" (plain RAM: below 64 MB, or above it
- * where the host mapped RAM) or "wrap" (above the mapping, folded into the
- * low 64 MB). A voice reading noise from "wrap" or "hiwin" is the address
+ * per-voice line and the doorbell line: "img" (the image's own numbers),
+ * "win" (the contiguous window), "ram" (the arena, an image address used as
+ * a physical number, or no layout) or "wrap" (above the arena, folded into
+ * the low 64 MB). A voice reading noise from "wrap" is the address
  * resolution, not the decoder. */
 const char *mcpx_apu_phys_class(uint64_t addr)
 {
     uint32_t a = (uint32_t)addr & 0x0FFFFFFFu;
-    uint32_t mem2_va;
-    uint32_t alias = xbox_PhysRamAlias();
+    uint32_t va;
     if (g_xbox_image_phys && a >= g_xbox_image_phys && a < g_xbox_arena_top)
-        return "img";                   /* mem2: the image's own numbers */
-    if (alias && a >= alias && a - alias < (64u << 20))
-        return "named";
+        return "img";
     if (a >= (64u << 20))
         return a < apu_mapped_ram() ? "ram" : "wrap";
-    if (xbox_mem2_phys_to_guest(a, &mem2_va))
-        return mem2_va == a ? "ram" : "win";
-    if (xbox_PhysRamNamedAt(a))
-        return "named";
-    if (xbox_ContiguousPageMap()[a >> 12])
-        return "win";
-    if (a >= g_xbox_image_lo && a < g_xbox_image_hi)
-        return "img";
-    if (a < xbox_ContiguousAllocatedBytes())
-        return "hiwin";
+    if (xbox_mem2_phys_to_guest(a, &va))
+        return va == a ? "ram" : "win";
     return "ram";
 }
 

@@ -492,36 +492,18 @@ static int guest_ok(uint32_t va, uint32_t bytes)
  * (DDS9's driver writes window addresses directly, which guest_ok already
  * accepts, so it never needed this.)
  *
- * Resolved the way the pushbuffer executor resolves surface offsets
- * (dma_resolve in nv2a_pb_exec.c): below the contiguous allocator's
- * high-water mark an address is memory some MmAllocateContiguousMemory call
- * returned, and its bytes live in the window.
- *
- * Except inside the loaded image. A driver also points transfers at its own
- * statics -- Burnout 3's first GET_DESCRIPTOR reads into 0x0041A904, in .data
- * -- and MmGetPhysicalAddress passes those through unchanged. A real kernel
- * never hands out contiguous memory that overlaps the image, so an address
- * inside it is the image. Sending that one to the window delivered the
- * descriptor where the driver never looked, and it reset the port and asked
- * again, forever.
- *
- * A heap page's name is its alias in the first RAM mirror
- * (xbox_PhysRamName); fold it back to the heap address, as mcpx_apu_phys
- * does, since guest_ok only admits RAM below the mapped size. XAPI's pad
- * report buffer is one. */
+ * Memory model 2 gives every page a physical number of its own, so the number
+ * names the page (xbox_mem2_phys_to_guest): the window below 64 MB, the
+ * image's and the arena's numbers above. A driver also points transfers at its
+ * own statics -- Burnout 3's first GET_DESCRIPTOR reads into .data -- and
+ * MmGetPhysicalAddress names those with the image's numbers, which read the
+ * image. Without a layout (tests) the address is used as it is. */
 static uint32_t bus_resolve(uint32_t addr)
 {
-    uint32_t mem2_va;
-    uint32_t alias = xbox_PhysRamAlias();
+    uint32_t va;
 
-    if (addr && xbox_mem2_phys_to_guest(addr, &mem2_va))
-        return mem2_va;
-    if (alias && addr >= alias && addr - alias < XBOX_CONTIG_SIZE)
-        return addr - alias;
-    if (addr >= g_xbox_image_lo && addr < g_xbox_image_hi)
-        return addr;
-    if (addr && addr < xbox_ContiguousAllocatedBytes())
-        return OHCI_CONTIG_BASE + addr;
+    if (addr && xbox_mem2_phys_to_guest(addr, &va))
+        return va;
     return addr;
 }
 

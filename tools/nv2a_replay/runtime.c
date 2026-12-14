@@ -85,7 +85,6 @@ int replay_memory_init(void)
 ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)g_mem; }
 uint32_t g_xbox_image_lo, g_xbox_image_hi;
 uint32_t g_xbox_stack_base, g_xbox_stack_size;
-uint32_t xbox_ContiguousAllocatedBytes(void) { return 0; }
 int xbox_ContiguousViews(void **window, void **tiled, size_t *tiled_bytes,
                          void **spare, size_t *bytes)
 {

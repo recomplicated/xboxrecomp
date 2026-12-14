@@ -39,7 +39,9 @@ void xbox_mem2_shutdown(void);
 /* 1 when [va, va + bytes) is inside the arena. */
 int xbox_mem2_arena_has(uint32_t va, uint32_t bytes);
 
-/* Physical numbers. 1 and the answer once the arena is placed, 0 before. */
+/* Physical numbers. guest_to_phys always answers (1): before the arena is
+ * placed a window address is its offset and anything else itself.
+ * phys_to_guest answers once the arena is placed, 0 before. */
 int xbox_mem2_guest_to_phys(uint32_t va, uint32_t *pa);
 int xbox_mem2_phys_to_guest(uint32_t pa, uint32_t *va);
 

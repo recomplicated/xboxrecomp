@@ -3934,9 +3934,7 @@ static int g_heap_alloc_count = 0;
  * in bump order, so index order is address order and coalescing is a
  * neighbour check. */
 #define XBOX_HEAP_MAX_BLOCKS 65536
-/* `named`: MmGetPhysicalAddress was given an address inside this live block
- * (xbox_PhysNoteRamName); cleared whenever the block is handed out or freed. */
-static struct { uint32_t addr; uint32_t size; uint8_t free; uint8_t named; }
+static struct { uint32_t addr; uint32_t size; uint8_t free; }
     g_heap_blocks[XBOX_HEAP_MAX_BLOCKS];
 static int g_heap_block_count = 0;
 
@@ -4015,13 +4013,10 @@ static int heap_insert_free(int at, uint32_t addr, uint32_t size)
     }
     g_heap_blocks[at].addr = addr;
     g_heap_blocks[at].size = size;
-    g_heap_blocks[at].free = 1; g_heap_blocks[at].named = 0;
+    g_heap_blocks[at].free = 1;
     /* The empty slots after a reused one kept addresses from inside the block
-     * that was carved, which can be below `addr` now. Left there they break
-     * the address order heap_block_at searches by: DOAX's replayed movie ring
-     * sat at the front of such a block, lookups in its second half found the
-     * free remainder (not named), and the APU read those pages from the
-     * window instead of the RAM the title wrote. */
+     * that was carved, which can be below `addr` now. Index order is address
+     * order (the merge in xbox_HeapFree relies on it), so they move up. */
     for (int j = at + 1; j < g_heap_block_count && g_heap_blocks[j].size == 0 &&
                          g_heap_blocks[j].addr < addr; j++)
         g_heap_blocks[j].addr = addr;
@@ -4049,7 +4044,7 @@ static uint32_t heap_carve_block(int i, uint32_t size, uint32_t alignment)
         i++;        /* the taken piece moved up one slot */
     g_heap_blocks[i].addr = start;
     g_heap_blocks[i].size = size;
-    g_heap_blocks[i].free = 0; g_heap_blocks[i].named = 0;
+    g_heap_blocks[i].free = 0;
     if (back && !heap_insert_free(i + 1, start + size, back))
         g_heap_blocks[i].size += back;   /* table full: keep it attached */
     g_heap_live_bytes += g_heap_blocks[i].size;
@@ -4264,7 +4259,6 @@ static uint8_t  g_contig_used[CONTIG_PAGES] = { CONTIG_RESERVED };
                                                /* 1 = page belongs to a block */
 static uint32_t g_contig_len[CONTIG_PAGES];    /* pages, at a block's first page */
 static uint32_t g_contig_pages_in_use;
-static uint32_t g_contig_high = CONTIG_PAGE;   /* high-water mark, bytes */
 static uint32_t g_contig_first_free = 1;       /* no free page below this */
 static uint32_t g_contig_low = XBOX_CONTIG_SIZE; /* the lowest an ordinary
                                                   * request got */
@@ -4360,16 +4354,12 @@ static void contig_report(const char *what, uint32_t va, uint32_t pages)
 
 static void contig_take(uint32_t first, uint32_t n)
 {
-    uint32_t end = (first + n) * CONTIG_PAGE;
-
     memset(&g_contig_used[first], 1, n);
     xbox_mem2_contig_taken(first, n);
     g_contig_len[first] = n;
     g_contig_pages_in_use += n;
     if (g_contig_pages_in_use > g_contig_peak_pages)
         g_contig_peak_pages = g_contig_pages_in_use;
-    if (end > g_contig_high)
-        g_contig_high = end;
     while (g_contig_first_free < CONTIG_PAGES
            && g_contig_used[g_contig_first_free])
         g_contig_first_free++;
@@ -4587,179 +4577,10 @@ int xbox_ContiguousViews(void **window, void **tiled, size_t *tiled_bytes,
 #endif
 }
 
-uint32_t xbox_ContiguousAllocatedBytes(void)
-{
-    return g_contig_high;
-}
-
-/* The in-use map, one byte per 4 KB page of the window: for a device model
- * (the APU) deciding whether a physical address names the window or RAM. */
-const volatile uint8_t *xbox_ContiguousPageMap(void)
-{
-    return g_contig_used;
-}
-
 /* Bytes in use right now. */
 uint32_t xbox_ContiguousInUseBytes(void)
 {
     return g_contig_pages_in_use * CONTIG_PAGE;
-}
-
-/* Physical pages below 64 MB that MmGetPhysicalAddress has handed out for a
- * heap address, whose physical number is its virtual address.
- *
- * On the console a physical page is one page of RAM. Here the window and the
- * RAM below 64 MB are separate storage, and the arena above hands out
- * physical numbers that the heap and the image also use. So one number can
- * name two different pages, and a device given only the number cannot tell
- * which the title meant. A title that loads its sound effects and music
- * stream into the heap has DirectSound put each page's MmGetPhysicalAddress
- * into the voice's scatter-gather list; when those numbers fall inside a
- * block the arena has handed out, the APU read the window copy and played
- * whatever the window held there as PCM.
- *
- * MmGetPhysicalAddress is the one moment the runtime sees which copy the title
- * means, so it records RAM names here. Heap pages only: the image, its BSS and
- * the stacks are never freed, so a record there would never clear, and a
- * title's DirectSound voice array can sit at a window address whose number
- * falls inside a large image (see mcpx_apu_phys). The record is kept until the
- * heap frees the page. A window name does not clear it, because D3D names its
- * window pages all the time and the effect buffer in RAM is still live. If one
- * page holds live sound data in both copies, the APU picks RAM; this record
- * cannot tell them apart.
- *
- * Plain byte stores and loads. The APU thread may see a mark a voice-processor
- * pass late (or a cleared one a pass early); the title fills a buffer after
- * naming it and frees it after stopping the voice, so a stale read costs at
- * most one pass of one voice. */
-static volatile uint8_t g_phys_ram_named[CONTIG_PAGES];
-
-/* The heap block holding `va`, live or free, or -1 when none does. Index
- * order is address order (empty slots keep the address they had), so the
- * search finds the last slot starting at or below `va` and steps back over
- * empty ones. Caller holds g_heap_lock (shared is enough). */
-static int heap_block_at(uint32_t va)
-{
-    int lo = 0, hi = g_heap_block_count - 1, at = -1;
-    while (lo <= hi) {
-        int mid = lo + (hi - lo) / 2;
-        if (g_heap_blocks[mid].addr <= va) {
-            at = mid;
-            lo = mid + 1;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    for (; at >= 0; at--) {
-        if (!g_heap_blocks[at].size)
-            continue;
-        return (uint64_t)va < (uint64_t)g_heap_blocks[at].addr + g_heap_blocks[at].size ? at : -1;
-    }
-    return -1;
-}
-
-void xbox_PhysNoteRamName(uint32_t va)
-{
-    if (va >= XBOX_HEAP_BASE && va < XBOX_HEAP_TOP && va < XBOX_CONTIG_SIZE) {
-        int i;
-        g_phys_ram_named[va / CONTIG_PAGE] = 1;
-        /* The block too: a page can hold the end of a window buffer and the
-         * start of a heap block the title named, and only the block says
-         * which bytes the name covers (xbox_PhysRamNamedAt). A byte store
-         * under the shared lock: nothing moves the table meanwhile. */
-        AcquireSRWLockShared(&g_heap_lock);
-        i = heap_block_at(va);
-        if (i >= 0 && !g_heap_blocks[i].free)
-            g_heap_blocks[i].named = 1;
-        ReleaseSRWLockShared(&g_heap_lock);
-    }
-}
-
-/* Whether physical byte `pa` is RAM the title named, at byte precision.
- *
- * The page map says a heap page was named; a page is 4 KB and is shared.
- * Def Jam: Fight for NY's six-channel mix buffer is a window allocation
- * whose last 344 bytes share their physical page with a heap block that
- * starts after them and that the title named (MmGetPhysicalAddress), so the
- * page map sent those bytes to RAM: the last 28 frames of every lap of the
- * buffer played whatever RAM held there, a click 20 times a second in the
- * opening scene. Here a named page only counts for the bytes inside a live
- * block that was named. Bytes the heap table does not place in a block keep
- * the page's answer, as before. */
-int xbox_PhysRamNamedAt(uint32_t pa)
-{
-    int i, named;
-    if (pa >= XBOX_CONTIG_SIZE || !g_phys_ram_named[pa / CONTIG_PAGE])
-        return 0;
-    AcquireSRWLockShared(&g_heap_lock);
-    i = heap_block_at(pa);
-    named = i < 0 || (!g_heap_blocks[i].free && g_heap_blocks[i].named);
-    ReleaseSRWLockShared(&g_heap_lock);
-    return named;
-}
-
-/* A heap page's physical number in the first RAM mirror: there is no mirror,
- * so no alias. Goes with its callers' classic paths. */
-uint32_t xbox_PhysRamAlias(void)
-{
-    return 0;
-}
-
-uint32_t xbox_PhysRamName(uint32_t va)
-{
-    if (va >= XBOX_HEAP_BASE && va < XBOX_HEAP_TOP && va < XBOX_CONTIG_SIZE) {
-        uint32_t alias = xbox_PhysRamAlias();
-        if (alias)
-            return va + alias;
-        xbox_PhysNoteRamName(va);
-    }
-    return va;
-}
-
-/* Heap block m is free (and merged with any free neighbours): its pages name
- * nothing now, except an edge page it shares with a live block. Index order is
- * address order, so the blocks that can share an edge page are the nearest
- * ones on either side; empty slots (size 0) and free blocks are stepped over.
- * Caller holds g_heap_lock. */
-static void heap_forget_ram_names(int m)
-{
-    uint32_t lo = g_heap_blocks[m].addr;
-    int64_t first, last;
-
-    if (!g_heap_blocks[m].size)
-        return;
-    first = lo / CONTIG_PAGE;
-    last = ((uint64_t)lo + g_heap_blocks[m].size - 1) / CONTIG_PAGE;
-    for (int j = m - 1; j >= 0; j--) {
-        if (!g_heap_blocks[j].size)
-            continue;
-        if ((uint64_t)g_heap_blocks[j].addr + g_heap_blocks[j].size <=
-                (uint64_t)first * CONTIG_PAGE)
-            break;
-        if (!g_heap_blocks[j].free) {
-            first++;
-            break;
-        }
-    }
-    for (int j = m + 1; j < g_heap_block_count; j++) {
-        if (!g_heap_blocks[j].size)
-            continue;
-        if ((uint64_t)g_heap_blocks[j].addr >= (uint64_t)(last + 1) * CONTIG_PAGE)
-            break;
-        if (!g_heap_blocks[j].free) {
-            last--;
-            break;
-        }
-    }
-    if (last >= (int64_t)CONTIG_PAGES)
-        last = (int64_t)CONTIG_PAGES - 1;
-    for (int64_t p = first; p <= last; p++)
-        g_phys_ram_named[p] = 0;
-}
-
-const volatile uint8_t *xbox_PhysRamNameMap(void)
-{
-    return g_phys_ram_named;
 }
 
 
@@ -4852,7 +4673,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
     if (g_heap_block_count < XBOX_HEAP_MAX_BLOCKS) {
         g_heap_blocks[g_heap_block_count].addr = result;
         g_heap_blocks[g_heap_block_count].size = size;
-        g_heap_blocks[g_heap_block_count].free = 0; g_heap_blocks[g_heap_block_count].named = 0;
+        g_heap_blocks[g_heap_block_count].free = 0;
         g_heap_block_count++;
     }
 
@@ -4922,7 +4743,7 @@ void xbox_HeapFree(uint32_t xbox_va)
         if (g_heap_blocks[i].addr != xbox_va || g_heap_blocks[i].free) {
             continue;
         }
-        g_heap_blocks[i].free = 1; g_heap_blocks[i].named = 0;
+        g_heap_blocks[i].free = 1;
         g_heap_live_bytes -= g_heap_blocks[i].size;
         heap_forget_reservation(g_heap_blocks[i].addr, g_heap_blocks[i].size);
         if (++matched % 512 == 0) {
@@ -4936,12 +4757,9 @@ void xbox_HeapFree(uint32_t xbox_va)
          * test. Keeps large contiguous requests satisfiable after a lot of
          * small churn. The neighbour search steps over the empty slots
          * (size 0) earlier merges leave behind; without that, one merge
-         * stops every later one dead.
-         *
-         * An emptied slot keeps its address: heap_block_at binary-searches
-         * the table by address. */
+         * stops every later one dead. An emptied slot keeps its address. */
         {
-            int n = i + 1, p = i - 1, m = i;
+            int n = i + 1, p = i - 1;
             while (n < g_heap_block_count && g_heap_blocks[n].size == 0) n++;
             while (p >= 0 && g_heap_blocks[p].size == 0) p--;
             if (n < g_heap_block_count && g_heap_blocks[n].free &&
@@ -4953,12 +4771,7 @@ void xbox_HeapFree(uint32_t xbox_va)
                 g_heap_blocks[p].addr + g_heap_blocks[p].size == g_heap_blocks[i].addr) {
                 g_heap_blocks[p].size += g_heap_blocks[i].size;
                 g_heap_blocks[i].size = 0;
-                m = p;
             }
-            /* After the merge, so a page this block shared with a neighbour
-             * that is free too is forgotten. Under the lock, so a block
-             * reused at once is named afresh after this, not wiped by it. */
-            heap_forget_ram_names(m);
         }
         ReleaseSRWLockExclusive(&g_heap_lock);
         return;

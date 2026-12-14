@@ -11,7 +11,7 @@
 
 #include "kernel.h"
 #include "guest_guard.h"
-#include "xbox_memory_layout.h"   /* xbox_PhysNoteRamName */
+#include "xbox_memory_layout.h"   /* xbox_mem2_guest_to_phys */
 #if defined(_WIN32)
 /* _aligned_malloc/_aligned_free; POSIX gets them from win32_compat.h */
 #include <malloc.h>
@@ -162,10 +162,9 @@ VOID __stdcall xbox_MmUnmapIoSpace(PVOID BaseAddress, ULONG NumberOfBytes)
 ULONG_PTR __stdcall xbox_MmGetPhysicalAddress(PVOID BaseAddress)
 {
     /*
-     * The contiguous arena is the virtual window onto physical RAM, so an
-     * address inside it is its physical offset plus XBOX_CONTIG_BASE. Anything
-     * outside is the identity, except a heap page below 64 MB, which is named
-     * by its alias in the first RAM mirror (xbox_PhysRamName).
+     * Memory model 2's numbers (xbox_mem2_guest_to_phys): a window address
+     * is its offset from XBOX_CONTIG_BASE, an image address the image's own
+     * number above 64 MB, an arena address itself.
      *
      * The only implementation. bridge_MmGetPhysicalAddress calls this rather
      * than repeating the arithmetic: the two used to disagree, with the bridge
@@ -175,18 +174,10 @@ ULONG_PTR __stdcall xbox_MmGetPhysicalAddress(PVOID BaseAddress)
      * with bit 31 set, and the corruption surfaces as wrong geometry with
      * nothing naming this function.
      */
-    uint32_t va = (uint32_t)(uintptr_t)BaseAddress;
-    uint32_t mem2_pa;
+    uint32_t pa;
 
-    if (xbox_mem2_guest_to_phys(va, &mem2_pa))
-        return (ULONG_PTR)mem2_pa;
-    if (va >= XBOX_CONTIG_BASE &&
-            (uint64_t)va < (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)
-        return (ULONG_PTR)(va - XBOX_CONTIG_BASE);
-    /* RAM gets a number no window page has, where it can (xbox_PhysRamName:
-     * a heap page's alias in the first mirror; otherwise the identity, with
-     * the RAM name recorded for the APU). */
-    return (ULONG_PTR)xbox_PhysRamName(va);
+    xbox_mem2_guest_to_phys((uint32_t)(uintptr_t)BaseAddress, &pa);
+    return (ULONG_PTR)pa;
 }
 
 VOID __stdcall xbox_MmPersistContiguousMemory(PVOID BaseAddress, ULONG NumberOfBytes, BOOLEAN Persist)
