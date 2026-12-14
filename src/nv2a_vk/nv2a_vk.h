@@ -1,6 +1,6 @@
 /*
- * The Vulkan rasteriser for the pushbuffer executor: a batch back end
- * (../kernel/nv2a_backend_batch.h). Design: docs/technical/nv2a-vulkan.md.
+ * The Vulkan rasteriser for the pushbuffer executor: a back end
+ * (../kernel/nv2a_backend.h). Design: docs/technical/nv2a-vulkan.md.
  */
 #ifndef NV2A_VK_H
 #define NV2A_VK_H

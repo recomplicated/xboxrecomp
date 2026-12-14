@@ -224,7 +224,7 @@ So:
 
 ### 6. Showing the picture
 
-Today the window reads guest memory right after `present_sync`, which is why
+Today the window reads guest memory right after the flip's readback, which is why
 the flip must wait. Two stages:
 
 1. **Late copy.** The flip records a copy and goes on. When the GPU is done,

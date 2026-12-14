@@ -6582,7 +6582,9 @@ static void vk_poll(void)
     leave();
 }
 
-static int vk_draw(const Nv2aRawBatch *b)
+/* What draw() and clear() refuse, the software back end draws into guest
+ * memory, which refused() has made the newest picture everywhere. */
+static void vk_draw(const Nv2aRawBatch *b)
 {
     int drawn;
 
@@ -6594,17 +6596,19 @@ static int vk_draw(const Nv2aRawBatch *b)
             rhythm();
     }
     leave();
-    return drawn;
+    if (!drawn)
+        nv2a_backend_software()->draw(b);
 }
 
-static int vk_clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aRawClear *c)
+static void vk_clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aRawClear *c)
 {
     int cleared;
 
     enter();
     cleared = clear(t, rs, c);
     leave();
-    return cleared;
+    if (!cleared)
+        nv2a_backend_software()->clear(t, rs, c);
 }
 
 /* A 2D copy, in guest memory as xemu does it: what was drawn under either
@@ -6645,14 +6649,16 @@ static int blit(const Nv2aBlit *b)
     return 1;
 }
 
-static int vk_blit(const Nv2aBlit *b)
+static void vk_blit(const Nv2aBlit *b)
 {
+    static int said;
     int done;
 
     enter();
     done = blit(b);
     leave();
-    return done;
+    if (!done && said++ < 4)
+        fprintf(stderr, "[PB] image blit dropped: the back end draws%c", 10);
 }
 
 static void vk_report_clear(void)
@@ -6703,6 +6709,14 @@ void nv2a_vk_store(void)
 {
     enter();
     store_range(0, 0x100000000ull, NULL, NV2A_VK_BACK_STORE);
+    leave();
+}
+
+static void vk_sync(uint32_t va, uint64_t bytes, int cause)
+{
+    (void)cause;
+    enter();
+    store_range(va, bytes, NULL, NV2A_VK_BACK_STORE);
     leave();
 }
 
@@ -7273,11 +7287,11 @@ static int create_commands(void)
     return 1;
 }
 
-static const Nv2aBatchBackend s_batches = {
-    NV2A_BATCH_VERSION, vk_draw, vk_clear, vk_report_clear, vk_report, vk_idle, vk_memory_freed,
-    vk_blit, vk_poll
+static const Nv2aBackend s_table = {
+    NV2A_BACKEND_VERSION, sizeof(Nv2aBackend), NV2A_BACKEND_CAP_SMALL_BATCHES,
+    vk_draw, vk_clear, vk_blit, vk_present, vk_sync, vk_memory_freed,
+    vk_report_clear, vk_report, vk_idle, vk_poll, NULL
 };
-static const Nv2aBackend s_rest;        /* only for present_sync */
 
 int nv2a_vk_init(void)
 {
@@ -7294,7 +7308,7 @@ int nv2a_vk_init(void)
     else if (!create_stream())              failed = "no memory for vertices";
     else if (!create_descriptors())         failed = "no descriptors";
     else if (!create_shaders())             failed = "no shaders";
-    else if (!nv2a_backend_register_batches(&s_batches)) failed = "another contract version";
+    else if (!nv2a_backend_register(&s_table)) failed = "another contract version";
     if (failed) {
         fprintf(stderr, "[NV2A-VK] not used: %s\n", failed);
         return 0;
@@ -7353,8 +7367,6 @@ int nv2a_vk_init(void)
         fprintf(stderr, "[NV2A-VK] no copy-back mode %s: always, touch or never\n", e);
     else if (nv2a_capture_on())                 /* it saves guest memory as it is */
         nv2a_vk_capture_copyback(1);
-    nv2a_backend_register_with_present_sync(&s_rest, nv2a_vk_store);
-    nv2a_backend_set_present(vk_present);
     fprintf(stderr, "[NV2A-VK] drawing on %s\n", g.props.deviceName);
     return 1;
 }

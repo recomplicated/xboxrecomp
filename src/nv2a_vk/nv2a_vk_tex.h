@@ -7,7 +7,7 @@
 #define NV2A_VK_TEX_H
 
 #include <stdint.h>
-#include "nv2a_backend_batch.h"
+#include "nv2a_backend_services.h"
 
 typedef enum {
     NV2A_VK_BGRA8 = 0,          /* 0xAARRGGBB dwords */

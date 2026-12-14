@@ -1,46 +1,41 @@
 /*
- * NV2A render back-end interface.
+ * NV2A render back end: the one table (docs/technical/nv2a-backend-interface.md).
  *
  * The pushbuffer executor (nv2a_pb_exec.c) decodes what a title asks the GPU
- * to do. By default it carries that out itself, on the CPU, into guest memory.
- * A game project can instead register a back end -- a D3D11 renderer, say --
- * and the executor hands it the work in already-decoded form:
+ * to do and hands it to the registered back end: each batch as the title sent
+ * it (where the vertices are, the indices, the state as programmed), each
+ * clear, each 2D copy and each flip. Exactly one back end is registered at a
+ * time; without one the executor's own CPU rasteriser draws, the software back
+ * end, into guest memory.
  *
- *   surface state + clears, triangles (transformed to surface pixels, with
- *   per-vertex colour and texel-space UVs), the texture each batch samples,
- *   and the flip that ends a frame.
+ * A back end asks the toolkit for what it needs through
+ * nv2a_backend_services.h, and through nothing else.
  *
- * Everything is called on the NV2A poll thread, one call at a time, so a back
- * end may create its window and device lazily on the first call and pump its
- * window messages from flip().
+ * Threads: every callback but memory_freed runs on the executor's thread, one
+ * call at a time, and the next command waits for it. Every pointer is valid
+ * for the call only. Once a call returns, the title may be told the GPU is
+ * past it and reuse its vertices and textures, so a back end that records for
+ * later copies what it has not read yet.
  *
- * Fixed-function, pre-transformed and vertex-program batches all arrive the
- * same way: the executor transforms fixed-function vertices itself, runs
- * vertex programs on the CPU (nv2a_vsh_interp.c) and clips at the near plane,
- * so a back end only ever sees surface pixels. Blend, depth, alpha, cull and
- * stencil state arrive in Nv2aRenderState.
- *
- * Register-combiner state and texture stages 1-3 are not passed on: a back end
- * sees stage 0 and the diffuse colour. One that needs them, or the batch before
- * transform, registers an Nv2aBatchBackend too (nv2a_backend_batch.h).
+ * Guest memory: guest memory holds what was drawn in a range before anything
+ * outside the back end reads it. A back end that keeps newer pixels than guest
+ * memory (on a card) meets this by writing them back on its own (when, it
+ * decides: the Vulkan renderer's copy-back modes), when sync() asks, or when
+ * the page guard reports a read (guest_guard.h). memory_freed() and blit() say
+ * that guest memory changed under it.
  */
 #ifndef NV2A_BACKEND_H
 #define NV2A_BACKEND_H
 
 #include <stdint.h>
+#include "nv2a_combiner.h"
+#include "nv2a_vsh_interp.h"
 
-/* The colour surface being drawn into, in real (anti-aliased) pixels.
- * aa_sx/aa_sy give the anti-aliasing factor, so width/aa_sx is the logical
- * size the title thinks it renders at (e.g. 640x480). */
-typedef struct {
-    uint32_t color_va;          /* guest address of pixel (0,0) */
-    uint32_t width, height;     /* clip rectangle size, real pixels */
-    uint32_t pitch;             /* bytes per row */
-    uint32_t bytes_per_pixel;   /* 2 or 4 */
-    uint32_t aa_sx, aa_sy;      /* 1 or 2 each */
-} Nv2aSurface;
+/* Goes up with every change to the structures below (the batch back end's
+ * table, which this one replaced, ended at 5). */
+#define NV2A_BACKEND_VERSION 6u
 
-/* A texture as the title programmed it. uv in Nv2aVertex are in texels. */
+/* A texture as the title programmed it. */
 typedef struct {
     uint32_t offset;            /* guest address of texel (0,0) */
     uint32_t width, height;
@@ -52,13 +47,6 @@ typedef struct {
      * 16-23). A back end that ignores them samples level 0. */
     uint32_t levels, filter;
 } Nv2aTexture;
-
-typedef struct {
-    float    x, y, z;           /* surface pixels; z as the title produced it */
-    float    rhw;               /* 1/w, 1 for pre-transformed batches */
-    uint32_t diffuse;           /* 0xAARRGGBB */
-    float    u, v;              /* texels */
-} Nv2aVertex;
 
 /* Render state as the title set it, in NV2A's own (OpenGL) enum values:
  * blend factors GL_ZERO/GL_ONE/0x300..0x308/0x8001..0x8004, equations
@@ -82,77 +70,174 @@ typedef struct {
     uint32_t stencil_write_mask, stencil_fail, stencil_zfail, stencil_zpass;
 } Nv2aRenderState;
 
+/* What is being drawn into. */
 typedef struct {
-    const Nv2aVertex  *vertices;    /* triangle list: count is a multiple of 3 */
-    uint32_t           count;
-    const Nv2aTexture *texture;     /* NULL: untextured */
-    const Nv2aRenderState *state;
-} Nv2aBatch;
+    uint32_t color_va, zeta_va;         /* guest addresses; 0: none bound */
+    uint32_t color_pitch, zeta_pitch;   /* bytes per row */
+    uint32_t format;                    /* SET_SURFACE_FORMAT as sent: colour
+                                         * 0-3, zeta 4-7, type 8-11 (2 is
+                                         * swizzled), anti-aliasing 12-15,
+                                         * log2 width 16-23, height 24-31 */
+    uint32_t bytes_per_pixel;           /* of the colour surface */
+    uint32_t clip_x, clip_y, clip_w, clip_h;   /* real (anti-aliased) pixels */
+    uint32_t aa_sx, aa_sy;              /* 1 or 2 each */
+} Nv2aTarget;
+
+/* One vertex attribute. size 0: no array, every vertex reads `current`. */
+typedef struct {
+    uint32_t offset;                    /* of element 0: a guest address, or
+                                         * bytes into inline_data */
+    uint32_t type, size, stride;        /* SET_VERTEX_DATA_ARRAY_FORMAT's:
+                                         * type 0 D3DCOLOR, 1 s16 normalised,
+                                         * 2 float, 4 u8 normalised, 5 s16,
+                                         * 6 packed 11:11:10 */
+    float    current[4];
+} Nv2aBatchAttr;
 
 typedef struct {
-    /* flags: CLEAR_SURFACE bits (Z 0x1, stencil 0x2, colour 0xF0).
-     * zstencil: SET_ZSTENCIL_CLEAR_VALUE (depth in the top 24 bits for Z24S8). */
-    void (*clear)(const Nv2aSurface *s, const Nv2aRenderState *rs,
-                  uint32_t flags, uint32_t argb, uint32_t zstencil);
-    void (*draw)(const Nv2aSurface *s, const Nv2aBatch *b);
-    void (*flip)(void);
-} Nv2aBackend;
+    Nv2aTexture t;                      /* offset, size, format, wrap, levels */
+    uint32_t    palette;                /* guest address of the CLUT */
+    uint32_t    border;                 /* SET_TEXTURE_BORDER_COLOR */
+    int         border_color;           /* BORDER reads `border` */
+    int         cube;
+    int         valid;                  /* 0: nothing the stage could sample */
+} Nv2aBatchTexture;
 
-/* Register (or, with NULL, remove) the back end. Call before the title starts
- * submitting work; the executor must also be enabled (RECOMP_PB_EXEC). */
-void nv2a_backend_register(const Nv2aBackend *backend);
+typedef enum {
+    NV2A_TRANSFORM_PROGRAM = 0,         /* the vertex program below */
+    NV2A_TRANSFORM_FIXED,               /* fixed function: matrices and
+                                         * lighting are in `regs` */
+    NV2A_TRANSFORM_NONE                 /* positions are logical pixels */
+} Nv2aTransform;
 
-/* Register a back end that must synchronize a surface into guest memory
- * before the flip's window snapshot or framebuffer dump. present_sync runs
- * synchronously on the executor thread and must complete pending GPU work and
- * readback before returning; it must not present a window. flip still runs
- * after the snapshot and dump. A NULL present_sync disables synchronization;
- * a NULL backend removes both registrations. A later nv2a_backend_register
- * call replaces both registrations. */
-void nv2a_backend_register_with_present_sync(const Nv2aBackend *backend,
-                                             void (*present_sync)(void));
+typedef struct {
+    uint32_t        prim;               /* SET_BEGIN_END: 1 points .. 10
+                                         * polygon */
+    const uint32_t *indices;
+    uint32_t        index_count;        /* 1 or more; 3 or more unless the
+                                         * back end has
+                                         * NV2A_BACKEND_CAP_SMALL_BATCHES */
+    const Nv2aBatchAttr *attrs;         /* 16 */
+    const void     *inline_data;        /* NULL: attribute offsets are guest
+                                         * addresses */
+    uint32_t        inline_bytes;
 
-/* What a flip hands a back end that shows the picture itself. The executor
- * fills it and may add fields at the end; it is good for the call only. */
+    Nv2aTransform   transform;
+    /* Vertex program memory and constants, whole. A revision changes whenever
+     * the contents may have; equal revisions mean equal contents. */
+    const uint32_t (*program)[4];       /* NV2A_VSH_SLOTS */
+    uint32_t        program_start;
+    uint32_t        program_revision;
+    const float   (*constants)[4];      /* NV2A_VSH_CONSTANTS */
+    uint32_t        constants_revision;
+
+    const Nv2aBatchTexture *textures;   /* 4 */
+    const Nv2aCombiner     *combiner;   /* NULL: the title never set them up */
+    const Nv2aRenderState  *state;
+    const Nv2aTarget       *target;
+
+    /* The 3D class's methods 0x0000-0x1FFC, the last value sent to each,
+     * indexed by method / 4: whatever has no field above. */
+    const uint32_t *regs;
+} Nv2aRawBatch;
+
+typedef struct {
+    uint32_t flags;                     /* CLEAR_SURFACE: Z 0x1, stencil 0x2,
+                                         * colour 0xF0 */
+    uint32_t argb, zstencil;            /* the clear values as sent */
+    int      rect_set;                  /* the rectangle below was sent */
+    uint32_t rect_h, rect_v;            /* SET_CLEAR_RECT_*: first | last << 16,
+                                         * inclusive, as sent */
+    const uint32_t *regs;               /* Nv2aRawBatch's */
+} Nv2aRawClear;
+
+/* A visibility test's answer, as the title asked for it (GET_REPORT). */
+typedef struct {
+    uint32_t va;                        /* 16 bytes of guest memory */
+    uint64_t time;
+    uint32_t pixels;                    /* counted by the software back end
+                                         * since the last CLEAR_REPORT_VALUE */
+} Nv2aReport;
+
+/* A 2D copy (IMAGE_BLIT, SRCCOPY), its addresses resolved: h rows of `row`
+ * bytes, from guest address src to dst. */
+typedef struct {
+    uint32_t src, dst, spitch, dpitch, row, h;
+} Nv2aBlit;
+
+/* What a flip hands the back end. The executor fills it and may add fields at
+ * the end; it is good for the call only. */
 typedef struct Nv2aPresent {
     uint32_t va;        /* the surface to show; 0: none */
     uint32_t pitch;
     uint32_t aa_sy;     /* its vertical anti-aliasing factor, 1 or 2 */
 } Nv2aPresent;
 
-/* For a back end that has the picture itself and does not wait for the GPU at
- * a flip. `present` is called at each flip instead of present_sync. Nonzero:
- * the back end shows the picture itself (xbox_FramebufferWindowSetExternal),
- * and guest memory may lack it. 0: guest memory has it, and the window takes
- * its copy there. Called on the executor thread, like present_sync, and
- * returns without waiting for the vblank: the wait is the back end's own.
- * present_sync is then called before a framebuffer dump instead, to put what
- * was drawn into guest memory. NULL removes it, and so does registering. */
-void nv2a_backend_set_present(int (*present)(const Nv2aPresent *p));
+/* Who asks sync() for guest memory. */
+enum {
+    NV2A_SYNC_DUMP = 1,     /* a frame dump (RECOMP_FB_DUMP) is about to read it */
+    NV2A_SYNC_CAPTURE,      /* a capture is about to save it */
+    NV2A_SYNC_BLIT,         /* a 2D copy the back end did not take */
+    NV2A_SYNC_READ          /* the title's own CPU */
+};
 
-/* Decode a whole texture to 0xAARRGGBB, row-major, width*height entries.
- * Handles every format the executor can sample (swizzled, linear, DXT).
- * Returns 0 if the format is not supported. */
-int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out);
+/* caps */
+#define NV2A_BACKEND_CAP_SMALL_BATCHES 0x1u    /* draw() takes batches of one or
+                                                * two vertices: points, lines */
 
-/* Where BACK_END_WRITE_SEMAPHORE_RELEASE (0x1D70) values land: the guest VA
- * of the semaphore the title reads GPU progress from (for XDK D3D, the
- * pointer at device+0x30). The executor writes each release there once it
- * has executed everything before it -- which is
- * what lets D3D's fence waits and ring-space checks see real progress.
- *
- * ponytail: the title supplies the address instead of the executor resolving
- * the semaphore context DMA object through RAMIN. */
-void nv2a_pb_set_semaphore_target(uint32_t guest_va);
+typedef struct Nv2aBackend {
+    uint32_t version;           /* NV2A_BACKEND_VERSION */
+    uint32_t size;              /* sizeof (Nv2aBackend), as the back end was built */
+    uint32_t caps;              /* NV2A_BACKEND_CAP_* */
 
-/* Flips the title has made so far (FLIP_INCREMENT_WRITE), readable from any
- * thread: a hang watcher's sign that frames still come. */
-uint32_t nv2a_pb_flip_count(void);
+    /* Each callback may be NULL: that work is then not done, or (report,
+     * flip) done the executor's way. */
 
-/* With flip pacing, hold every flip for `vblanks` (1 to 3: 60, 30 or 20 fps)
- * instead of what its swap asks for; 0: as asked, above 3 is ignored.
- * RECOMP_FLIP_INTERVAL sets it at the start; any thread. */
-void nv2a_pb_flip_interval_set(unsigned vblanks);
-unsigned nv2a_pb_flip_interval(void);
+    /* A batch, and a clear (Nv2aRawClear.flags says of what). */
+    void (*draw)(const Nv2aRawBatch *b);
+    void (*clear)(const Nv2aTarget *t, const Nv2aRenderState *rs,
+                  const Nv2aRawClear *c);
+    /* A 2D copy: the back end's surfaces may be newer than guest memory. */
+    void (*blit)(const Nv2aBlit *b);
+
+    /* The frame is done. Nonzero: the back end shows the picture itself and
+     * guest memory may lack it. 0: guest memory has it, and the window takes
+     * its copy there. Returns without waiting for the vblank. */
+    int  (*flip)(const Nv2aPresent *p);
+
+    /* Guest memory must hold what was drawn in [va, va + bytes) before this
+     * returns. `cause` says who is about to read it (NV2A_SYNC_*). */
+    void (*sync)(uint32_t va, uint64_t bytes, int cause);
+    /* The title freed contiguous memory: whatever the back end keeps by these
+     * guest addresses (textures, surfaces) is no longer what is there. Called
+     * on the thread that freed it, any thread, while others may be drawing. */
+    void (*memory_freed)(uint32_t va, uint32_t bytes);
+
+    /* Visibility tests: pixels that pass every test of batches drawn while
+     * regs[0x17CC / 4] (SET_ZPASS_PIXEL_COUNT_ENABLE) is not 0. Clears do not
+     * count.
+     * report_clear: the count starts at 0 again.
+     * report: nonzero if the back end answers, with nv2a_batch_report() on any
+     * thread, once it has the count: pixels plus its own. Until then the title
+     * sees the test unfinished, and it may wait. 0: answered by the executor,
+     * with pixels.
+     * idle: a report was taken, and every command the title sent so far has
+     * been carried out. It may be waiting for the answer. */
+    void (*report_clear)(void);
+    int  (*report)(const Nv2aReport *r);
+    void (*idle)(void);
+    /* The walk found nothing new on this pass. Called often, from the thread
+     * that walks: return at once unless there is something to do. */
+    void (*poll)(void);
+    /* Another back end is being registered in its place. */
+    void (*shutdown)(void);
+} Nv2aBackend;
+
+/* Register the back end; it replaces the one before. NULL puts the software
+ * back end back. Call before the title submits work. Returns 0, changing
+ * nothing, for another version, or a size this executor cannot read. A table
+ * smaller than this header's (an older build of the same version) is read as
+ * far as it goes. */
+int nv2a_backend_register(const Nv2aBackend *backend);
 
 #endif /* NV2A_BACKEND_H */

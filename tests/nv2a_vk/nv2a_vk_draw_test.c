@@ -13,7 +13,7 @@
 #include <string.h>
 #include <time.h>
 
-#include "nv2a_backend_batch.h"
+#include "nv2a_backend_services.h"
 #include "nv2a_perf.h"
 #include "guest_guard.h"
 #include "nv2a_vk.h"

@@ -14,7 +14,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include "nv2a_backend_batch.h"
+#include "nv2a_backend.h"
 
 #ifdef __cplusplus
 extern "C" {

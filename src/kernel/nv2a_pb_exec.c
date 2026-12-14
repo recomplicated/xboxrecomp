@@ -45,7 +45,6 @@
 #include "nv2a_vsh_interp.h"
 #include "nv2a_combiner.h"
 #include "nv2a_backend.h"
-#include "nv2a_backend_batch.h"
 #include "nv2a_backend_services.h"
 #include "nv2a_capture.h"
 #if defined(_WIN32)
@@ -374,7 +373,7 @@ static struct {
     uint32_t depth_test, depth_func, depth_mask;
     uint32_t zeta_offset, zstencil_clear;
     /* SET_CLEAR_RECT_HORIZONTAL / _VERTICAL (x0 | x1 << 16, inclusive):
-     * the area CLEAR_SURFACE covers on a swizzled surface (clear_surface).
+     * the area CLEAR_SURFACE covers on a swizzled surface (soft_clear).
      * clear_rect_set: bit 0 horizontal, bit 1 vertical sent; the rect
      * applies once both have been. */
     uint32_t clear_rect_h, clear_rect_v;
@@ -776,11 +775,25 @@ static uint32_t unpack16(uint32_t t, uint32_t format)
  * the sequence. */
 static int s_flip_dumping;
 
-static void (*s_backend_present_sync)(void);
-static int (*s_backend_present)(const Nv2aPresent *p);
+/* ---- The back end (nv2a_backend.h) -------------------------------------- */
+
+/* The software back end: the executor's own drawing, into guest memory. Its
+ * functions still read the executor's state; the batch they are handed is the
+ * one that state describes. */
+static void soft_draw(const Nv2aRawBatch *b);
+static void soft_clear(const Nv2aTarget *t, const Nv2aRenderState *rs,
+                       const Nv2aRawClear *c);
+static void soft_blit(const Nv2aBlit *b);
+static const Nv2aBackend s_soft = {
+    NV2A_BACKEND_VERSION, sizeof(Nv2aBackend), 0, soft_draw, soft_clear, soft_blit
+};
+
+/* The one registered: s_soft, or a copy of a back end's table (s_slot). */
+static const Nv2aBackend *volatile s_be = &s_soft;
 
 static void dump_surface_bmp(void)
 {
+    const Nv2aBackend *be = s_be;
     const char *prefix = getenv("RECOMP_FB_DUMP");
     const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
     int drawn = s_gpu.drawn_offset != 0;
@@ -800,8 +813,8 @@ static void dump_surface_bmp(void)
 
     if (!prefix || !w || !h || (bpp != 2 && bpp != 4) || !offset)
         return;
-    if (s_backend_present && s_backend_present_sync)
-        s_backend_present_sync();
+    if (be->sync)
+        be->sync(dma_resolve(offset), (uint64_t)(cy + h) * pitch, NV2A_SYNC_DUMP);
 
     row_bytes = w * 3;
     pad = (4 - (row_bytes & 3)) & 3;
@@ -882,41 +895,45 @@ static void surface_apply_clip(void)
     s_gpu.clip_h = ((s_gpu.clip_raw_v >> 16) & 0xFFFF) * sy;
 }
 
-/* ---- Render back end (nv2a_backend.h) ------------------------------- */
+/* ---- Registering a back end (nv2a_backend.h) ---------------------------- */
 
-static const Nv2aBackend *s_backend;
-static void (*s_backend_present_sync)(void);
-static int (*s_backend_present)(const Nv2aPresent *p);
-
-void nv2a_backend_register_with_present_sync(const Nv2aBackend *backend,
-                                             void (*present_sync)(void))
-{
-    s_backend = backend;
-    s_backend_present_sync = backend ? present_sync : NULL;
-    s_backend_present = NULL;
-}
-
-void nv2a_backend_set_present(int (*present)(const Nv2aPresent *p))
-{
-    s_backend_present = present;
-}
-
-void nv2a_backend_register(const Nv2aBackend *backend)
-{
-    nv2a_backend_register_with_present_sync(backend, NULL);
-}
-
-/* The optional back end that takes batches before transform
- * (nv2a_backend_batch.h). */
-static const Nv2aBatchBackend *s_batch_backend;
+static Nv2aBackend s_slot[2];           /* a registered table, copied */
+static int s_slot_at;
 static int s_report_taken;              /* since it was last told of idling */
 
-int nv2a_backend_register_batches(const Nv2aBatchBackend *backend)
+static void backend_install(const Nv2aBackend *backend)
 {
-    if (backend && backend->version != NV2A_BATCH_VERSION)
-        return 0;
-    s_batch_backend = backend;
+    const Nv2aBackend *old = s_be;
+    Nv2aBackend *slot;
+
+    if (old != backend && old->shutdown)
+        old->shutdown();
+    if (!backend) {
+        s_be = &s_soft;
+    } else {
+        /* The other slot than the one in use: memory_freed may be reading it
+         * on another thread. */
+        slot = &s_slot[s_slot_at ^= 1];
+        memset(slot, 0, sizeof *slot);
+        memcpy(slot, backend, backend->size);
+        slot->size = sizeof *slot;
+        s_be = slot;
+    }
     s_report_taken = 0;
+}
+
+const Nv2aBackend *nv2a_backend_software(void)
+{
+    return &s_soft;
+}
+
+int nv2a_backend_register(const Nv2aBackend *backend)
+{
+    if (backend && (backend->version != NV2A_BACKEND_VERSION
+                    || backend->size < offsetof(Nv2aBackend, draw)
+                    || backend->size > sizeof *backend))
+        return 0;
+    backend_install(backend);
     return 1;
 }
 
@@ -955,9 +972,11 @@ static int64_t report_quiet_ns(void)
 
 static void report_idle(void)
 {
+    const Nv2aBackend *be = s_be;
+
     s_report_taken = 0;
-    if (s_batch_backend && s_batch_backend->idle)
-        s_batch_backend->idle();
+    if (be->idle)
+        be->idle();
 }
 
 /* From the thread that walks the pushbuffer, once it has walked all of it. */
@@ -975,8 +994,10 @@ void nv2a_pb_exec_idle(void)
 /* From the same thread, on each pass that found nothing new to walk. */
 void nv2a_pb_exec_idle_poll(void)
 {
-    if (s_batch_backend && s_batch_backend->poll)
-        s_batch_backend->poll();
+    const Nv2aBackend *be = s_be;
+
+    if (be->poll)
+        be->poll();
     if (s_report_taken && report_quiet_ns()
             && xbox_HostNowNs() - s_caught_up_ns >= (uint64_t)report_quiet_ns())
         report_idle();
@@ -985,33 +1006,17 @@ void nv2a_pb_exec_idle_poll(void)
 /* From the allocator, on the thread that freed the block. */
 void nv2a_pb_exec_memory_freed(uint32_t va, uint32_t bytes)
 {
-    const Nv2aBatchBackend *b = s_batch_backend;
+    const Nv2aBackend *be = s_be;
 
-    if (b && b->memory_freed)
-        b->memory_freed(va, bytes);
+    if (be->memory_freed)
+        be->memory_freed(va, bytes);
 }
 
-/* The fewest vertices worth drawing: the triangle paths need three, a batch
- * back end is handed points and lines as well. */
+/* The fewest vertices worth drawing: the triangle paths need three, a back
+ * end with NV2A_BACKEND_CAP_SMALL_BATCHES is handed points and lines as well. */
 static uint32_t min_batch_vertices(void)
 {
-    return s_batch_backend && s_batch_backend->draw ? 1 : 3;
-}
-
-static int backend_draws(void)
-{
-    return s_backend && s_backend->draw;
-}
-
-static void current_surface(Nv2aSurface *out)
-{
-    out->color_va        = dma_resolve(s_gpu.color_offset);
-    out->width           = s_gpu.clip_w;
-    out->height          = s_gpu.clip_h;
-    out->pitch           = s_gpu.pitch;
-    out->bytes_per_pixel = surface_bpp();
-    out->aa_sx           = s_gpu.aa_sx > 1.5f ? 2 : 1;
-    out->aa_sy           = s_gpu.aa_sy > 1.5f ? 2 : 1;
+    return s_be->caps & NV2A_BACKEND_CAP_SMALL_BATCHES ? 1 : 3;
 }
 
 /* Render state in the NV2A's own values, gathered from what the executor
@@ -1062,34 +1067,6 @@ static void current_target(Nv2aTarget *t)
     t->clip_h          = s_gpu.clip_h;
     t->aa_sx           = s_gpu.aa_sx > 1.5f ? 2 : 1;
     t->aa_sy           = s_gpu.aa_sy > 1.5f ? 2 : 1;
-}
-
-/* Nonzero: the batch back end cleared the surface. */
-static int batch_backend_clear(uint32_t flags)
-{
-    Nv2aTarget target;
-    Nv2aRenderState rs;
-    Nv2aRawClear c;
-    int part, cleared;
-
-    if (!s_batch_backend || !s_batch_backend->clear)
-        return 0;
-    current_target(&target);
-    current_render_state(&rs);
-    c.flags    = flags;
-    c.argb     = s_gpu.clear_color;
-    c.zstencil = s_gpu.zstencil_clear;
-    c.rect_set = (s_gpu.clear_rect_set & 3) == 3;
-    c.rect_h   = s_gpu.clear_rect_h;
-    c.rect_v   = s_gpu.clear_rect_v;
-    c.regs     = s_reg;
-    part = nv2a_perf_part(NV2A_PERF_DRAWS);
-    cleared = s_batch_backend->clear(&target, &rs, &c);
-    nv2a_perf_part(part);
-    if (!cleared)
-        return 0;
-    s_gpu.clears++;
-    return 1;
 }
 
 static int sample_texture(uint32_t u, uint32_t v, uint32_t *argb);
@@ -1179,37 +1156,56 @@ static void show_cleared_surface(void)
     xbox_FramebufferWindowStart();
 }
 
-static void clear_surface(uint32_t param)
+/* A back end other than the software one cleared: as for a clear drawn here,
+ * the surface counts as drawn into, so a frame that only clears and is
+ * written by the title still flips it. */
+static void clear_taken(uint32_t flags)
+{
+    s_gpu.clears++;
+    if (flags & NV097_CLEAR_COLOR_MASK) {
+        if (((s_gpu.format >> 8) & 0xF) != 2)
+            note_drawn();
+        show_cleared_surface();
+    }
+}
+
+/* CLEAR_SURFACE, to the back end. */
+static void backend_clear(uint32_t flags)
+{
+    const Nv2aBackend *be = s_be;
+    Nv2aTarget target;
+    Nv2aRenderState rs;
+    Nv2aRawClear c;
+    int part;
+
+    if (!be->clear)
+        return;
+    current_target(&target);
+    current_render_state(&rs);
+    c.flags    = flags;
+    c.argb     = s_gpu.clear_color;
+    c.zstencil = s_gpu.zstencil_clear;
+    c.rect_set = (s_gpu.clear_rect_set & 3) == 3;
+    c.rect_h   = s_gpu.clear_rect_h;
+    c.rect_v   = s_gpu.clear_rect_v;
+    c.regs     = s_reg;
+    part = nv2a_perf_part(NV2A_PERF_DRAWS);
+    be->clear(&target, &rs, &c);
+    nv2a_perf_part(part);
+    if (be != &s_soft)
+        clear_taken(flags);
+}
+
+/* The software back end's clear, from the executor's state. */
+static void soft_clear(const Nv2aTarget *t, const Nv2aRenderState *rs_in,
+                       const Nv2aRawClear *c)
 {
     uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
     uint32_t bpp = surface_bpp();
+    uint32_t param = c->flags;
     uint32_t y, x;
 
-    if (batch_backend_clear(param)) {
-        /* As for a clear drawn here: the surface counts as drawn into, so a
-         * frame that only clears and is written by the title still flips it. */
-        if (param & NV097_CLEAR_COLOR_MASK) {
-            if (((s_gpu.format >> 8) & 0xF) != 2)
-                note_drawn();
-            show_cleared_surface();
-        }
-        return;
-    }
-    /* A back end clears colour and/or depth/stencil itself (flags are the
-     * CLEAR_SURFACE bits: Z 0x1, stencil 0x2, colour 0xF0). */
-    if (s_backend && s_backend->clear) {
-        Nv2aSurface surf;
-        Nv2aRenderState rs;
-
-        if (!s_gpu.color_offset || !s_gpu.pitch || !s_gpu.clip_h || bpp == 0)
-            return;
-        current_surface(&surf);
-        current_render_state(&rs);
-        s_backend->clear(&surf, &rs, param, s_gpu.clear_color,
-                         s_gpu.zstencil_clear);
-        s_gpu.clears++;
-        return;
-    }
+    (void)t; (void)rs_in;
     if (!(param & NV097_CLEAR_COLOR_MASK))
         return;                            /* depth/stencil only */
     if (!s_gpu.color_offset || !s_gpu.pitch || !s_gpu.clip_h || bpp == 0)
@@ -1335,7 +1331,7 @@ static void clear_surface(uint32_t param)
 /* ── Rasteriser ──────────────────────────────────────────────────────────
  *
  * Fills triangles straight into the guest framebuffer, the same memory
- * clear_surface() writes and the framebuffer window already shows. That is the
+ * soft_clear() writes and the framebuffer window already shows. That is the
  * whole reason it is done on the CPU rather than through D3D: nothing new has
  * to be plumbed for the result to be visible.
  *
@@ -2651,77 +2647,6 @@ static void dump_surface_bmp(void);
  * the screen-space path does, whatever stale texture the stage still holds. */
 static int s_xf_no_tex;
 
-/* Triangles bound for a back end: collected for the whole batch, handed over
- * in one draw() call by backend_flush(). Whatever feeds them -- the program
- * and fixed-function paths here, or the screen-space path below -- the back
- * end only ever sees surface pixels. Past the cap the rest of the batch is
- * dropped. */
-#define NV_BACKEND_MAX_VERTS (NV_MAX_INDICES * 3)
-static Nv2aVertex *s_bverts;     /* about 5.5 MB: allocated by the first vertex */
-static uint32_t   s_bcount;
-
-static Nv2aVertex *backend_slot(void)
-{
-    if (!s_bverts
-        && !(s_bverts = (Nv2aVertex *)calloc(NV_BACKEND_MAX_VERTS, sizeof *s_bverts)))
-        return NULL;
-    if (s_bcount + 3 > NV_BACKEND_MAX_VERTS)
-        return NULL;
-    return &s_bverts[s_bcount];
-}
-
-static void backend_from_xf(const Nv2aVshOutput *v, Nv2aVertex *o)
-{
-    float su = 1.0f, sv = 1.0f;
-
-    if (tex_size_from_format(s_gpu.texs[0].color)) {
-        su = (float)s_gpu.texs[0].width;
-        sv = (float)s_gpu.texs[0].height;
-    }
-    o->x = v->pos[0];
-    o->y = v->pos[1];
-    o->z = v->pos[2];
-    o->rhw = 1.0f / v->pos[3];
-    o->diffuse = pack_color(v->d0);
-    o->u = v->tex[0][0] * su;
-    o->v = v->tex[0][1] * sv;
-}
-
-/* `textured`: the batch carried texture coordinates, so the bound texture is
- * part of it. */
-static void backend_flush(int textured)
-{
-    Nv2aSurface surf;
-    Nv2aRenderState rs;
-    Nv2aTexture tex;
-    Nv2aBatch batch;
-
-    if (!s_bcount)
-        return;
-    current_surface(&surf);
-    current_render_state(&rs);
-    batch.vertices = s_bverts;
-    batch.count = s_bcount;
-    batch.texture = NULL;
-    batch.state = &rs;
-    if (textured && s_gpu.texs[0].valid) {
-        tex.offset = s_gpu.texs[0].offset;
-        tex.width  = s_gpu.texs[0].width;
-        tex.height = s_gpu.texs[0].height;
-        tex.pitch  = s_gpu.texs[0].pitch;
-        tex.color  = s_gpu.texs[0].color;
-        tex.addr_u = s_gpu.texs[0].addr_u;
-        tex.addr_v = s_gpu.texs[0].addr_v;
-        tex.levels = s_gpu.texs[0].pitch ? 1 : s_gpu.texs[0].levels;
-        tex.filter = s_gpu.texs[0].filter;
-        batch.texture = &tex;
-    }
-    s_backend->draw(&surf, &batch);
-    s_gpu.tris_drawn += s_bcount / 3;
-    s_bcount = 0;
-    note_drawn();
-}
-
 /* One triangle by vertex index: gather position and, if the batch has one,
  * texture coordinate 0. A vertex whose position cannot be read is not drawn;
  * a batch whose texcoords cannot be read is drawn untextured rather than not
@@ -2745,25 +2670,6 @@ static void raster_indexed(uint32_t i0, uint32_t i1, uint32_t i2, uint32_t argb)
             && fetch_texcoord(i1, uv[1])
             && fetch_texcoord(i2, uv[2]);
 
-    if (backend_draws()) {                 /* a back end rasterises */
-        Nv2aVertex *o = backend_slot();
-        const uint32_t ix[3] = { i0, i1, i2 };
-        int k;
-
-        if (!o)
-            return;
-        for (k = 0; k < 3; k++) {
-            o[k].x = p[k][0];
-            o[k].y = p[k][1];
-            o[k].z = p[k][2];
-            o[k].rhw = p[k][3];
-            o[k].diffuse = vertex_color(ix[k]);
-            o[k].u = textured ? uv[k][0] : 0.0f;
-            o[k].v = textured ? uv[k][1] : 0.0f;
-        }
-        s_bcount += 3;
-        return;
-    }
     raster_triangle(p[0], p[1], p[2], argb,
                     textured ? (const float (*)[2])uv : NULL);
 }
@@ -2788,7 +2694,7 @@ static void raster_indexed(uint32_t i0, uint32_t i1, uint32_t i2, uint32_t argb)
 #define NV_ZBUF_W 1280   /* 640x480 at 2x2 anti-aliasing */
 #define NV_ZBUF_H 1024
 /* A clear is only noted (zpend, spend) and filled in when the CPU rasteriser
- * next reads the buffer: with a batch back end drawing, it never does. */
+ * next reads the buffer: with another back end drawing, it never does. */
 static struct {
     uint32_t offset, addr, bits;
     float *z;
@@ -3903,16 +3809,6 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
         s_gpu.xf_degenerate++;
         return;
     }
-    if (backend_draws()) {                     /* a back end rasterises */
-        Nv2aVertex *o = backend_slot();
-        if (o) {
-            backend_from_xf(va, &o[0]);
-            backend_from_xf(vb, &o[1]);
-            backend_from_xf(vc, &o[2]);
-            s_bcount += 3;
-        }
-        return;
-    }
     for (k = 0; k < 3; k++) {
         if (!s_gpu.xf_seeded)
             s_gpu.xf_min[k] = s_gpu.xf_max[k] = a[k];
@@ -4319,8 +4215,6 @@ static void raster_batch_program(void)
     }
     /* The batch's triangles, all at once (see xf_queue_push). */
     xf_queue_flush();
-    if (backend_draws())
-        backend_flush(!s_xf_no_tex);
 }
 
 static Nv2aTransform batch_transform(void)
@@ -4492,31 +4386,29 @@ static void fill_raw_batch(RawBatch *r, int inline_data)
     r->b.regs      = s_reg;
 }
 
-/* Nonzero: the batch back end drew the batch (nv2a_backend_batch.h). */
-static int batch_backend_draw(void)
+/* The batch, to the back end. */
+static void raster_batch_drawn(void)
 {
+    const Nv2aBackend *be = s_be;
     RawBatch r;
-    int drawn;
 
-    if (!s_batch_backend || !s_batch_backend->draw)
-        return 0;
+    if (!be->draw || s_gpu.idx_count < min_batch_vertices())
+        return;
     fill_raw_batch(&r, s_gpu.inline_active);
     s_batch_handing_over = 1;
-    drawn = s_batch_backend->draw(&r.b);
+    be->draw(&r.b);
     s_batch_handing_over = 0;
-    if (drawn)
+    if (be != &s_soft)
         note_drawn();
-    return drawn;
 }
 
-static void raster_batch_drawn(void)
+/* The software back end's draw, from the executor's state. */
+static void soft_draw(const Nv2aRawBatch *b)
 {
     uint32_t i;
     uint32_t before = s_gpu.tris_drawn;
-    int textured = 0;
 
-    if (batch_backend_draw())
-        return;
+    (void)b;
     if (s_gpu.idx_count < 3)
         return;
     if (batch_uses_program() || batch_is_ffp()) {
@@ -4538,7 +4430,6 @@ static void raster_batch_drawn(void)
             s_gpu.batches_no_tex++;
         else {
             s_gpu.batches_textured++;
-            textured = 1;
             note_texture_use();
         }
     }
@@ -4590,8 +4481,6 @@ static void raster_batch_drawn(void)
     default:
         break;                             /* points and lines: not yet */
     }
-    if (backend_draws())
-        backend_flush(textured);
 
     if (s_gpu.tris_drawn && (s_gpu.tris_drawn % 500) == 0)
         fprintf(stderr, "  [GPU] %u triangles rasterised\n", s_gpu.tris_drawn);
@@ -5322,23 +5211,47 @@ static int blit_in_object(int known, uint32_t limit, uint64_t off, uint64_t byte
     return !known || off + bytes <= (uint64_t)limit + 1u;
 }
 
-static void image_blit(uint32_t size)
+/* Blits not done, said four times at most. */
+static int s_blit_skipped;
+
+/* The software back end's 2D copy, in guest memory. */
+static void soft_blit(const Nv2aBlit *b)
 {
     uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
+    uint8_t *s = mem + b->src, *d = mem + b->dst;
+    uint32_t y;
+    static int said;
+
+    if (!said++)
+        fprintf(stderr, "[PB] image blit: first copy %ux%u, 0x%08X to"
+                " 0x%08X%c", b->row / blit_bpp(s_blit.format), b->h, b->src, b->dst, 10);
+    /* Bottom up when the destination starts later in the same memory,
+     * so an overlapping copy reads each row before it is written. */
+    if (d > s)
+        for (y = b->h; y-- > 0; )
+            memmove(d + (size_t)y * b->dpitch, s + (size_t)y * b->spitch, b->row);
+    else
+        for (y = 0; y < b->h; y++)
+            memmove(d + (size_t)y * b->dpitch, s + (size_t)y * b->spitch, b->row);
+}
+
+static void image_blit(uint32_t size)
+{
+    const Nv2aBackend *be = s_be;
     uint32_t w = size & 0xFFFFu, h = size >> 16;
     uint32_t sx = s_blit.point_in & 0xFFFFu, sy = s_blit.point_in >> 16;
     uint32_t dx = s_blit.point_out & 0xFFFFu, dy = s_blit.point_out >> 16;
     uint32_t spitch = s_blit.pitch & 0xFFFFu, dpitch = s_blit.pitch >> 16;
-    uint32_t bpp = blit_bpp(s_blit.format), row, y;
+    uint32_t bpp = blit_bpp(s_blit.format), row;
     uint64_t sfirst, dfirst, sspan, dspan;
     uint32_t sbase, dbase;
-    static int said, skipped;
+    Nv2aBlit b;
 
     if (!w || !h)
         return;
     if (!s_blit.operation_set
             || s_blit.operation != NV09F_SET_OPERATION_SRCCOPY || !bpp) {
-        if (skipped++ < 4)
+        if (s_blit_skipped++ < 4)
             fprintf(stderr, "[PB] image blit not modelled: operation %u%s,"
                     " colour format 0x%X%c", s_blit.operation,
                     s_blit.operation_set ? "" : " (never set)",
@@ -5352,7 +5265,7 @@ static void image_blit(uint32_t size)
     dspan = (uint64_t)(h - 1) * dpitch + row;
     if (!blit_in_object(s_blit.src_dma, s_blit.src_limit, sfirst, sspan)
             || !blit_in_object(s_blit.dst_dma, s_blit.dst_limit, dfirst, dspan)) {
-        if (skipped++ < 4)
+        if (s_blit_skipped++ < 4)
             fprintf(stderr, "[PB] image blit past its DMA object: %ux%u"
                     " from 0x%X to 0x%X%c", w, h, s_blit.off_src,
                     s_blit.off_dst, 10);
@@ -5369,36 +5282,16 @@ static void image_blit(uint32_t size)
         return;
     if (s_capture && s_capture->read)
         s_capture->read((uint32_t)(sbase + sfirst), (uint32_t)sspan);
-    /* A back end keeps its surfaces itself; guest memory may not hold them. */
-    if (backend_draws() || (s_batch_backend && s_batch_backend->draw)) {
-        Nv2aBlit b;
-
-        b.src = (uint32_t)(sbase + sfirst);
-        b.dst = (uint32_t)(dbase + dfirst);
-        b.spitch = spitch;
-        b.dpitch = dpitch;
-        b.row = row;
-        b.h = h;
-        if (!(s_batch_backend && s_batch_backend->blit && s_batch_backend->blit(&b))
-                && skipped++ < 4)
-            fprintf(stderr, "[PB] image blit dropped: the back end draws%c", 10);
-        return;
-    }
-    if (!said++)
-        fprintf(stderr, "[PB] image blit: first copy %ux%u, 0x%08X to"
-                " 0x%08X%c", w, h, sbase, dbase, 10);
-    {
-        uint8_t *s = mem + sbase + sfirst, *d = mem + dbase + dfirst;
-
-        /* Bottom up when the destination starts later in the same memory,
-         * so an overlapping copy reads each row before it is written. */
-        if (d > s)
-            for (y = h; y-- > 0; )
-                memmove(d + (size_t)y * dpitch, s + (size_t)y * spitch, row);
-        else
-            for (y = 0; y < h; y++)
-                memmove(d + (size_t)y * dpitch, s + (size_t)y * spitch, row);
-    }
+    b.src = (uint32_t)(sbase + sfirst);
+    b.dst = (uint32_t)(dbase + dfirst);
+    b.spitch = spitch;
+    b.dpitch = dpitch;
+    b.row = row;
+    b.h = h;
+    if (be->blit)
+        be->blit(&b);
+    else if (s_blit_skipped++ < 4)
+        fprintf(stderr, "[PB] image blit dropped: the back end draws%c", 10);
 }
 
 /* Methods of the 2D classes; 0 if not one of theirs. */
@@ -5628,8 +5521,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     case 0x09C4: memcpy(&s_gpu.fog_param[1], &param, 4); break;
     case 0x17C8:                                  /* CLEAR_REPORT_VALUE */
         s_gpu.zpass_count = 0;
-        if (s_batch_backend && s_batch_backend->report_clear)
-            s_batch_backend->report_clear();
+        if (s_be->report_clear)
+            s_be->report_clear();
         break;
     case 0x17CC:                                  /* SET_ZPASS_PIXEL_COUNT_ENABLE */
         s_gpu.zpass_enable = param;
@@ -5645,7 +5538,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         r.va = dma_resolve(param & 0x00FFFFFFu);
         r.time = (uint64_t)s_gpu.reports++ * 1000u;
         r.pixels = s_gpu.zpass_count;
-        if (s_batch_backend && s_batch_backend->report && s_batch_backend->report(&r))
+        if (s_be->report && s_be->report(&r))
             s_report_taken = 1;
         else
             nv2a_batch_report((uint8_t *)xbox_GetMemoryOffset() + r.va, r.time, r.pixels);
@@ -5670,7 +5563,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             current_target(&target);
             s_capture->clear(&target);
         }
-        clear_surface(param);
+        backend_clear(param);
         if (param & 0x01)                         /* Z */
             zbuf_clear();
         if (param & 0x02)                         /* stencil */
@@ -5820,16 +5713,15 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 
         if (!s_gpu.pitch)
             done = 0;
-        if (s_backend_present) {
+        if (s_be->flip) {
             Nv2aPresent p;
 
             memset(&p, 0, sizeof p);
             p.va = done ? dma_resolve(done) : 0;
             p.pitch = done_pitch;
             p.aa_sy = aa_sy;
-            shown = s_backend_present(&p);
-        } else if (s_backend_present_sync)
-            s_backend_present_sync();
+            shown = s_be->flip(&p);
+        }
         /* Hand the window a copy of the frame just finished.
          *
          * The buffer the title has finished is the one the last batch drew
@@ -5877,8 +5769,6 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             }
         }
         s_gpu.drawn_stale = 1;
-        if (s_backend && s_backend->flip)
-            s_backend->flip();
         nv2a_perf_frame();
 
         if (exec_verbose()) {

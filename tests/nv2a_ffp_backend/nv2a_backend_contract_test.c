@@ -57,7 +57,7 @@ static void observe_backend(Nv2aBackendFixture *fixture,
     case NV2A_BACKEND_FIXTURE_DRAW:
         append_order(ORDER_DRAW);
         break;
-    case NV2A_BACKEND_FIXTURE_PRESENT_SYNC:
+    case NV2A_BACKEND_FIXTURE_SYNC:
         append_order(ORDER_SYNC);
         break;
     case NV2A_BACKEND_FIXTURE_FLIP:
@@ -139,42 +139,54 @@ int main(void)
 {
     Nv2aBackendFixture first, replacement;
     Nv2aBackendFixtureEvent first_draw;
+    Nv2aBackend wrong;
     size_t first_events;
 
     configure_executor();
-    nv2a_backend_fixture_init(&first);
+    nv2a_backend_fixture_init(&first, 0, 1);
     nv2a_backend_fixture_set_observer(&first, observe_backend, NULL);
-    nv2a_backend_register_with_present_sync(
-        nv2a_backend_fixture_bind(&first),
-        nv2a_backend_fixture_present_sync);
 
+    /* A table of another version or a size the executor does not know is
+     * refused, and the software back end stays. */
+    wrong = *nv2a_backend_fixture_bind(&first);
+    wrong.version = NV2A_BACKEND_VERSION + 1;
+    CHECK(!nv2a_backend_register(&wrong));
+    wrong.version = NV2A_BACKEND_VERSION;
+    wrong.size = sizeof wrong + 4;
+    CHECK(!nv2a_backend_register(&wrong));
+    draw_triangle();
+    CHECK(first.draws == 0);
+
+    CHECK(nv2a_backend_register(nv2a_backend_fixture_bind(&first)));
     method(0x1D90, 0xFF102030u);
     method(0x1D94, 0xF0);
     draw_triangle();
     method(0x0130, 0);
 
-    CHECK(s_order_count == 5);
+    /* Each call once, in the title's order; the flip before the window's
+     * copy, which the back end left to guest memory (flip() returned 0). No
+     * sync without a reader. */
+    CHECK(s_order_count == 4);
     CHECK(s_order[0] == ORDER_CLEAR && s_order[1] == ORDER_DRAW);
-    CHECK(s_order[2] == ORDER_SYNC && s_order[3] == ORDER_PRESENT);
-    CHECK(s_order[4] == ORDER_FLIP);
+    CHECK(s_order[2] == ORDER_FLIP && s_order[3] == ORDER_PRESENT);
     CHECK(first.clears == 1 && first.draws == 1);
-    CHECK(first.syncs == 1 && first.flips == 1);
-    CHECK(first.event_count == 4 && first.dropped_events == 0);
+    CHECK(first.syncs == 0 && first.flips == 1);
+    CHECK(first.event_count == 3 && first.dropped_events == 0);
     CHECK(first.thread_mismatches == 0);
 
     CHECK(first.events[0].type == NV2A_BACKEND_FIXTURE_CLEAR);
-    CHECK(first.events[0].surface.color_va == COLOR_AT);
-    CHECK(first.events[0].surface.width == 16);
-    CHECK(first.events[0].surface.height == 8);
-    CHECK(first.events[0].surface.pitch == 64);
-    CHECK(first.events[0].surface.bytes_per_pixel == 4);
-    CHECK(first.events[0].surface.aa_sx == 1);
-    CHECK(first.events[0].surface.aa_sy == 1);
+    CHECK(first.events[0].target.color_va == COLOR_AT);
+    CHECK(first.events[0].target.clip_w == 16);
+    CHECK(first.events[0].target.clip_h == 8);
+    CHECK(first.events[0].target.color_pitch == 64);
+    CHECK(first.events[0].target.bytes_per_pixel == 4);
+    CHECK(first.events[0].target.aa_sx == 1);
+    CHECK(first.events[0].target.aa_sy == 1);
     CHECK(first.events[0].clear_flags == 0xF0);
     CHECK(first.events[0].clear_argb == 0xFF102030u);
 
     CHECK(first.events[1].type == NV2A_BACKEND_FIXTURE_DRAW);
-    CHECK(first.events[1].count == 3);
+    CHECK(first.events[1].count == 3 && first.events[1].transformed);
     CHECK(!first.events[1].textured);
     CHECK(near(first.events[1].vertices[0].x, 0));
     CHECK(near(first.events[1].vertices[0].y, 8));
@@ -183,6 +195,12 @@ int main(void)
     CHECK(near(first.events[1].vertices[2].x, 8));
     CHECK(near(first.events[1].vertices[2].y, 0));
 
+    CHECK(first.events[2].type == NV2A_BACKEND_FIXTURE_FLIP);
+    CHECK(first.events[2].present.va == COLOR_AT);
+    CHECK(first.events[2].present.pitch == 64);
+    CHECK(first.events[2].present.aa_sy == 1);
+
+    /* A recorded call keeps what it was handed: the next draw is a new one. */
     first_draw = first.events[1];
     put_float(0x2000, 0);
     draw_triangle();
@@ -190,20 +208,22 @@ int main(void)
     CHECK(first.events[1].count == first_draw.count);
     CHECK(memcmp(first.events[1].vertices, first_draw.vertices,
                  sizeof(first_draw.vertices)) == 0);
-    CHECK(!near(first.events[4].vertices[0].x,
+    CHECK(!near(first.events[3].vertices[0].x,
                 first_draw.vertices[0].x));
 
+    /* Registering another replaces the first. */
     first_events = first.event_count;
-    nv2a_backend_fixture_init(&replacement);
+    nv2a_backend_fixture_init(&replacement, 0, 1);
     nv2a_backend_fixture_set_observer(&replacement, observe_backend, NULL);
-    nv2a_backend_register(nv2a_backend_fixture_bind(&replacement));
+    CHECK(nv2a_backend_register(nv2a_backend_fixture_bind(&replacement)));
     draw_triangle();
     CHECK(first.event_count == first_events);
     CHECK(replacement.draws == 1 && replacement.event_count == 1);
     CHECK(replacement.events[0].type == NV2A_BACKEND_FIXTURE_DRAW);
     CHECK(replacement.thread_mismatches == 0);
 
-    nv2a_backend_register(NULL);
+    /* NULL is the software back end again: nothing reaches the table. */
+    CHECK(nv2a_backend_register(NULL));
     first_events = replacement.event_count;
     draw_triangle();
     method(0x0130, 0);

@@ -225,31 +225,33 @@ black at their far end came out black. `tests/nv2a_persp_color` checks it.
 
 ## Render Back Ends
 
-`nv2a_backend.h` is the interface. A game project registers `clear`, `draw` and
-`flip`, and receives:
+`nv2a_backend.h` is the interface, one table (`Nv2aBackend`) registered with
+`nv2a_backend_register()`; without one, or after `nv2a_backend_register(NULL)`,
+the executor's own CPU rasteriser draws into guest memory (the software back
+end). The [design](nv2a-backend-interface.md) says why. A back end gets:
 
-- the colour surface and its anti-aliasing factor;
-- triangle lists in surface pixels, **already clipped at the near plane** by the
-  executor, with per-vertex colour, `1/w`, and texel-space UVs — whichever path
-  produced them (program, fixed-function or pre-transformed);
-- the texture the batch samples (`nv2a_backend_decode_texture` decodes every
-  format the executor can sample), with its mip level count and filter word;
-- blend, alpha, depth, colour-mask, cull and stencil state in the NV2A's own
-  enum values.
+- each batch as the title sent it (`draw`): the primitive, the indices, where
+  each attribute is, the vertex program and constants, the four texture stages,
+  the combiners, the render target and the state in the NV2A's own enum
+  values, and the raw method registers for anything else. Points and lines too
+  when the table sets `NV2A_BACKEND_CAP_SMALL_BATCHES`;
+- each clear (`clear`), 2D copy (`blit`) and flip (`flip`, which returns
+  nonzero when the back end showed the picture itself);
+- `sync` when something outside it is about to read a range of guest memory,
+  and `memory_freed` when the title frees memory;
+- visibility tests (`report_clear`, `report`), answered later from any thread
+  with `nv2a_batch_report()`, and `idle`/`poll` when the walk catches up.
 
-All calls come from the NV2A poll thread, one at a time, so a back end can
-create its window and device lazily and pump messages from `flip`.
+What it may ask of the toolkit is in `nv2a_backend_services.h`: among it
+`nv2a_batch_transform()`, which runs a batch's vertices through the title's
+program or the fixed function on the CPU, and `nv2a_backend_decode_texture`.
 
-A back end that transforms vertices itself, or needs all four stages and the
-combiners, registers an `Nv2aBatchBackend` as well (`nv2a_backend_batch.h`): it
-gets each batch before transform, points and lines included, with the state as
-the title programmed it, and may answer visibility tests. A batch it refuses
-takes the path above.
+Every call but `memory_freed` comes from the executor's thread, one at a time.
 
 Things a back end should get right. These come from a Direct3D 11 back end
-written against this interface for one title; that back end is not in this
-tree, so treat them as advice from one implementation, not as tested behaviour
-of the code here:
+written against an earlier form of this interface (transformed triangles) for
+one title; that back end is not in this tree, so treat them as advice from one
+implementation, not as tested behaviour of the code here:
 
 - **Window z is compared as it is.** `SET_CLIP_MIN`/`MAX` only clip. A title
   narrows the range for a low-detail layer so it is cut off near the eye; a back
@@ -263,11 +265,6 @@ of the code here:
   triangle that reaches behind the eye keeps its true winding; the NV2A decides
   from the projected, mirrored one. Decide culling per triangle from the
   projected screen positions and draw with the rasteriser's culling off.
-
-Not passed on yet: the register-combiner state, and texture stages 1–3 (a back
-end sees stage 0 and the diffuse colour), so effects that need a second stage
-or a combiner program only appear on the CPU rasteriser. Extend `Nv2aBatch`
-when it matters rather than adding callbacks.
 
 ## Switches
 

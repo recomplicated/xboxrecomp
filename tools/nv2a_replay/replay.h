@@ -13,7 +13,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "nv2a_backend_batch.h"
+#include "nv2a_backend_services.h"
 
 /* ---- runtime.c ---------------------------------------------------------- */
 

@@ -152,7 +152,7 @@ each is compiled before its first draw, to compare.
    the executor then draws nothing into guest memory.
 3. **First Vulkan path.** CPU-transformed vertices, combiners, four stages,
    blending, depth, stencil and culling. Shown by a readback into guest
-   memory at each flip through the existing `present_sync` hook, which stalls
+   memory at each flip, which stalls
    the GPU: a stopgap steps 6 and 7 remove, and nothing may depend on it.
 4. **Cache and sync design review**, from what step 3 measured: renders to
    texture, target reads, CPU writes to surfaces. The
@@ -288,8 +288,9 @@ Sections 3, 5 and 6 of the [design](nv2a-vulkan-sync.md), without `touch`
   `RECOMP_NV2A_VK_FRAMES_IN_FLIGHT=1` or 3 to compare. The flip submits and goes
   on, waiting only when the GPU is as many frames behind.
 - **The picture** is not copied to the host: the flip records a copy on the
-  card for [the window](#the-window). The executor asks through
-  `nv2a_backend_set_present()`; a back end without it presents as before.
+  card for [the window](#the-window), and the back end's `flip` tells the
+  executor so; a back end whose `flip` returns 0 leaves the picture to the
+  toolkit's window, from guest memory.
 - **What reads guest memory itself gets it, with a wait:** textures the card
   cannot make, palettes, vertex arrays in a drawn surface, batches the CPU
   rasteriser draws, frame dumps. A capture (`RECOMP_FRAME_CAPTURE`) does not
@@ -357,7 +358,7 @@ looks, and a batch the CPU rasteriser draws.
 Visibility tests only, section 5 of the [design](nv2a-vulkan-sync.md). Showing
 the card's image without a copy is left: no measurement calls for it so far.
 
-- **The contract** (`nv2a_backend_batch.h`, version 2): `report_clear`, `report`
+- **The contract** (`nv2a_backend.h`): `report_clear`, `report`
   and `idle`. A back end that takes a report answers it later, from any thread,
   with `nv2a_batch_report()`. What the executor's own drawing counted is added.
 - **Counting:** batches drawn while `SET_ZPASS_PIXEL_COUNT_ENABLE` is on are in
@@ -608,7 +609,7 @@ tools and the tests draw without a window.
   `touch` the flip goes on ([6b](#step-6b-as-built)); with `always` it copies
   everything drawn back to guest memory and waits for the GPU.
 - **To the executor** the flip says the window has the picture
-  (`nv2a_backend_set_present`, nonzero), and guest memory may lack it. With
+  (`flip` returns nonzero), and guest memory may lack it. With
   `always` and no Vulkan window (tools, tests, one closed) it says 0, and the
   toolkit's window takes guest memory's.
 - **A thread** waits for the vblank the flip will be held until (`Nv2aPresent`'s

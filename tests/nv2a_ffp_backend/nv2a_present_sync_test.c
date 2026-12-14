@@ -17,14 +17,14 @@ static uint8_t *const s_mem = (uint8_t *)s_memory;
 static int s_fail;
 static unsigned s_events[8], s_event_count, s_present_count, s_draw_count;
 static uint32_t s_presented[4], s_presented_va[4];
-static int s_flip_writes, s_flip_presents;
+static int s_flip_writes;
 static Nv2aBackendFixture s_backend;
 
 #define CHECK(c) do { if (!(c)) { \
     fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); s_fail = 1; \
 } } while (0)
 
-enum { EVENT_SYNC = 1, EVENT_PRESENT, EVENT_FLIP, EVENT_LATE };
+enum { EVENT_SYNC = 1, EVENT_PRESENT, EVENT_FLIP };
 
 #define NV2A_STUBS_OWN_PRESENT
 #define NV2A_STUBS_OWN_CLOCK
@@ -56,6 +56,12 @@ void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch)
 }
 
 static void write_pixel(uint32_t pixel) { memcpy(s_mem + FB_ADDR, &pixel, sizeof pixel); }
+
+/* The back end keeps NEW_PIXEL on its side: it reaches guest memory when the
+ * flip writes it there (s_flip_writes) or when a sync asks. */
+static uint32_t s_sync_va, s_sync_cause;
+static uint64_t s_sync_bytes;
+static Nv2aPresent s_flipped;
 static void observe_backend(Nv2aBackendFixture *fixture,
                             const Nv2aBackendFixtureEvent *backend_event,
                             void *opaque)
@@ -64,19 +70,21 @@ static void observe_backend(Nv2aBackendFixture *fixture,
     (void)opaque;
     switch (backend_event->type) {
     case NV2A_BACKEND_FIXTURE_DRAW:
-        CHECK(backend_event->surface.color_va == FB_ADDR);
+        CHECK(backend_event->target.color_va == FB_ADDR);
         s_draw_count++;
         break;
-    case NV2A_BACKEND_FIXTURE_PRESENT_SYNC:
+    case NV2A_BACKEND_FIXTURE_SYNC:
         event(EVENT_SYNC);
+        s_sync_va = backend_event->sync_va;
+        s_sync_bytes = backend_event->sync_bytes;
+        s_sync_cause = (uint32_t)backend_event->sync_cause;
         write_pixel(NEW_PIXEL);
         break;
     case NV2A_BACKEND_FIXTURE_FLIP:
         event(EVENT_FLIP);
+        s_flipped = backend_event->present;
         if (s_flip_writes)
             write_pixel(NEW_PIXEL);
-        if (s_flip_presents)
-            xbox_FramebufferWindowPresent(FB_ADDR, 4);
         break;
     case NV2A_BACKEND_FIXTURE_CLEAR:
         break;
@@ -94,7 +102,10 @@ static void reset_events(void)
     memset(s_presented_va, 0, sizeof s_presented_va);
     s_event_count = s_present_count = 0;
     s_draw_count = 0;
-    s_flip_writes = s_flip_presents = 0;
+    s_flip_writes = 0;
+    s_sync_va = s_sync_cause = 0;
+    s_sync_bytes = 0;
+    memset(&s_flipped, 0, sizeof s_flipped);
     nv2a_backend_fixture_reset(&s_backend);
 }
 
@@ -158,25 +169,13 @@ static void draw_to_first_surface(void)
     method(0x0210, 0x9000);
 }
 
-static uint32_t s_late_va, s_late_pitch;
-static int s_late_answer;
-
-static int late_present(const Nv2aPresent *p)
-{
-    CHECK(p->aa_sy == 1);
-    s_late_va = p->va;
-    s_late_pitch = p->pitch;
-    event(EVENT_LATE);
-    return s_late_answer;
-}
-
 int main(int argc, char **argv)
 {
     if (argc != 2) {
         fprintf(stderr, "expected the framebuffer dump prefix\n");
         return 2;
     }
-    nv2a_backend_fixture_init(&s_backend);
+    nv2a_backend_fixture_init(&s_backend, 0, 1);
     nv2a_backend_fixture_set_observer(&s_backend, observe_backend, NULL);
     method(0x0208, 0x0008);
     method(0x0200, 1u << 16);
@@ -184,88 +183,58 @@ int main(int argc, char **argv)
     method(0x020C, 4);
     method(0x0210, FB_ADDR);
 
+    /* The software back end: guest memory is the picture. */
     reset_events();
     write_pixel(OLD_PIXEL);
     flip_and_check_dump(argv[1], 0, OLD_PIXEL);
     CHECK(s_event_count == 1 && s_events[0] == EVENT_PRESENT);
     CHECK(s_present_count == 1 && s_presented[0] == OLD_PIXEL);
 
-    nv2a_backend_register(nv2a_backend_fixture_bind(&s_backend));
+    /* A back end that leaves the picture to guest memory writes it there in
+     * flip(), before the window's copy; the dump asks for its range. */
+    CHECK(nv2a_backend_register(nv2a_backend_fixture_bind(&s_backend)));
+    s_backend.flip_answer = 0;
     reset_events();
     write_pixel(OLD_PIXEL);
-    s_flip_writes = s_flip_presents = 1;
-    flip_and_check_dump(argv[1], 1, OLD_PIXEL);
-    CHECK(s_event_count == 3 && s_events[0] == EVENT_PRESENT &&
-          s_events[1] == EVENT_FLIP && s_events[2] == EVENT_PRESENT);
-    CHECK(s_present_count == 2 && s_presented[0] == OLD_PIXEL && s_presented[1] == NEW_PIXEL);
-
-    nv2a_backend_register_with_present_sync(
-        nv2a_backend_fixture_bind(&s_backend),
-        nv2a_backend_fixture_present_sync);
-    reset_events();
-    write_pixel(OLD_PIXEL);
+    s_flip_writes = 1;
     draw_to_first_surface();
-    flip_and_check_dump(argv[1], 2, NEW_PIXEL);
-    CHECK(s_event_count == 3 && s_events[0] == EVENT_SYNC &&
-          s_events[1] == EVENT_PRESENT && s_events[2] == EVENT_FLIP);
+    flip_and_check_dump(argv[1], 1, NEW_PIXEL);
+    CHECK(s_event_count == 3 && s_events[0] == EVENT_FLIP &&
+          s_events[1] == EVENT_PRESENT && s_events[2] == EVENT_SYNC);
     CHECK(s_present_count == 1 && s_presented_va[0] == FB_ADDR && s_presented[0] == NEW_PIXEL);
+    CHECK(s_flipped.va == FB_ADDR && s_flipped.pitch == 4 && s_flipped.aa_sy == 1);
+    CHECK(s_sync_cause == NV2A_SYNC_DUMP && s_sync_va == FB_ADDR && s_sync_bytes >= 4);
 
-    nv2a_backend_register_with_present_sync(
-        nv2a_backend_fixture_bind(&s_backend), NULL);
+    /* One that shows the picture itself: no window copy, and the dump still
+     * reads guest memory once sync() has stored it. */
+    method(0x0210, FB_ADDR);
+    s_backend.flip_answer = 1;
+    reset_events();
+    write_pixel(OLD_PIXEL);
+    flip_and_check_dump(argv[1], 2, NEW_PIXEL);
+    CHECK(s_event_count == 2 && s_events[0] == EVENT_FLIP && s_events[1] == EVENT_SYNC);
+    CHECK(s_present_count == 0);
+    CHECK(s_flipped.va == FB_ADDR && s_flipped.pitch == 4);
+
+    /* Without sync() the dump reads what guest memory holds. */
+    nv2a_backend_fixture_init(&s_backend, 0, 0);
+    nv2a_backend_fixture_set_observer(&s_backend, observe_backend, NULL);
+    CHECK(nv2a_backend_register(nv2a_backend_fixture_bind(&s_backend)));
+    s_backend.flip_answer = 0;
     reset_events();
     write_pixel(OLD_PIXEL);
     flip_and_check_dump(argv[1], 3, OLD_PIXEL);
-    CHECK(s_event_count == 2 && s_events[0] == EVENT_PRESENT && s_events[1] == EVENT_FLIP);
+    CHECK(s_event_count == 2 && s_events[0] == EVENT_FLIP && s_events[1] == EVENT_PRESENT);
     CHECK(s_present_count == 1 && s_presented[0] == OLD_PIXEL);
 
-    nv2a_backend_register_with_present_sync(
-        nv2a_backend_fixture_bind(&s_backend),
-        nv2a_backend_fixture_present_sync);
-    nv2a_backend_register(nv2a_backend_fixture_bind(&s_backend));
+    /* Unregistered: the software back end again, and the table hears nothing. */
+    CHECK(nv2a_backend_register(NULL));
     reset_events();
     write_pixel(OLD_PIXEL);
     flip_and_check_dump(argv[1], 4, OLD_PIXEL);
-    CHECK(s_event_count == 2 && s_events[0] == EVENT_PRESENT && s_events[1] == EVENT_FLIP);
-    CHECK(s_present_count == 1 && s_presented[0] == OLD_PIXEL);
-
-    /* The back end shows the picture itself, or leaves it to guest memory. A
-     * dump asks for the sync. */
-    nv2a_backend_register_with_present_sync(
-        nv2a_backend_fixture_bind(&s_backend),
-        nv2a_backend_fixture_present_sync);
-    nv2a_backend_set_present(late_present);
-    reset_events();
-    write_pixel(OLD_PIXEL);
-    s_late_answer = 1;
-    flip_and_check_dump(argv[1], 5, NEW_PIXEL);
-    CHECK(s_event_count == 3 && s_events[0] == EVENT_LATE &&
-          s_events[1] == EVENT_SYNC && s_events[2] == EVENT_FLIP);
-    CHECK(s_present_count == 0 && s_late_va == FB_ADDR && s_late_pitch == 4);
-    reset_events();
-    write_pixel(OLD_PIXEL);
-    s_late_answer = 0;
-    flip_and_check_dump(argv[1], 6, NEW_PIXEL);
-    CHECK(s_event_count == 4 && s_events[0] == EVENT_LATE && s_events[1] == EVENT_PRESENT &&
-          s_events[2] == EVENT_SYNC && s_events[3] == EVENT_FLIP);
-    CHECK(s_present_count == 1 && s_presented[0] == OLD_PIXEL);
-
-    nv2a_backend_register_with_present_sync(
-        NULL, nv2a_backend_fixture_present_sync);
-    reset_events();
-    write_pixel(OLD_PIXEL);
-    flip_and_check_dump(argv[1], 7, OLD_PIXEL);
     CHECK(s_event_count == 1 && s_events[0] == EVENT_PRESENT);
     CHECK(s_present_count == 1 && s_presented[0] == OLD_PIXEL);
-
-    nv2a_backend_register_with_present_sync(
-        nv2a_backend_fixture_bind(&s_backend),
-        nv2a_backend_fixture_present_sync);
-    nv2a_backend_register(NULL);
-    reset_events();
-    write_pixel(OLD_PIXEL);
-    flip_and_check_dump(argv[1], 8, OLD_PIXEL);
-    CHECK(s_event_count == 1 && s_events[0] == EVENT_PRESENT);
-    CHECK(s_present_count == 1 && s_presented[0] == OLD_PIXEL);
+    CHECK(s_backend.flips == 0 && s_backend.syncs == 0);
     CHECK(s_backend.thread_mismatches == 0 && s_backend.dropped_events == 0);
 
     if (!s_fail)

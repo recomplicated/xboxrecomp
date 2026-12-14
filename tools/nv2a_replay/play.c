@@ -22,7 +22,7 @@ static int s_transform;
 static uint32_t s_max;
 static Nv2aVshOutput *s_out;
 
-static int take_batch(const Nv2aRawBatch *b)
+static void take_batch(const Nv2aRawBatch *b)
 {
     g_batches++;
     g_vertices += b->index_count;
@@ -35,22 +35,23 @@ static int take_batch(const Nv2aRawBatch *b)
         }
         nv2a_batch_transform(0, b->index_count, s_out);
     }
-    return 1;
 }
 
-static int take_clear(const Nv2aTarget *t, const Nv2aRenderState *rs,
-                      const Nv2aRawClear *c)
+static void take_clear(const Nv2aTarget *t, const Nv2aRenderState *rs,
+                       const Nv2aRawClear *c)
 {
     (void)t; (void)rs; (void)c;
-    return 1;
 }
 
-static const Nv2aBatchBackend s_taker = { NV2A_BATCH_VERSION, take_batch, take_clear };
+static const Nv2aBackend s_taker = {
+    NV2A_BACKEND_VERSION, sizeof(Nv2aBackend), NV2A_BACKEND_CAP_SMALL_BATCHES,
+    take_batch, take_clear
+};
 
 void play_take_batches(int transform)
 {
     s_transform = transform;
-    nv2a_backend_register_batches(&s_taker);
+    nv2a_backend_register(&s_taker);
 }
 
 /* ---- --skip ------------------------------------------------------------- */

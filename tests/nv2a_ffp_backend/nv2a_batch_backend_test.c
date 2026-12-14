@@ -1,7 +1,7 @@
 /*
- * The batch back end (nv2a_backend_batch.h): what a batch, a clear and a
- * vertex program look like on arrival, and that a refusal, a removal or
- * another version leaves every other path as it was.
+ * A back end (nv2a_backend.h): what a batch, a clear and a vertex program
+ * look like on arrival, what a table without small batches is not handed,
+ * and that a removal or another version leaves the executor's own drawing.
  */
 #include <math.h>
 #include <stddef.h>
@@ -10,8 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "nv2a_backend_batch.h"
-#include "nv2a_backend_fixture.h"
+#include "nv2a_backend.h"
+#include "nv2a_backend_services.h"
 
 #define MEM_BYTES 0x10000u
 #define COLOR_AT  0x8000u
@@ -51,7 +51,7 @@ static int near(float a, float b) { return fabsf(a - b) < 1e-3f; }
 /* ---- The back end under test: keeps a copy of the last call. ---------- */
 
 static struct {
-    int draws, clears, accept;
+    int draws, clears;
     Nv2aRawBatch b;
     uint32_t indices[8];
     Nv2aBatchAttr attrs[16];
@@ -71,7 +71,7 @@ static struct {
     Nv2aRenderState clear_state;
 } s_got;
 
-static int on_draw(const Nv2aRawBatch *b)
+static void on_draw(const Nv2aRawBatch *b)
 {
     uint32_t n = b->index_count < 4 ? b->index_count : 4;
 
@@ -95,17 +95,15 @@ static int on_draw(const Nv2aRawBatch *b)
     CHECK(!nv2a_batch_transform(b->index_count, 1, s_got.out));   /* past the end */
     CHECK(!nv2a_batch_positions(b->index_count, 1, s_got.from));
     CHECK(nv2a_batch_positions(0, n, s_got.from));
-    return s_got.accept;
 }
 
-static int on_clear(const Nv2aTarget *t, const Nv2aRenderState *rs,
-                    const Nv2aRawClear *c)
+static void on_clear(const Nv2aTarget *t, const Nv2aRenderState *rs,
+                     const Nv2aRawClear *c)
 {
     s_got.clears++;
     s_got.clear = *c;
     s_got.clear_target = *t;
     s_got.clear_state = *rs;
-    return s_got.accept;
 }
 
 static struct { int clears, reports, idles, accept; Nv2aReport r; } s_rep;
@@ -130,9 +128,10 @@ static void on_memory_freed(uint32_t va, uint32_t bytes)
     s_freed.bytes = bytes;
 }
 
-static const Nv2aBatchBackend s_ours = {
-    NV2A_BATCH_VERSION, on_draw, on_clear, on_report_clear, on_report, on_idle,
-    on_memory_freed
+static Nv2aBackend s_ours = {
+    NV2A_BACKEND_VERSION, sizeof(Nv2aBackend), NV2A_BACKEND_CAP_SMALL_BATCHES,
+    on_draw, on_clear, NULL, NULL, NULL, on_memory_freed, on_report_clear,
+    on_report, on_idle
 };
 
 /* A 16x8 surface, positions at 0x2000 (float4 x 3) under an orthographic
@@ -169,18 +168,20 @@ static void draw_arrays(uint32_t prim, uint32_t first, uint32_t count)
 
 static void test_registration(void)
 {
-    Nv2aBatchBackend other = s_ours;
+    Nv2aBackend other = s_ours;
 
-    other.version = NV2A_BATCH_VERSION + 1;
-    CHECK(!nv2a_backend_register_batches(&other));
+    other.version = NV2A_BACKEND_VERSION + 1;
+    CHECK(!nv2a_backend_register(&other));
+    other.version = NV2A_BACKEND_VERSION;
+    other.size = offsetof(Nv2aBackend, draw) - 1;     /* too short to hold draw */
+    CHECK(!nv2a_backend_register(&other));
     draw_arrays(5, 0, 3);
     CHECK(s_got.draws == 0);
-    CHECK(nv2a_backend_register_batches(&s_ours));
+    CHECK(nv2a_backend_register(&s_ours));
 }
 
 static void test_fixed_function(void)
 {
-    s_got.accept = 1;
     memset(s_mem + COLOR_AT, 0, 64 * 8);
     method_float(0x0394, 0.25f);
     method(0x09F8, 0x12345678u);                 /* no field of its own */
@@ -271,8 +272,8 @@ static void test_two_sided(void)
     method(0x1760 + 4 * 3, 2);
 }
 
-/* The executor's own drawing needs three vertices; a batch back end is handed
- * points and lines. */
+/* The executor's own drawing needs three vertices; a back end with
+ * NV2A_BACKEND_CAP_SMALL_BATCHES is handed points and lines. */
 static void test_points(void)
 {
     int before = s_got.draws;
@@ -413,10 +414,10 @@ static void test_memory_freed(void)
 {
     nv2a_pb_exec_memory_freed(0x80123000u, 0x4000u);
     CHECK(s_freed.calls == 1 && s_freed.va == 0x80123000u && s_freed.bytes == 0x4000u);
-    nv2a_backend_register_batches(NULL);
+    CHECK(nv2a_backend_register(NULL));
     nv2a_pb_exec_memory_freed(0x80123000u, 0x4000u);
     CHECK(s_freed.calls == 1);
-    CHECK(nv2a_backend_register_batches(&s_ours));
+    CHECK(nv2a_backend_register(&s_ours));
 }
 
 /* A report is the back end's to write, or the executor's. */
@@ -454,44 +455,39 @@ static void test_reports(void)
     nv2a_pb_exec_idle();
     CHECK(s_rep.idles == 1);
 
-    /* What the executor drew itself is handed over. */
-    s_got.accept = 0;
+    /* What the software back end drew is counted. */
+    CHECK(nv2a_backend_register(NULL));
     method(0x17C8, 1);
     method(0x17CC, 1);
     draw_arrays(5, 0, 3);
     method(0x17CC, 0);
     method(0x17D0, 0x01003000u);
     memcpy(w, s_mem + 0x3000, 16);
-    CHECK(w[2] > 0 && w[2] == s_rep.r.pixels);
-    s_got.accept = 1;
+    CHECK(w[2] > 0 && s_rep.reports == 2);
+    CHECK(nv2a_backend_register(&s_ours));
 }
 
-/* Refused, a batch or a clear goes where it went before. */
-static void test_refusal_and_removal(void)
+/* A table without NV2A_BACKEND_CAP_SMALL_BATCHES is handed no points or
+ * lines; removed, the executor draws and clears itself. */
+static void test_small_batches_and_removal(void)
 {
-    Nv2aBackendFixture f;
-    int draws;
+    Nv2aBackend no_small = s_ours;
+    int draws, clears;
 
-    nv2a_backend_fixture_init(&f);
-    nv2a_backend_register(nv2a_backend_fixture_bind(&f));
-    draw_arrays(5, 0, 3);
-    method(0x1D94, 0xF0);
-    CHECK(f.draws == 0 && f.clears == 0);
-
-    s_got.accept = 0;
+    no_small.caps = 0;
+    CHECK(nv2a_backend_register(&no_small));
     draws = s_got.draws;
+    draw_arrays(1, 0, 1);
+    draw_arrays(2, 0, 2);
+    CHECK(s_got.draws == draws);
     draw_arrays(5, 0, 3);
-    draw_arrays(1, 0, 1);                        /* too few for triangles */
-    method(0x1D94, 0xF0);
-    CHECK(s_got.draws == draws + 2 && f.draws == 1 && f.clears == 1);
+    CHECK(s_got.draws == draws + 1);
 
-    CHECK(nv2a_backend_register_batches(NULL));
+    CHECK(nv2a_backend_register(NULL));
+    clears = s_got.clears;
     draw_arrays(5, 0, 3);
-    method(0x1D94, 0xF0);
-    CHECK(s_got.draws == draws + 2 && f.draws == 2 && f.clears == 2);
-
-    nv2a_backend_register(NULL);
     method(0x1D94, 0xF0);                        /* the executor's own */
+    CHECK(s_got.draws == draws + 1 && s_got.clears == clears);
     CHECK(s_mem[COLOR_AT] == 0x30 && s_mem[COLOR_AT + 3] == 0xFF);
 }
 
@@ -515,7 +511,7 @@ int main(void)
     test_clear();
     test_memory_freed();
     test_reports();
-    test_refusal_and_removal();
+    test_small_batches_and_removal();
     if (!s_fail)
         puts("NV2A batch back end: ok");
     return s_fail;

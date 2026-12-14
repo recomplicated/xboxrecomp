@@ -1,7 +1,8 @@
 /* The executor's fixed-function path, seen through a render back end.
  *
  * Methods go in as a title's pushbuffer would deliver them, a fake back end
- * records what the executor hands it, and the numbers are checked by hand:
+ * records what the executor hands it (each batch's vertices as
+ * nv2a_batch_transform() gives them), and the numbers are checked by hand:
  *
  *   - a composite matrix and viewport offset put a triangle where the
  *     transform says, scaled by the surface's anti-aliasing factor;
@@ -84,8 +85,8 @@ int main(void)
 {
     uint32_t i;
 
-    nv2a_backend_fixture_init(&s_be);
-    nv2a_backend_register(nv2a_backend_fixture_bind(&s_be));
+    nv2a_backend_fixture_init(&s_be, 0, 0);
+    CHECK(nv2a_backend_register(nv2a_backend_fixture_bind(&s_be)));
 
     /* A 640x480 surface at 2x2 anti-aliasing: SET_SURFACE_CLIP is in logical
      * pixels, the real surface is 1280x960 with a 5120-byte pitch. */
@@ -126,9 +127,10 @@ int main(void)
 
     CHECK(s_be.draws == 1);
     CHECK(s_be.count == 3);
-    CHECK(s_be.surf.aa_sx == 2 && s_be.surf.aa_sy == 2);
-    CHECK(s_be.surf.width == 1280 && s_be.surf.height == 960);
-    CHECK(s_be.surf.pitch == 5120 && s_be.surf.bytes_per_pixel == 4);
+    CHECK(s_be.prim == 5 && s_be.transformed);
+    CHECK(s_be.target.aa_sx == 2 && s_be.target.aa_sy == 2);
+    CHECK(s_be.target.clip_w == 1280 && s_be.target.clip_h == 960);
+    CHECK(s_be.target.color_pitch == 5120 && s_be.target.bytes_per_pixel == 4);
     CHECK(!s_be.textured);
     /* (-1,-1) -> (0, 480) -> x2 = (0, 960); (1,-1) -> (640, 480) -> (1280, 960);
      * (0, 1) -> (320, 0) -> (640, 0). */
@@ -307,7 +309,7 @@ int main(void)
     /* Anti-aliasing off: the same transform lands unscaled. */
     m(0x0208, 0x0008);
     m(0x17FC, 5); m(0x1810, 2u << 24); m(0x17FC, 0);
-    CHECK(s_be.surf.aa_sx == 1 && s_be.surf.width == 640);
+    CHECK(s_be.target.aa_sx == 1 && s_be.target.clip_w == 640);
     CHECK(near_(s_be.v[1].x, 640.0f) && near_(s_be.v[1].y, 480.0f));
 
     /* The same triangle with its vertices in the pushbuffer: an inline array,
@@ -339,38 +341,28 @@ int main(void)
         }
     }
 
-    /* A triangle strip of four vertices is two triangles. With
-     * RECOMP_STRIP_ALT_WINDING the second one (odd) is emitted with its first two
-     * vertices swapped so it winds like the first; without it the strip's order
-     * is kept (the test runs once each way). Vertex 3 is at (1, 1). */
+    /* A triangle strip of four vertices arrives as one, in the strip's order:
+     * the back end makes the triangles. Vertex 3 is at (1, 1). */
     {
-        const int alt = getenv("RECOMP_STRIP_ALT_WINDING") != NULL;
-
         putf(0x2024, 1); putf(0x2028, 1); putf(0x202C, 0);
         put32(0x300C, 0xFF804020u);
         putf(0x4024, 0); putf(0x4028, 0); putf(0x402C, 1);
         m(0x17FC, 6); m(0x1810, 3u << 24); m(0x17FC, 0);       /* TRIANGLE_STRIP, 4 vertices */
-        CHECK(s_be.count == 6);
-        /* triangle 0 is vertices 0 1 2 either way */
+        CHECK(s_be.prim == 6 && s_be.count == 4);
         CHECK(near_(s_be.v[0].x, 0.0f)   && near_(s_be.v[1].x, 640.0f) && near_(s_be.v[2].x, 320.0f));
-        if (alt) {                                   /* triangle 1: 2 1 3 */
-            CHECK(near_(s_be.v[3].x, 320.0f) && near_(s_be.v[4].x, 640.0f) && near_(s_be.v[5].x, 640.0f));
-            CHECK(near_(s_be.v[3].y, 0.0f)   && near_(s_be.v[4].y, 480.0f) && near_(s_be.v[5].y, 0.0f));
-        } else {                                     /* triangle 1: 1 2 3 */
-            CHECK(near_(s_be.v[3].x, 640.0f) && near_(s_be.v[4].x, 320.0f) && near_(s_be.v[5].x, 640.0f));
-            CHECK(near_(s_be.v[3].y, 480.0f) && near_(s_be.v[4].y, 0.0f)   && near_(s_be.v[5].y, 0.0f));
-        }
+        CHECK(near_(s_be.v[3].x, 640.0f) && near_(s_be.v[3].y, 0.0f));
     }
 
     /* A garbage index (the walk is 32 bits wide now) must not reach outside
      * guest memory: start 0xFFFFFF at a 12-byte stride is 200 MB past the
-     * array, and the batch is dropped instead of read. The test buffer is
-     * 64 KB, so reading it would fault. */
+     * array: the back end is handed the batch as sent, and the transform
+     * refuses it instead of reading. The test buffer is 64 KB, so reading it
+     * would fault. */
     {
         int draws = s_be.draws;
 
         m(0x17FC, 5); m(0x1810, 0xFFFFFFu | (2u << 24)); m(0x17FC, 0);
-        CHECK(s_be.draws == draws);
+        CHECK(s_be.draws == draws + 1 && !s_be.transformed);
     }
 
     /* The semaphore release lands where the title said. */
@@ -401,7 +393,7 @@ int main(void)
                               -7.3f, -251.9f, 120.1f, 300.7f,
                               0.0301f, 0.1137f, 0.49731f, 1.7313f,
                               0.0317f, 0.1171f, 1.0133f, 2.3719f };
-        Nv2aVertex ffp[15];
+        Nv2aFixtureVertex ffp[15];
         uint32_t ins[5][4], k, n = 15, seed = 12345u;
 
         for (i = 0; i < n * 3; i++) {

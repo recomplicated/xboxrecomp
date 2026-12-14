@@ -1,12 +1,12 @@
 /* A frame that only clears its surface (then CPU-blits into it, as a video
  * player does) presents that surface at the flip, not the last one drawn:
- * also when a batch back end does the clearing. */
+ * with the software back end and with another one doing the clearing. */
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
-#include "nv2a_backend_batch.h"
+#include "nv2a_backend.h"
 
 #define MEM_BYTES 0x10000u
 #define FB_A 0x8000u
@@ -38,22 +38,16 @@ void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch)
         memcpy(&s_presented_pixel, s_mem + va, sizeof(uint32_t));
 }
 
-static void draw_surface(const Nv2aSurface *s, const Nv2aBatch *batch)
-{
-    (void)s; (void)batch;
-}
-/* Draws only: clears stay on the executor's own path. */
-static const Nv2aBackend s_backend = {NULL, draw_surface, NULL};
-
-/* Clears only, its pixels put into memory as a host renderer's copy would. */
-static int batch_clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aRawClear *c)
+/* Clears, its pixels put into memory as a host renderer's copy would. */
+static void table_clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aRawClear *c)
 {
     (void)rs;
     if (c->flags & 0xF0)
         memcpy(s_mem + t->color_va, &c->argb, 4);
-    return 1;
 }
-static const Nv2aBatchBackend s_batches = {NV2A_BATCH_VERSION, NULL, batch_clear};
+static const Nv2aBackend s_table = {
+    NV2A_BACKEND_VERSION, sizeof(Nv2aBackend), 0, NULL, table_clear
+};
 
 extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 static void method(uint32_t number, uint32_t value) { nv2a_pb_exec_method(0, number, value); }
@@ -78,7 +72,6 @@ int main(void)
     method(0x0200, 1u << 16);   /* 1x1 clip */
     method(0x0204, 1u << 16);
     method(0x020C, 4);          /* pitch */
-    nv2a_backend_register(&s_backend);
 
     /* Frame 1 draws into A. */
     method(0x0210, FB_A);
@@ -94,9 +87,9 @@ int main(void)
     CHECK(s_present_count == 2 && s_presented_va == FB_B);
     CHECK(s_presented_pixel == CLEAR_PIXEL);
 
-    /* Frame 3 clears C through the batch back end; frame 4 only A's depth,
+    /* Frame 3 clears C through another back end; frame 4 only A's depth,
      * which shows nothing new. */
-    nv2a_backend_register_batches(&s_batches);
+    CHECK(nv2a_backend_register(&s_table));
     s_windows = 0;
     method(0x0210, FB_C);
     method(0x1D94, 0xF0);
@@ -110,8 +103,7 @@ int main(void)
     method(0x0130, 0);
     CHECK(s_presented_va == FB_C);
 
-    nv2a_backend_register_batches(NULL);
-    nv2a_backend_register(NULL);
+    CHECK(nv2a_backend_register(NULL));
     if (!s_fail)
         puts("NV2A clear-only frame: ok");
     return s_fail;
