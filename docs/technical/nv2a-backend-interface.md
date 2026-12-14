@@ -1,0 +1,248 @@
+# One render back-end interface
+
+Status: being built on branch `one-backend`, 2026-12-14. Stages done: none yet.
+
+The pushbuffer executor (`src/kernel/nv2a_pb_exec.c`) decodes what a title
+asks the GPU to do. Something then has to draw it and show it. Today that
+"something" is spread over three registrations, a built-in CPU rasteriser
+the executor falls back to draw by draw, and three ways to put a picture in
+the window. This page says what is there, what was measured, and the one
+interface that replaces it, in stages that each stand alone.
+
+The fork no longer shapes this code to be sent upstream as it is. Upstream
+issue #306 asked how the back-end contract should grow; our two questions
+there (a second table or a growing batch; who presents) are unanswered.
+This design answers them for the fork. What upstream decides later can
+still be met by an adapter.
+
+## What is there today
+
+**Drawing: three registrations.**
+
+| Registration | Header | What it carries | Who uses it |
+|---|---|---|---|
+| `Nv2aBackend` | `nv2a_backend.h` | Triangles the executor has already transformed and clipped, stage 0, one colour; `clear`, `draw`, `flip`; with `present_sync` | Tests only (`tests/nv2a_ffp_backend`). The Vulkan renderer registers an empty one to get `present_sync`. |
+| `Nv2aBatchBackend` v5 | `nv2a_backend_batch.h` | The batch as the title sent it; `draw`, `clear`, reports, `idle`, `memory_freed`, `blit`, `poll` | The Vulkan renderer, `nv2a-replay`, tests |
+| `nv2a_backend_set_present` | `nv2a_backend.h` | The flip, for a back end that shows the picture itself | The Vulkan renderer |
+
+**Drawing: the fall-through.** `raster_batch_drawn()` offers each batch to
+the batch table. If that returns 0 the batch goes to `Nv2aBackend.draw` if
+one is registered, and otherwise to the executor's own CPU rasteriser, which
+draws into guest memory. A back end that refuses one batch therefore has to
+treat all of guest memory as newer than its own surfaces (the Vulkan
+renderer's `refused()`).
+
+**Reach-arounds.** The renderer includes or declares, outside the two
+back-end headers: guest memory (`xbox_GetMemoryOffset`, `xbox_GuestMapped`
+by `extern`, `guest_guard.h`), a register pointer (`xbox_Nv2aRegPtr`), the
+swizzle helpers in `src/d3d`, capture, the performance counters, host time,
+eight window functions and `xbox_DisplayIsWide`, and for its menu the
+input, audio and rumble services. It is started by
+`nv2a_vk_init_from_env()`, called from `xbox_memory_layout.c` under an
+`#ifdef`.
+
+**Showing: three ways.**
+
+| Path | Switch | When |
+|---|---|---|
+| GDI, from guest memory, on a 16 ms timer (`fb_present.c`) | `RECOMP_FB_WINDOW` alone | No back end shows the picture itself |
+| D3D11 swap chain, from guest memory (`gpu_present.c`) | `RECOMP_D3D_PRESENT=1` | As above; skipped once a back end has the window |
+| The Vulkan renderer's swap chain on the same window (`nv2a_vk_present.c`) | `RECOMP_NV2A_VK=1` | Every game we build |
+
+At each flip the executor still tells the window where the frame buffer is
+(`xbox_FramebufferWindowSet`, `SetAA`, `FrameStats`), whoever shows it.
+
+## What was measured
+
+- **The fall-through is not taken.** With the Vulkan renderer, across the 60
+  regression captures (five titles) and one recorded route in each of five
+  more titles, no draw and no clear went to the CPU rasteriser: its
+  triangle and pixel counts stayed 0 over 16.5 million draws.
+- **One guest-memory path is taken.** One title samples a texture in a
+  format the card cannot make (colour code 0x0C) that overlaps a drawn
+  surface; the renderer copies the surface back and decodes from guest
+  memory. Logged once per reason, so how often is not known. This is the
+  guest-memory contract below, not the draw fall-through.
+- **Built-in rasteriser work on the Vulkan path cost time.** Its depth and
+  stencil clears were 27% of the GPU thread in one profiled race (fixed
+  since by clearing them when next read, 40baf4d0). Anything else the
+  executor does only for its own rasteriser is the same kind of cost.
+- **`RECOMP_D3D_PRESENT`** is set by nothing and cannot be reached while
+  the Vulkan renderer has the window.
+
+Not measured: titles outside these ten, and levels the routes do not visit.
+
+## The design
+
+### 1. One table
+
+One structure, at the level of the batch as the title sent it. It replaces
+`Nv2aBackend`, `Nv2aBatchBackend` and `nv2a_backend_set_present`.
+
+```c
+typedef struct Nv2aBackend {
+    uint32_t version;           /* NV2A_BACKEND_VERSION */
+    uint32_t size;              /* sizeof, as the back end was built */
+    uint32_t caps;              /* NV2A_BACKEND_CAP_* */
+
+    void (*draw)(const Nv2aRawBatch *b);
+    void (*clear)(const Nv2aTarget *t, const Nv2aRenderState *rs,
+                  const Nv2aRawClear *c);
+    void (*blit)(const Nv2aBlit *b);
+
+    /* The frame is done. Nonzero: the back end shows the picture itself and
+     * guest memory may lack it. */
+    int  (*flip)(const Nv2aPresent *p);
+
+    /* Guest memory must hold what was drawn in [va, va + bytes) before this
+     * returns. `cause` says who is about to read it (NV2A_SYNC_*). */
+    void (*sync)(uint32_t va, uint64_t bytes, int cause);
+    void (*memory_freed)(uint32_t va, uint32_t bytes);
+
+    void (*report_clear)(void);
+    int  (*report)(const Nv2aReport *r);
+    void (*idle)(void);
+    void (*poll)(void);
+    void (*shutdown)(void);
+} Nv2aBackend;
+
+int nv2a_backend_register(const Nv2aBackend *backend);
+```
+
+- **Exactly one back end is registered at a time.** Registering replaces
+  the one before; NULL puts the software back end back.
+- **`draw` and `clear` return nothing.** There is no fall-through. A back
+  end that cannot draw a batch on the card draws it its own way or drops
+  it, counts it, and says so once per reason. This is the one behaviour
+  change: today a refused batch is drawn by the CPU rasteriser. The
+  measurements say it does not happen; the count and the log line are how
+  we find out if it ever does.
+- **`flip` is `set_present` and `Nv2aBackend.flip` in one.** A back end
+  that returns 0 has put the picture in guest memory, and the window takes
+  it from there.
+- **`sync` is `present_sync` with a range and a cause.** A frame dump, a
+  capture, a 2D copy the back end does not take, and the title's own reads
+  all ask the same way.
+- **Threads and lifetimes** are written at each callback in the header, as
+  they are in `nv2a_backend_batch.h` today. `memory_freed` stays the one
+  callback that may arrive on any thread.
+- **`version` and `size`** let a table built against an older header be
+  refused, or read as far as it goes.
+
+### 2. The CPU rasteriser is a back end
+
+The executor's own drawing becomes the software back end: an `Nv2aBackend`
+like any other, registered when nothing else is. The executor then only
+decodes and hands over.
+
+- It stays in the toolkit. The tests use it as the reference the Vulkan
+  renderer is compared with, `nv2a-replay --mode draw` uses it, and it is
+  what runs where there is no Vulkan device.
+- Two steps, so the first is small:
+  1. **One dispatch.** `raster_batch_drawn()`, the clear, the blit and the
+     flip call the registered table and nothing else. The software back
+     end's functions are the code that is in `nv2a_pb_exec.c` today, still
+     in that file, still reading the executor's state.
+  2. **Its own file.** The rasteriser moves to `nv2a_soft.c` and reads only
+     the batch it is handed and the services below. This is the large
+     step and can wait; nothing else depends on it.
+- Whatever the executor does only for the rasteriser (depth buffers, its
+  texture cache, its counters) moves behind the software back end's
+  callbacks, so it costs nothing when another back end draws.
+
+### 3. Services, one header
+
+What a back end may ask of the toolkit, in `nv2a_backend_services.h`. No
+`extern` declarations and no other toolkit headers in a back end.
+
+| Service | Today |
+|---|---|
+| Guest memory: base, "is this range mapped", the page guard | `xbox_GetMemoryOffset`, `extern xbox_GuestMapped`, `guest_guard.h` |
+| CPU transform of a batch's vertices, positions before transform | `nv2a_batch_transform`, `nv2a_batch_positions` |
+| Texture decode, swizzle | `nv2a_backend_decode_texture`, `src/d3d/d3d8_swizzle.h` |
+| Writing a visibility report | `nv2a_batch_report` |
+| A register's current value | `xbox_Nv2aRegPtr` |
+| Capture, performance counters, host time | `nv2a_capture.h`, `nv2a_perf.h`, `platform/host_time.h` |
+
+The window, input, audio and rumble services the renderer's menu and
+presenter use are host services, not back-end services: section 5.
+
+### 4. The guest-memory contract, written down
+
+One rule in the header: **guest memory holds what was drawn in a range
+before anything outside the back end reads it.** The pieces that exist
+today are the ways to meet it, and stay:
+
+- the copy-back modes (`always`, `touch`, `never`) say when the back end
+  writes without being asked;
+- `sync` is the ask;
+- the page guard is how `touch` hears of a read;
+- `memory_freed` and `blit` tell the back end that guest memory changed
+  under it.
+
+No behaviour changes here. `RECOMP_NV2A_VK_COPYBACK` stays as it is.
+
+### 5. Showing the picture
+
+- **`RECOMP_D3D_PRESENT` and `gpu_present.c` go.** Nothing reaches them.
+- **The executor stops driving the window.** `xbox_FramebufferWindowSet`,
+  `SetAA`, `FrameStats` and `Present` move out of the flip into the
+  software back end's `flip` (it returns 0 and hands the window its
+  frame). The executor's flip is then: `flip()`, the flip dump, the frame
+  counters.
+- **The Vulkan presenter keeps the hand-off it has**: the host owns the
+  window, input, the movie overlay and fullscreen; the presenter takes the
+  handle and presents into it. The eight window functions it uses are
+  named as the host's present service in `video_player.h`.
+- **Later, not in this work:** the software back end's frame shown through
+  the same Vulkan presenter, which would let the GDI painting go.
+
+### 6. Switches
+
+| Switch | Fate |
+|---|---|
+| `RECOMP_D3D_PRESENT` | Removed (stage A) |
+| `RECOMP_NV2A_VK` | Stays: it now means "register the Vulkan back end". Whether Vulkan becomes the default, with the software back end asked for by name, is the user's decision and not part of this work. |
+| `RECOMP_PB_EXEC`, `RECOMP_FB_WINDOW` | Unchanged |
+| `RECOMP_NV2A_VK_COPYBACK` and the renderer's settings | Unchanged |
+
+A removed switch leaves the docs entirely, with no struck-through row.
+
+## Stages
+
+Each stage is its own commits on a branch from `integration^`, and each
+leaves every test passing and every picture the same.
+
+| Stage | What | Size |
+|---|---|---|
+| A | Remove `RECOMP_D3D_PRESENT` and `gpu_present.c` | Small |
+| B | The services header; no `extern` and no stray includes in `src/nv2a_vk` | Small, no behaviour change |
+| C | One dispatch: the new `Nv2aBackend`; the software back end as a table in `nv2a_pb_exec.c`; the Vulkan renderer and `nv2a-replay` on the one table; `flip` and `sync` in it | Medium |
+| D | The old transformed-triangles path out: `Nv2aBatch`, `Nv2aVertex`, `Nv2aSurface`, `nv2a_backend_register_with_present_sync`, `nv2a_backend_set_present`, `nv2a_backend_register_batches`. `tests/nv2a_ffp_backend` rewritten on the one table: what it checks about the transform becomes checks of `nv2a_batch_transform`; what it checks about ordering and exactly-once delivery stays, against a fake back end | Medium, mostly tests |
+| E | No fall-through: Vulkan's `refused()` drops, counts and logs; the count is in the statistics line and in `nv2a-replay`'s output | Small, the behaviour change |
+| F | The executor stops driving the window (section 5) | Small |
+| G | The rasteriser in its own file (section 2, step 2) | Large, optional |
+
+Stages A, B and F do not depend on the others. C comes before D and E.
+
+## How each stage is checked
+
+- `tools/fork/test-all.py`: every test project and pytest.
+- The regression captures: 60 of 60 the same, with a replay built from the
+  branch.
+- `nv2a-replay --mode draw` on a few captures: the software back end still
+  draws the same picture as before the stage.
+- Once, after stage E and before anything is merged: one recorded route in
+  each of the ten titles, with `RECOMP_NV2A_VK_STATS=1`, reading the new
+  refused-draw count. It must be 0 everywhere, or the stage is not done.
+- The lab title's result lines, unchanged.
+
+## Not in this work
+
+- Making Vulkan the default drawing path, or removing `RECOMP_NV2A_VK`.
+- Showing the software back end's frames through the Vulkan presenter.
+- Anything sent upstream. An adapter from this table to whatever #306
+  settles on can be written when it settles.
+- Performance work on the per-draw hand-off (state by reference with
+  revisions instead of a filled batch): it fits this interface and is a
+  separate change with its own measurements.
