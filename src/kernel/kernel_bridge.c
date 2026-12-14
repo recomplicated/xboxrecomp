@@ -92,7 +92,7 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va);
 static int bridge_va_mapped(uint32_t va, uint32_t bytes)
 {
     uint64_t end = (uint64_t)va + bytes;
-    uint64_t mapped = g_xbox_map_size ? g_xbox_map_size : g_xbox_total_ram;
+    uint64_t mapped = g_xbox_total_ram;
 
     if (va < 0x1000)            /* page zero is deliberately unmapped */
         return 0;
@@ -1488,26 +1488,6 @@ static void bridge_NtAllocateVirtualMemory(void)
      * on a 4 KB boundary straddles two slots and frees hit the wrong pool. */
     uint32_t va_align = base_hint ? 4096u : 0x10000u;
     uint32_t xbox_va = xbox_HeapAlloc(size, va_align);
-    int from_heap = xbox_va != 0;
-    if (!xbox_va && (alloc_type & 0x2000) && !(alloc_type & 0x1000)) {
-        /* A pure reservation too big for the heap. Take it from the mapped
-         * space above RAM, where it costs no heap and the pages are distinct.
-         *
-         * Clamping instead -- handing back a fraction of what was asked for --
-         * is what broke Half-Life 2. It reserves 128 MB and then 200 MB, got
-         * 32 MB and 12.5 MB, and then sub-allocated across the range it
-         * believed it owned. That walked past the top of RAM, where the RAM
-         * mirrors then aliased low memory, so its containers quietly shared
-         * storage with the live heap. Granting the full range is both more honest and less
-         * damaging. Returns 0 unless the title asked for a mapping larger than
-         * RAM, so nothing changes for titles that did not. */
-        xbox_va = xbox_ReserveAlloc(size, va_align);
-        if (xbox_va) {
-            fprintf(stderr, "  [KERNEL] NtAllocateVirtualMemory: reserve of %u"
-                            " granted at 0x%08X above RAM\n", size, xbox_va);
-            fflush(stderr);
-        }
-    }
     if (!xbox_va && (alloc_type & 0x2000) && !(alloc_type & 0x1000)) {
         uint32_t want = size;
         while (want > 0x10000 && !xbox_va) {
@@ -1520,7 +1500,6 @@ static void bridge_NtAllocateVirtualMemory(void)
                     size, want);
             fflush(stderr);
             size = want;
-            from_heap = 1;
         }
     }
     if (!xbox_va) {
@@ -1529,7 +1508,7 @@ static void bridge_NtAllocateVirtualMemory(void)
     }
     /* Reserved, not committed: the heap backs it anyway, and the console's
      * RAM usage leaves it out until the title commits it. */
-    if (from_heap && (alloc_type & 0x3000) == 0x2000)
+    if ((alloc_type & 0x3000) == 0x2000)
         xbox_HeapNoteReserve(xbox_va, size);
 
     /* Write back the allocated address and actual size */
@@ -1670,14 +1649,12 @@ static void bridge_NtQueryVirtualMemory(void)
  * out from under the title.
  *
  * Guest memory is one committed mapping, and the regions a title frees here
- * came from bridge_NtAllocateVirtualMemory, i.e. from xbox_HeapAlloc (or
- * xbox_ReserveAlloc above RAM). So:
+ * came from bridge_NtAllocateVirtualMemory, i.e. from xbox_HeapAlloc. So:
  *
  *   MEM_DECOMMIT  the pages stay mapped; they are zeroed, which is what the
  *                 title sees on hardware when it commits them again (a
  *                 recommit is a no-op in the allocate bridge).
- *   MEM_RELEASE   a heap block goes back to xbox_HeapFree. A reservation
- *                 above RAM comes from a bump allocator and is not reused.
+ *   MEM_RELEASE   a heap block goes back to xbox_HeapFree.
  *
  * NT rounds the range out to whole pages and writes the rounded base and
  * size back, and so does this. */

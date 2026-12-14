@@ -1,7 +1,7 @@
 #pragma once
 /* Page tracker for guest address space above the arena (memory model 2).
  *
- * The heap (xbox_HeapAlloc, xbox_ReserveAlloc) hands out addresses inside the
+ * The heap (xbox_HeapAlloc) hands out addresses inside the
  * mapped range and never honours a caller-supplied base: it gives whatever its
  * cursor is at. That is fine for a title that passes base = NULL, but one that
  * reserves a specific high address and checks it got that address back needs a

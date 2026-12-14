@@ -52,15 +52,10 @@ int xbox_mem2_place(void *ram, size_t ram_size, void *mapping,
                     xbox_mem2_map_fn map_view, xbox_mem2_commit_fn commit_at)
 {
     const uint32_t MB = 1024u * 1024u;
-    /* To 256 MB, or as far as the title asked for with xbox_SetMapSize
-     * (rounded to 64 KB, and kept clear of the contiguous window). */
+    /* To 256 MB, the reach of the 28-bit mask. */
     uint64_t arena_top = 0x10000000u;
     size_t bytes;
 
-    if (g_xbox_map_size > arena_top)
-        arena_top = ((uint64_t)g_xbox_map_size + 0xFFFFu) & ~(uint64_t)0xFFFFu;
-    if (arena_top > 0x70000000u)
-        arena_top = 0x70000000u;
     if (arena_top < (uint64_t)ram_size + 32 * MB)
         arena_top = (uint64_t)ram_size + 192 * MB;
 
