@@ -401,13 +401,16 @@ mask: a heap buffer at `0x0505A500` reaches the chip unchanged, one at
    of RAM is mapped there, so a number at or above 64 MB is always the guest
    address of the same value. The same view is mapped at `0x80000000` + the
    number, where a title following the window rule would look.
-   `xbox_GuestToPhys` is what `MmGetPhysicalAddress` answers;
-   `xbox_PhysToGuest` is the one resolver the APU, OHCI and NV2A models use.
+   `xbox_mem2_guest_to_phys` is what `MmGetPhysicalAddress` answers;
+   `xbox_mem2_phys_to_guest` is the one resolver the APU, OHCI and NV2A
+   models use.
 3. **One bound check.** `xbox_GuestMapped(va, bytes)` is true for RAM, the
-   arena and the window. It replaces range checks that meant "below RAM
-   size".
-4. **There are no mirrors.** The slots above the arena are held no-access.
-5. **`xbox_SetMapSize` raises the arena's top**, not the size of RAM.
+   arena and the window. It replaced twelve range checks, most of which
+   meant "below RAM size" (2026-12-13).
+4. **There are no mirrors.** The range from the arena's top to the window
+   (`XBOX_HELD_TOP`) is held no-access.
+5. **The arena ends at 256 MB.** `xbox_SetMapSize`, which raised its top,
+   is gone (2026-12-13): no title called it.
 
 ### The window fills from the top
 
@@ -456,9 +459,9 @@ bottom-up filling.
 ### One case still guessed, and logged
 
 A number below 64 MB that is inside the image's address range, on a window
-page that was never handed out, cannot have come from `xbox_GuestToPhys`:
+page that was never handed out, cannot have come from `xbox_mem2_guest_to_phys`:
 the title used an image address as its own physical number without asking
-the kernel. `xbox_PhysToGuest` reads it as the image and prints a `[PHYS]`
+the kernel. `xbox_mem2_phys_to_guest` reads it as the image and prints a `[PHYS]`
 line once. None of the four titles prints it at boot. If no title ever does,
 the case can go.
 
@@ -526,7 +529,7 @@ frame, then a played level.
 
 ### Not verified
 
-POSIX hosts; titles that call `xbox_SetMapSize`; the arena path in
+POSIX hosts; the arena path in
 `fence_readable`; a texture or vertex buffer in heap memory under the Vulkan
 renderer (none of the five showed one).
 
@@ -616,8 +619,10 @@ The trade against the old layout:
 ## 11. Found while doing phases 1 and 2
 
 - **`xbox_SetMapSize` changed meaning.** It grew the RAM mapping with the
-  heap inside. RAM is now always the console's size and the call raises the
-  arena's top. No title in this workspace sets it.
+  heap inside. RAM is now always the console's size, and the call only
+  raised the arena's top. No title in this workspace set it, and it was
+  deleted on 2026-12-13 with `xbox_ReserveAlloc`, which could no longer
+  return anything.
 - **Checks that meant "below RAM size" were in more places than the bound
   macros.** The C++ exception walker and the guest KEVENT lookup had the
   constant written out and would have rejected every stack frame and heap
@@ -642,7 +647,6 @@ The trade against the old layout:
 | A title uses the mirrors in a level | Fault between 256 MB and 2 GB, naming the address | None needed: the console has no mirrors in virtual space (kernel lab v8) |
 | Phase 3, shape 1: Burnout 3's contiguous blocks move | Its old race crash returns | Race sessions before anything is merged; shape 2 avoids it |
 | POSIX hosts | Untested | Needs a POSIX run |
-| `xbox_SetMapSize` titles | None in this workspace | Untested |
 
 ## 13. Not decided
 
