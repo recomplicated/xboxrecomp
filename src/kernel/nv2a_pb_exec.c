@@ -922,11 +922,6 @@ static void backend_install(const Nv2aBackend *backend)
     s_report_taken = 0;
 }
 
-const Nv2aBackend *nv2a_backend_software(void)
-{
-    return &s_soft;
-}
-
 int nv2a_backend_register(const Nv2aBackend *backend)
 {
     if (backend && (backend->version != NV2A_BACKEND_VERSION

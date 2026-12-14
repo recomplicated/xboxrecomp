@@ -60,6 +60,7 @@ static void vulkan_stats(int repeat)
     int i;
 
     nv2a_vk_stats(&st);
+    printf("vulkan: refused draws and clears: %u\n", st.refused);
     printf("vulkan: a pass: %.1f waits, %.1f surfaces back, %.1f touches\n",
            (double)st.flushes / repeat, (double)st.readbacks / repeat,
            (double)st.touches / repeat);

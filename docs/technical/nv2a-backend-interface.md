@@ -1,6 +1,8 @@
 # One render back-end interface
 
-Status: being built on branch `one-backend`, 2026-12-14. Stages done: none yet.
+Status: being built on branch `one-backend`, 2026-12-14. Stages A to E done
+and checked (see [As built](#as-built)); F waits on a question; G not started.
+No game has run on the branch.
 
 The pushbuffer executor (`src/kernel/nv2a_pb_exec.c`) decodes what a title
 asks the GPU to do. Something then has to draw it and show it. Today that
@@ -243,8 +245,15 @@ Branch `one-backend`, from `integration^` 417fc91b. Each stage's checks:
 `tools/fork/test-all.py` at its last commit, the 60 regression captures on
 Vulkan with a replay built from it (`run-suite.ps1 -Replay`, against the
 references, never retaken), and all 60 captures drawn by the software back
-end (`nv2a-replay --mode draw --expect`) against pictures taken from
-417fc91b before stage A.
+end (`nv2a-replay --mode draw --expect`) against pictures taken at stage A,
+whose replay builds from the same sources as 417fc91b's. The software
+pictures are taken with `RECOMP_RASTER_THREADS=1`: with its threads the CPU
+rasteriser varies a few pixels from run to run on five night-vision
+captures (9 to 21 pixels, the same exe four times, four pictures), which
+is older than this work. Every stage A to E passed all three: test-all
+92 projects, 0 failures (B's `nv2a_vk` once its include path was fixed in
+the commit); 60 of 60 captures the same; 60 of 60 software pictures the
+same.
 
 **A.** `gpu_present.c`, `gpu_present.h` and `RECOMP_D3D_PRESENT` are gone;
 the window paints with GDI alone and sleeps 16 ms a pass, as it did whenever
@@ -265,6 +274,51 @@ and `xbox_SetVideoWidescreen`, the display palette's
 declare the input, audio and rumble calls themselves, with the stand-ins
 the replay tool links. The window functions are marked in
 `video_player.h` as the host's present service.
+
+**C.** `nv2a_backend.h` is the one table, version 6 (the batch back end's
+ended at 5), with `size` and `caps` (`NV2A_BACKEND_CAP_SMALL_BATCHES`).
+The executor copies a registered table, so a caller may build it on the
+stack; it calls `shutdown` of the one it replaces. The software back end is
+`s_soft` in `nv2a_pb_exec.c`: `soft_draw`, `soft_clear` and `soft_blit` are
+the code that was there, still reading the executor's state. The executor
+does a cleared or drawn surface's bookkeeping (the shown surface, the clear
+count) for any other table the way the software back end does it for
+itself. The flip calls `flip`; a frame dump calls `sync(va, bytes,
+NV2A_SYNC_DUMP)` with the dumped range, where the Vulkan renderer used to
+store all of guest memory. Until D the old registrations went through a
+compatibility table in the executor; until E a Vulkan refusal called the
+software back end from inside the renderer.
+
+**D.** The old registrations and the transformed-triangles path are gone
+(`nv2a_backend_batch.h` with it). `tests/nv2a_ffp_backend` runs on a fake
+table whose `draw` reads its vertices from `nv2a_batch_transform()`; the
+commit lists what each test checks now and the three checks that went with
+their interfaces (the strip-winding run, refusals reaching the triangle
+back end, `present_sync` ordering). The dispatch now keeps the small-batch
+cap for `DRAW_ARRAYS` and `DRAW_ELEMENTS` as well, as the header always
+said; it held only for inline and immediate batches.
+
+**E.** The Vulkan renderer's `refused()` only counts: no store of every
+surface, no opened guards, no software draw. `bind_target()` already said
+the target's format once. The count is a line of its own in
+`RECOMP_NV2A_VK_STATS`'s report ("refused draws and clears since the
+start") and in `nv2a-replay --mode vulkan`'s statistics, where it is 0 on
+all 60 captures. `nv2a_backend_software()`
+and the CPU-batch copy-back cause went with it. Not done: the executor's
+own depth and stencil buffers (`zbuf_clear`, `stencil_clear`) still note
+clears whatever back end draws; they cost a flag each and are section 2's
+later work.
+
+**F, not built: a question.** Section 5 has the software back end's `flip`
+hand the window its frame, and the executor's flip only call `flip()`. But
+the Vulkan renderer's `flip` returns 0 when it has no window and copies
+back always (tools, tests, a closed window): today the executor then puts
+guest memory in the toolkit's window. If the executor stops doing that,
+either the Vulkan renderer calls the window itself in that case (the host's
+present service allows it) or `flip`'s 0 keeps meaning "the executor shows
+guest memory", which leaves the executor driving the window. The design
+does not say which; nor whether the window start on a clear-only frame
+(`show_cleared_surface`) moves too.
 
 ## Not in this work
 

@@ -171,6 +171,9 @@ each is compiled before its first draw, to compare.
 `XBOXRECOMP_VULKAN_INCLUDE`, the Vulkan headers); run with
 `RECOMP_PB_EXEC=1 RECOMP_NV2A_VK=1`. It needs a Vulkan 1.3 device with
 descriptor indexing; without one the CPU rasteriser draws.
+A draw or a clear into a target the card cannot draw is not drawn at all:
+it is counted (`RECOMP_NV2A_VK_STATS`, and `nv2a-replay --mode vulkan`) and
+the target's format is said once.
 
 - **Guest memory stays the truth.** A drawn surface is copied back at the
   flip, before a batch samples it, and before another surface that overlaps
@@ -292,8 +295,7 @@ Sections 3, 5 and 6 of the [design](nv2a-vulkan-sync.md), without `touch`
   executor so; a back end whose `flip` returns 0 leaves the picture to the
   toolkit's window, from guest memory.
 - **What reads guest memory itself gets it, with a wait:** textures the card
-  cannot make, palettes, vertex arrays in a drawn surface, batches the CPU
-  rasteriser draws, frame dumps. A capture (`RECOMP_FRAME_CAPTURE`) does not
+  cannot make, palettes, vertex arrays in a drawn surface, frame dumps. A capture (`RECOMP_FRAME_CAPTURE`) does not
   ask: what it saves of drawn surfaces is stale with `never` and zero with
   `touch`, so `always` is the default while capture is on, from the start or
   the menu.
@@ -351,7 +353,7 @@ by Windows without `guest_guard_access` and not with it; an owner that does not
 answer; and 12,000 random operations with the CPU reading and writing at any
 time, which sees and leaves the same bytes as with a flip and a copy back after
 each. Not tested: a file through `NtReadFile` in a title, a trap handler that
-looks, and a batch the CPU rasteriser draws.
+looks.
 
 ## Step 7 as built
 

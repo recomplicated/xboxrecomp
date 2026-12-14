@@ -81,9 +81,8 @@ One record per drawn surface, as now, with a state:
 | *guest newer* | the title's CPU wrote pixels | found by comparing (below) or trapped |
 
 **Every read the toolkit makes itself is known and always honoured,** in every
-mode of the switch: sampling, another surface over the same memory, a batch the
-CPU rasteriser draws because the back end refused it, vertices or palettes in
-a surface, frame dumps. Only reads by the title's own code are ever skipped.
+mode of the switch: sampling, another surface over the same memory, vertices
+or palettes in a surface, frame dumps. Only reads by the title's own code are ever skipped.
 
 Comparing stays as in step 3: guest bytes against a copy kept at the last sync.
 Changed pixels are uploaded over the card's, in runs, without copying anything

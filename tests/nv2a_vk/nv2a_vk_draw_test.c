@@ -23,6 +23,7 @@
 #include "../d3d/d3d8_swizzle.h"
 #if defined(_WIN32)
 #include <windows.h>
+#include <io.h>
 #if defined(XBOXRECOMP_IMGUI)
 #include "nv2a_vk_panel.h"
 #include "nv2a_vk_menu.h"
@@ -5272,6 +5273,58 @@ static void test_many(void)
 
 /* `nv2a-vk-draw-test test_name`: only that test, from a fresh start (ctest runs
  * each so, side by side). */
+/* Draws and clears this test drops on purpose, which main's count allows. */
+static unsigned s_refusals;
+
+/* A target the card cannot draw (swizzled, 8192 pixels wide): its draws and
+ * its clear are not drawn, they are counted, and the renderer says so once. */
+static void test_refused(void)
+{
+    const char *path = "nv2a-vk-refused.log";
+    char line[256];
+    unsigned said = 0;
+    FILE *f;
+    int saved;
+
+    mark();
+    fflush(stderr);
+    f = fopen(path, "w");
+    CHECK(f != NULL);
+    if (!f)
+        return;
+#if defined(_WIN32)
+    saved = _dup(2);
+    _dup2(_fileno(f), 2);
+#else
+    saved = dup(2);
+    dup2(fileno(f), 2);
+#endif
+    surface(A_AT, 64, 16, 0, 0x0228u | 13u << 16 | 1u << 24);
+    quad(0, 0, 16, 16, 0, 1, 1);
+    quad(0, 0, 8, 8, 0, 1, 1);
+    clear(0xFF00FF00u);
+    fflush(stderr);
+#if defined(_WIN32)
+    _dup2(saved, 2);
+    _close(saved);
+#else
+    dup2(saved, 2);
+    close(saved);
+#endif
+    fclose(f);
+    f = fopen(path, "r");
+    CHECK(f != NULL);
+    while (f && fgets(line, sizeof line, f))
+        said += strstr(line, "surface not drawn into") != NULL;
+    if (f)
+        fclose(f);
+    remove(path);
+    CHECK(refused() == 3);
+    CHECK(said == 1);
+    s_refusals += refused();
+    main_surface();
+}
+
 static const char *s_only;
 
 /* Each test starts from the same random numbers, whatever ran before it,
@@ -6653,6 +6706,7 @@ int main(int argc, char **argv)
     setup();
     RUN(test_blits);
     RUN(test_title_over_depth);
+    RUN(test_refused);
     nv2a_vk_copyback(NV2A_VK_COPYBACK_ALWAYS);
     test_all();
     RUN(test_late);
@@ -6669,7 +6723,7 @@ int main(int argc, char **argv)
 #endif
     RUN(test_shader_compile);
     nv2a_vk_stats(&st);
-    CHECK(st.refused == 0 && (s_only || st.draws > 400));   /* all of it drawn here */
+    CHECK(st.refused == s_refusals && (s_only || st.draws > 400));  /* all else drawn */
     if (st.checked)                                         /* RECOMP_NV2A_VK_CHECK */
         printf("checked %u passes, %u not as through guest memory\n", st.checked,
                st.check_differ);

@@ -36,11 +36,6 @@ void nv2a_batch_report(void *to, uint64_t time, uint32_t pixels);
  * DXT). Returns 0 if the format is not supported. Executor's thread. */
 int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out);
 
-/* The software back end, the executor's CPU rasteriser, which draws into guest
- * memory: for a back end that has it draw what it cannot. Executor's thread,
- * from within draw() or clear(). */
-const Nv2aBackend *nv2a_backend_software(void);
-
 /* The executor's controls. */
 /* Where BACK_END_WRITE_SEMAPHORE_RELEASE (0x1D70) values land: the guest VA
  * of the semaphore the title reads GPU progress from (for XDK D3D, the

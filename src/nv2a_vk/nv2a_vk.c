@@ -1671,7 +1671,7 @@ static void back_wait(void)
 const char *nv2a_vk_back_name(unsigned cause)
 {
     static const char *const names[NV2A_VK_BACK_CAUSES] = {
-        "texture", "surface", "2D copy", "read", "CPU batch", "evicted", "shown", "asked" };
+        "texture", "surface", "2D copy", "read", "evicted", "shown", "asked" };
 
     return cause < NV2A_VK_BACK_CAUSES ? names[cause] : "?";
 }
@@ -5646,14 +5646,10 @@ static int finite_pos(const Nv2aVshOutput *v)
     return s - s == 0.0f;
 }
 
-/* The CPU rasteriser draws it, from guest memory and into it. */
+/* A draw or a clear into a target the card cannot draw: not drawn, counted
+ * (bind_target() has said why, once for each format). */
 static int refused(void)
 {
-    uint32_t i;
-
-    store_range(0, 0x100000000ull, NULL, NV2A_VK_BACK_CPU_DRAW);
-    for (i = 0; i < MAX_SURFACES; i++)          /* its threads write there */
-        surface_guard(&s_surfaces[i], GUEST_OPEN);
     s_stats.refused++;
     return 0;
 }
@@ -6063,6 +6059,8 @@ static void report(void)
     }
     if (!on || ++flips % 60)
         return;
+    fprintf(stderr, "[NV2A-VK] refused draws and clears since the start: %u\n",
+            s_stats.refused);
     fprintf(stderr, "[NV2A-VK] a frame: %.0f draws (%.0f programs, %.0f specialized),"
             " %.0f vertices (%.0f KB),"
             " %.1f flushes, %.1f surfaces"
@@ -6582,8 +6580,6 @@ static void vk_poll(void)
     leave();
 }
 
-/* What draw() and clear() refuse, the software back end draws into guest
- * memory, which refused() has made the newest picture everywhere. */
 static void vk_draw(const Nv2aRawBatch *b)
 {
     int drawn;
@@ -6596,19 +6592,13 @@ static void vk_draw(const Nv2aRawBatch *b)
             rhythm();
     }
     leave();
-    if (!drawn)
-        nv2a_backend_software()->draw(b);
 }
 
 static void vk_clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aRawClear *c)
 {
-    int cleared;
-
     enter();
-    cleared = clear(t, rs, c);
+    clear(t, rs, c);
     leave();
-    if (!cleared)
-        nv2a_backend_software()->clear(t, rs, c);
 }
 
 /* A 2D copy, in guest memory as xemu does it: what was drawn under either

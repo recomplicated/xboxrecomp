@@ -163,7 +163,6 @@ enum {
     NV2A_VK_BACK_SURFACE,       /* for a surface about to be used, likewise */
     NV2A_VK_BACK_BLIT,          /* for a 2D copy */
     NV2A_VK_BACK_READ,          /* read by the executor or the title's CPU */
-    NV2A_VK_BACK_CPU_DRAW,      /* a batch drawn on the CPU */
     NV2A_VK_BACK_EVICT,         /* its record taken for another surface */
     NV2A_VK_BACK_SHOW,          /* the picture shown, or a flip */
     NV2A_VK_BACK_STORE,         /* asked for: nv2a_vk_store() */
@@ -198,7 +197,9 @@ const char *nv2a_vk_refusal_name(unsigned reason);
 
 /* Totals since the start, for tools. */
 typedef struct {
-    unsigned draws, vertices, refused;
+    unsigned draws, vertices;
+    unsigned refused;           /* draws and clears into a target the card
+                                 * cannot draw: not drawn */
     unsigned programs;          /* draws whose vertices the GPU transformed */
     unsigned specialized_draws; /* draws with a pipeline of their state's own */
     unsigned specialized_pipelines;     /* such pipelines, */
