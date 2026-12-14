@@ -190,6 +190,27 @@ int main(void)
         for (i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
             ok &= !d->monitor.frame_buf[i][0] && !d->monitor.frame_buf[i][1];
         check(ok, "a chain loaded: the mixdown leaves send bin 6 out");
+        /* 5.1: bins 0-5 one to one, the LFE too, each clamped alone; the
+         * stereo fold-down beside it leaves the LFE out. */
+        {
+            static const float v[6] = { 0.1f, -0.2f, 0.3f, 0.4f, -0.5f, 1.5f };
+            memset(mixbins, 0, sizeof mixbins);
+            for (k = 0; k < 6; k++)
+                for (i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
+                    mixbins[k][i] = v[k];
+            mcpx_apu_dsp_frame(d, mixbins);
+            ok = 1;
+            for (i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
+                for (k = 0; k < 6; k++)
+                    ok &= d->monitor.surround_buf[i][k]
+                          == (int16_t)((v[k] > 1.0f ? 1.0f : v[k]) * 32767.0f);
+            check(ok, "a chain loaded: 5.1 gets bins 0-5 as they are");
+            ok = 1;
+            for (i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
+                ok &= d->monitor.frame_buf[i][0]
+                      == (int16_t)((0.1f + 0.70710678f * (0.3f - 0.5f)) * 32767.0f);
+            check(ok, "a chain loaded: stereo is the fold-down, no LFE");
+        }
         xbox_AudioEffectsSet(1);
         fill(mixbins);
         check(xbox_AudioEffects() == 1 && apu_gp_frame(d, mixbins),

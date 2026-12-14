@@ -163,6 +163,12 @@ void xa2_shutdown(void)
     g_initialized = 0;
 }
 
+/* SDL2 output stays stereo. */
+int xa2_channels(void)
+{
+    return 2;
+}
+
 int xa2_is_active(void)
 {
     return g_initialized;

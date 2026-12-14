@@ -23,7 +23,13 @@ void xa2_shutdown(void);
 /* Returns 1 if XAudio2 is active. */
 int xa2_is_active(void);
 
-/* Submit interleaved stereo 16-bit samples. Returns 1 if accepted. */
+/* Channels per sample the device was opened with: 2, or 6 for 5.1 (FL FR
+ * C LFE BL BR, the EP's order) when the device has those speakers or
+ * RECOMP_AUDIO_CHANNELS=6. Fixed from xa2_init to xa2_shutdown. */
+int xa2_channels(void);
+
+/* Submit interleaved 16-bit samples, xa2_channels() values each. Returns 1
+ * if accepted. */
 int xa2_submit_samples(const int16_t *samples, int num_samples);
 
 /* Get the preferred buffer size in samples. */

@@ -527,6 +527,9 @@ struct MCPXAPUState {
     struct {
         McpxApuDebugMonitorPoint point;
         int16_t frame_buf[256][2];
+        /* The same period in 5.1 (FL FR C LFE BL BR), for a 6-channel
+         * device; written by the DSP stage alongside frame_buf. */
+        int16_t surround_buf[256][6];
         void *stream; /* SDL_AudioStream* - stubbed */
         int queued_bytes_low, queued_bytes_high;
     } monitor;

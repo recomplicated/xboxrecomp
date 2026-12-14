@@ -29,7 +29,9 @@ extern volatile int g_audio_muted;
  * It records what it is given and, for the pacing case, models a queue that
  * a consumption clock drains (dev_*). */
 static int16_t got[PERIOD * 8][2];
+static int16_t got6[PERIOD * 8][6];      /* when the device takes 5.1 */
 static int got_samples, got_calls;
+static int dev_ch = 2;
 
 static int      dev_model;          /* pacing case: check sequence numbers  */
 static uint64_t dev_tail, dev_head; /* samples submitted / consumed         */
@@ -38,6 +40,7 @@ static int      dev_seq_errors;
 int  xa2_init(void)          { return 1; }
 void xa2_shutdown(void)      {}
 int  xa2_is_active(void)     { return 1; }
+int  xa2_channels(void)      { return dev_ch; }
 int  xa2_get_buffer_size(void) { return 512; }
 int  xa2_get_buffer_count(void) { return 4; }
 unsigned xa2_underruns(void) { return 0; }
@@ -59,8 +62,12 @@ int  xa2_submit_samples(const int16_t *s, int n)
         dev_tail += (uint64_t)n;
         return 1;
     }
-    if (got_samples + n <= PERIOD * 8)
-        memcpy(got[got_samples], s, (size_t)n * 2 * sizeof(int16_t));
+    if (got_samples + n <= PERIOD * 8) {
+        if (dev_ch == 6)
+            memcpy(got6[got_samples], s, (size_t)n * 6 * sizeof(int16_t));
+        else
+            memcpy(got[got_samples], s, (size_t)n * 2 * sizeof(int16_t));
+    }
     got_samples += n;
     return 1;
 }
@@ -870,6 +877,63 @@ int main(int argc, char **argv)
     for (i = 0; i < 10; i++) run_period(d);
     CHECK("ten periods, ten submits", got_calls == 10);
     CHECK("ten periods, 2560 samples", got_samples == 10 * PERIOD);
+
+    /* 5. A 5.1 device: with no chain, the stereo sum on the front pair and
+     * silence elsewhere; the software mixer joins the front pair; muted is
+     * silent; the VP monitor point's stereo reaches the front pair too. */
+    {
+        static int16_t pcm[64][2];
+        int slot = apu_mixer_alloc_voice();
+        APUMixerVoice *v = apu_mixer_get_voice(slot);
+        dev_ch = 6;
+        got_calls = got_samples = 0;
+        run_period(d);
+        CHECK("5.1: one period of 256", got_calls == 1 && got_samples == PERIOD);
+        for (ok = 1, i = 0; i < PERIOD; i++)
+            if (got6[i][0] != want_l(i) || got6[i][1] != want_r(i)
+                    || got6[i][2] || got6[i][3] || got6[i][4] || got6[i][5]) ok = 0;
+        CHECK("5.1, no chain: the stereo mix on the front pair", ok);
+
+        for (i = 0; i < 64; i++) { pcm[i][0] = 1000; pcm[i][1] = -2000; }
+        v->pcm_data = &pcm[0][0];
+        v->pcm_bytes = sizeof(pcm);
+        v->num_channels = 2;
+        v->sample_rate = 48000;
+        v->volume = 1.0f;
+        apu_mixer_play(slot, 1);
+        got_calls = got_samples = 0;
+        run_period(d);
+        for (ok = 1, i = 0; i < PERIOD; i++)
+            if (got6[i][0] != clamp16(want_l(i) + 1000)
+                    || got6[i][1] != clamp16(want_r(i) - 2000) || got6[i][2]) ok = 0;
+        CHECK("5.1: the mixer is added to the front pair", ok);
+
+        g_audio_muted = 1;
+        got_calls = got_samples = 0;
+        run_period(d);
+        for (ok = 1, i = 0; i < PERIOD; i++)
+            for (int c = 0; c < 6; c++)
+                if (got6[i][c]) ok = 0;
+        CHECK("5.1: muted period is silent", ok && got_samples == PERIOD);
+        g_audio_muted = 0;
+        apu_mixer_free_voice(slot);
+
+        /* The VP point accumulates into frame_buf; dsp_frame skips it. */
+        d->monitor.point = MCPX_APU_DEBUG_MON_VP;
+        memset(d->monitor.surround_buf, 0x55, sizeof(d->monitor.surround_buf));
+        for (i = 0; i < PERIOD; i++) {
+            d->monitor.frame_buf[i][0] = (int16_t)i;
+            d->monitor.frame_buf[i][1] = (int16_t)-i;
+        }
+        got_calls = got_samples = 0;
+        d->ep_frame_div = 7;
+        mcpx_apu_monitor_frame(d);
+        for (ok = 1, i = 0; i < PERIOD; i++)
+            if (got6[i][0] != i || got6[i][1] != -i || got6[i][2] || got6[i][5]) ok = 0;
+        CHECK("5.1, VP monitor point: its stereo on the front pair", ok);
+        d->monitor.point = 0;
+        dev_ch = 2;
+    }
 
     free(d);
     pacing_case();

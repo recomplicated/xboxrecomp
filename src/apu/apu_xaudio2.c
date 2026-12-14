@@ -25,7 +25,11 @@
 #pragma comment(lib, "ole32.lib")
 
 #define XA2_SAMPLE_RATE   48000
-#define XA2_CHANNELS      2
+/* Channels per sample: 2, or 6 (the EP's FL FR C LFE BL BR) when the
+ * device takes 5.1 (xa2_pick_channels). */
+#define XA2_CH_MAX        6
+static int g_xa2_channels = 2;
+#define XA2_CHANNELS      g_xa2_channels
 /* Device buffer size and count. Defaults 512 x 4 (10.7 ms each, 43 ms
  * worst case queued); RECOMP_AUDIO_BUF_SAMPLES and RECOMP_AUDIO_BUF_COUNT
  * override them at xa2_init, clamped to the static storage below. */
@@ -60,7 +64,7 @@ static IXAudio2SourceVoice    *g_xa2_source = NULL;
  * XA2_NUM_BUFS slots the staging buffer was the oldest queued one, and
  * filling it overwrote audio the device had not played yet. */
 #define XA2_RING (XA2_NUM_BUFS + 1)
-static int16_t                 g_xa2_bufs[XA2_NUM_BUFS_MAX + 1][XA2_BUF_SAMPLES_MAX][2];
+static int16_t                 g_xa2_bufs[XA2_NUM_BUFS_MAX + 1][XA2_BUF_SAMPLES_MAX * XA2_CH_MAX];
 static int                     g_xa2_next_buf = 0;
 static int                     g_xa2_fill = 0;  /* samples staged in bufs[next_buf] */
 static unsigned  g_xa2_underruns;
@@ -69,11 +73,42 @@ static ULONGLONG g_xa2_underrun_logged;
 static int                     g_xa2_initialized = 0;
 static int                     g_xa2_frames_written = 0;
 
+/* The device's speakers that make it a 5.1 one: centre, LFE and a
+ * surround pair, behind or at the sides. */
+#define XA2_MASK_FC_LFE   (SPEAKER_FRONT_CENTER | SPEAKER_LOW_FREQUENCY)
+#define XA2_MASK_BACK     (SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT)
+#define XA2_MASK_SIDE     (SPEAKER_SIDE_LEFT | SPEAKER_SIDE_RIGHT)
+/* What the 6 channels are sent as: Windows' 5.1, surrounds at the sides,
+ * where Dolby Digital's 5.1 puts them. XAudio2 moves them to a 5.1
+ * device's back pair, or folds them down on fewer speakers. */
+#define XA2_MASK_OUT_51   (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | \
+                           XA2_MASK_FC_LFE | XA2_MASK_SIDE)
+
+/* 6 when the device (the mastering voice at its own channel count) has a
+ * centre, an LFE and a surround pair, else 2. RECOMP_AUDIO_CHANNELS=2 or 6
+ * forces the count; 6 on a stereo device lets Windows fold it down. */
+static int xa2_pick_channels(int env, UINT32 dev_channels, DWORD dev_mask)
+{
+    if (env == 2 || env == 6)
+        return env;
+    if (dev_channels >= 6
+            && (dev_mask & XA2_MASK_FC_LFE) == XA2_MASK_FC_LFE
+            && ((dev_mask & XA2_MASK_BACK) == XA2_MASK_BACK
+                || (dev_mask & XA2_MASK_SIDE) == XA2_MASK_SIDE))
+        return 6;
+    return 2;
+}
+
+static const GUID xa2_subtype_pcm =
+    { 0x00000001, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+
 int xa2_init(void)
 {
     HRESULT hr;
-    int com_initialized;
-    WAVEFORMATEX wfx = { 0 };
+    int com_initialized, env_channels;
+    UINT32 dev_channels = 0;
+    DWORD dev_mask = 0;
+    WAVEFORMATEXTENSIBLE wfx = { 0 };
 
     if (g_xa2_initialized) return 1;
 
@@ -96,11 +131,33 @@ int xa2_init(void)
         goto fail;
     }
 
+    /* The mastering voice at the device's own channel count tells what the
+     * device takes. Stereo output keeps a 2-channel mastering voice, as
+     * before 5.1 output existed. */
+    env_channels = xa2_env_int("RECOMP_AUDIO_CHANNELS", 0, 0, XA2_CH_MAX);
     hr = IXAudio2_CreateMasteringVoice(g_xa2, &g_xa2_master,
-        XA2_CHANNELS, XA2_SAMPLE_RATE, 0, NULL, NULL, 0);
+        env_channels == 2 ? 2 : XAUDIO2_DEFAULT_CHANNELS, XA2_SAMPLE_RATE,
+        0, NULL, NULL, 0);
     if (FAILED(hr)) {
         fprintf(stderr, "[XA2] CreateMasteringVoice failed: 0x%08lX\n", hr);
         goto fail;
+    }
+    {
+        XAUDIO2_VOICE_DETAILS det = { 0 };
+        IXAudio2MasteringVoice_GetVoiceDetails(g_xa2_master, &det);
+        IXAudio2MasteringVoice_GetChannelMask(g_xa2_master, &dev_mask);
+        dev_channels = det.InputChannels;
+    }
+    g_xa2_channels = xa2_pick_channels(env_channels, dev_channels, dev_mask);
+    if (g_xa2_channels == 2 && dev_channels != 2) {
+        IXAudio2MasteringVoice_DestroyVoice(g_xa2_master);
+        g_xa2_master = NULL;
+        hr = IXAudio2_CreateMasteringVoice(g_xa2, &g_xa2_master,
+            2, XA2_SAMPLE_RATE, 0, NULL, NULL, 0);
+        if (FAILED(hr)) {
+            fprintf(stderr, "[XA2] CreateMasteringVoice failed: 0x%08lX\n", hr);
+            goto fail;
+        }
     }
     /* RECOMP_AUDIO_MUTE=1: silent, same device clock (paced test runs) */
     {
@@ -109,15 +166,22 @@ int xa2_init(void)
             g_xa2_master->lpVtbl->SetVolume(g_xa2_master, 0.0f, XAUDIO2_COMMIT_NOW);
     }
 
-    wfx.wFormatTag      = WAVE_FORMAT_PCM;
-    wfx.nChannels       = XA2_CHANNELS;
-    wfx.nSamplesPerSec  = XA2_SAMPLE_RATE;
-    wfx.wBitsPerSample  = 16;
-    wfx.nBlockAlign     = XA2_CHANNELS * 2;
-    wfx.nAvgBytesPerSec = XA2_SAMPLE_RATE * wfx.nBlockAlign;
+    wfx.Format.wFormatTag      = WAVE_FORMAT_PCM;
+    wfx.Format.nChannels       = (WORD)XA2_CHANNELS;
+    wfx.Format.nSamplesPerSec  = XA2_SAMPLE_RATE;
+    wfx.Format.wBitsPerSample  = 16;
+    wfx.Format.nBlockAlign     = (WORD)(XA2_CHANNELS * 2);
+    wfx.Format.nAvgBytesPerSec = XA2_SAMPLE_RATE * wfx.Format.nBlockAlign;
+    if (XA2_CHANNELS == 6) {
+        wfx.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        wfx.Format.cbSize = sizeof(wfx) - sizeof(wfx.Format);
+        wfx.Samples.wValidBitsPerSample = 16;
+        wfx.dwChannelMask = XA2_MASK_OUT_51;
+        wfx.SubFormat = xa2_subtype_pcm;
+    }
 
     hr = IXAudio2_CreateSourceVoice(g_xa2, &g_xa2_source,
-        &wfx, 0, XAUDIO2_DEFAULT_FREQ_RATIO, NULL, NULL, NULL);
+        &wfx.Format, 0, XAUDIO2_DEFAULT_FREQ_RATIO, NULL, NULL, NULL);
     if (FAILED(hr)) {
         fprintf(stderr, "[XA2] CreateSourceVoice failed: 0x%08lX\n", hr);
         goto fail;
@@ -135,9 +199,12 @@ int xa2_init(void)
     g_xa2_initialized = 1;
     g_xa2_frames_written = 0;
 
-    fprintf(stderr, "[XA2] XAudio2 initialized (%d Hz stereo 16-bit, %d x %d-sample buffers, %.1f ms queued max)\n",
-            XA2_SAMPLE_RATE, XA2_NUM_BUFS, XA2_BUF_SAMPLES,
-            1000.0 * XA2_NUM_BUFS * XA2_BUF_SAMPLES / XA2_SAMPLE_RATE);
+    fprintf(stderr, "[XA2] XAudio2 initialized (%d Hz %s 16-bit, %d x %d-sample buffers, %.1f ms queued max;"
+            " device %u channels, mask 0x%lX)\n",
+            XA2_SAMPLE_RATE, XA2_CHANNELS == 6 ? "5.1" : "stereo",
+            XA2_NUM_BUFS, XA2_BUF_SAMPLES,
+            1000.0 * XA2_NUM_BUFS * XA2_BUF_SAMPLES / XA2_SAMPLE_RATE,
+            (unsigned)dev_channels, (unsigned long)dev_mask);
     return 1;
 
 fail:
@@ -156,7 +223,7 @@ void xa2_shutdown(void)
         g_xa2_source = NULL;
     }
     if (g_xa2_master) {
-        g_xa2_master->lpVtbl->DestroyVoice(g_xa2_master);
+        IXAudio2MasteringVoice_DestroyVoice(g_xa2_master);
         g_xa2_master = NULL;
     }
     if (g_xa2) {
@@ -167,11 +234,17 @@ void xa2_shutdown(void)
     if (g_xa2_initialized)
         fprintf(stderr, "[XA2] Shut down (%d frames written)\n", g_xa2_frames_written);
     g_xa2_initialized = 0;
+    g_xa2_channels = 2;
 }
 
 int xa2_is_active(void)
 {
     return g_xa2_initialized;
+}
+
+int xa2_channels(void)
+{
+    return g_xa2_channels;
 }
 
 /* Hand mixed samples to XAudio2. Called from the APU frame thread with one
@@ -193,7 +266,7 @@ int xa2_submit_samples(const int16_t *samples, int num_samples)
         idx = g_xa2_next_buf;
         n = XA2_BUF_SAMPLES - g_xa2_fill;
         if (n > num_samples) n = num_samples;
-        memcpy(g_xa2_bufs[idx][g_xa2_fill], samples,
+        memcpy(&g_xa2_bufs[idx][g_xa2_fill * XA2_CHANNELS], samples,
                n * XA2_CHANNELS * sizeof(int16_t));
         g_xa2_fill += n;
         samples += n * XA2_CHANNELS;

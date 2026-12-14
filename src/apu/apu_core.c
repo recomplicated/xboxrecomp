@@ -872,6 +872,27 @@ static void mix_into(int16_t dst[][2], const int16_t src[][2], int n)
     }
 }
 
+/* The period in 5.1 for a 6-channel device: the DSP stage's surround_buf,
+ * with the test tone and software mixer (extra; NULL when muted) on the
+ * front pair. The stereo period stays what the WAV dump and meters see. */
+static void surround_period(MCPXAPUState *d, int16_t out[][6],
+                            const int16_t extra[][2])
+{
+    if (!extra) {
+        memset(out, 0, MIXER_FRAME_SAMPLES * 6 * sizeof(int16_t));
+        return;
+    }
+    memcpy(out, d->monitor.surround_buf, MIXER_FRAME_SAMPLES * 6 * sizeof(int16_t));
+    for (int i = 0; i < MIXER_FRAME_SAMPLES; i++) {
+        for (int c = 0; c < 2; c++) {
+            int32_t v = (int32_t)out[i][c] + extra[i][c];
+            if (v > 32767)  v = 32767;
+            if (v < -32768) v = -32768;
+            out[i][c] = (int16_t)v;
+        }
+    }
+}
+
 /* Hand one EP period (MIXER_FRAME_SAMPLES samples) to the waveOut arm. The
  * device buffers are larger than a period, so periods accumulate in the
  * current buffer and it is written when full: every sample rendered is
@@ -921,11 +942,20 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
 {
     int16_t period[MIXER_FRAME_SAMPLES][2];
     int16_t extra[MIXER_FRAME_SAMPLES][2];
+    int16_t period6[MIXER_FRAME_SAMPLES][6];
 
     if ((d->ep_frame_div + 1) % FRAMES_PER_PERIOD) {
         return;
     }
 
+    /* The VP monitor point writes the stereo buffer only. */
+    if (d->monitor.point == MCPX_APU_DEBUG_MON_VP) {
+        memset(d->monitor.surround_buf, 0, sizeof(d->monitor.surround_buf));
+        for (int i = 0; i < MIXER_FRAME_SAMPLES; i++) {
+            d->monitor.surround_buf[i][0] = d->monitor.frame_buf[i][0];
+            d->monitor.surround_buf[i][1] = d->monitor.frame_buf[i][1];
+        }
+    }
     memcpy(period, d->monitor.frame_buf, sizeof(period));
     /* The VP monitor point accumulates into frame_buf, so the next period
      * has to start from silence. */
@@ -959,8 +989,14 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
     if (xa2_is_active()) {
         if (!d->pace_stalled) {
             int q = hs_poll();
-            int ok = xa2_submit_samples((const int16_t *)period,
+            int ok;
+            if (xa2_channels() == 6) {
+                surround_period(d, period6, g_audio_muted ? NULL : extra);
+                ok = xa2_submit_samples(&period6[0][0], MIXER_FRAME_SAMPLES);
+            } else {
+                ok = xa2_submit_samples((const int16_t *)period,
                                         MIXER_FRAME_SAMPLES);
+            }
             if (!ok)
                 apu_stats_event(APU_ST_REFUSED, 0, 0);
             hs_submit(MIXER_FRAME_SAMPLES, ok, q);

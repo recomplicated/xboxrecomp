@@ -256,6 +256,15 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
                     else       left  += mixbins[b][i];
                 }
             }
+            /* 5.1: with a chain, bins 0-5 as the EP gets them, the LFE
+             * included; without one, the stereo sum on the front pair. */
+            for (int c = 0; c < 6; c++) {
+                float v = gp_fx ? mixbins[c][i] : c == 0 ? left : c == 1 ? right : 0.0f;
+                if (v > 1.0f) v = 1.0f;
+                if (v < -1.0f) v = -1.0f;
+                d->monitor.surround_buf[off + i][c] = (int16_t)(v * 32767.0f);
+            }
+
             /* Clamp to [-1, 1] range */
             if (left > 1.0f) left = 1.0f;
             if (left < -1.0f) left = -1.0f;

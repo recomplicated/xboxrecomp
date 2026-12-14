@@ -43,14 +43,40 @@ static HRESULT fake_create(IXAudio2 **out)
     return create_result;
 }
 
-static HRESULT fake_master(IXAudio2MasteringVoice **out)
+/* The fake device: its channel count and speaker mask, what the
+ * mastering voice was last asked for, and the source voice's format. */
+static UINT32 dev_channels = 2, master_asked, master_creates;
+static DWORD dev_mask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+static WORD source_channels;
+static DWORD source_mask;
+
+static HRESULT fake_master(IXAudio2MasteringVoice **out, UINT32 channels)
 {
+    master_asked = channels;
+    master_creates++;
     if (SUCCEEDED(master_result)) *out = &master;
     return master_result;
 }
 
-static HRESULT fake_source(IXAudio2SourceVoice **out)
+/* A voice at the device's own count reports the device; one asked for a
+ * count reports that, with no layout beyond stereo. */
+static void fake_details(XAUDIO2_VOICE_DETAILS *det)
 {
+    memset(det, 0, sizeof(*det));
+    det->InputChannels = master_asked ? master_asked : dev_channels;
+    det->InputSampleRate = 48000;
+}
+
+static void fake_mask(DWORD *mask)
+{
+    *mask = master_asked ? (master_asked == 2 ? 3u : 0u) : dev_mask;
+}
+
+static HRESULT fake_source(IXAudio2SourceVoice **out, const WAVEFORMATEX *fmt)
+{
+    source_channels = fmt->nChannels;
+    source_mask = fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE
+        ? ((const WAVEFORMATEXTENSIBLE *)fmt)->dwChannelMask : 0;
     if (SUCCEEDED(source_result)) *out = &source;
     return source_result;
 }
@@ -98,9 +124,13 @@ static HRESULT fake_submit(const XAUDIO2_BUFFER *buffer)
 #define CoUninitialize() ((void)--com_refs)
 #define XAudio2Create(out, ...) fake_create(out)
 #undef IXAudio2_CreateMasteringVoice
-#define IXAudio2_CreateMasteringVoice(engine, out, ...) fake_master(out)
+#define IXAudio2_CreateMasteringVoice(engine, out, channels, ...) fake_master(out, channels)
+#undef IXAudio2MasteringVoice_GetVoiceDetails
+#define IXAudio2MasteringVoice_GetVoiceDetails(voice, det) fake_details(det)
+#undef IXAudio2MasteringVoice_GetChannelMask
+#define IXAudio2MasteringVoice_GetChannelMask(voice, mask) fake_mask(mask)
 #undef IXAudio2_CreateSourceVoice
-#define IXAudio2_CreateSourceVoice(engine, out, ...) fake_source(out)
+#define IXAudio2_CreateSourceVoice(engine, out, fmt, ...) fake_source(out, fmt)
 #undef IXAudio2_Release
 #define IXAudio2_Release(...) ((void)++releases)
 #undef IXAudio2SourceVoice_Start
@@ -132,6 +162,9 @@ static void reset(void)
     g_xa2_underruns = 0;
     g_xa2_dry = 0;
     com_refs = releases = master_destroys = source_destroys = 0;
+    master_creates = master_asked = 0;
+    dev_channels = 2;
+    dev_mask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
     queue_count = 0;
     com_result = create_result = master_result = source_result = S_OK;
     start_result = submit_result = S_OK;
@@ -382,6 +415,54 @@ int main(void)
             if (c[k].fed) CHECK(xa2_underruns() == 0);
             xa2_shutdown();
         }
+        max_queue = 8;
+    }
+
+    /* Channels: 5.1 when the device has a centre, an LFE and a surround
+     * pair (a 7.1 headset's virtual device, a 5.1 card), sent as Windows'
+     * 5.1 with side surrounds; stereo otherwise, on a 2-channel mastering
+     * voice as before. RECOMP_AUDIO_CHANNELS=2 or 6 forces the count. */
+    {
+        const DWORD m71 = 0x63F, m51back = 0x3F, quad = 0x33, out51 = 0x60F;
+        struct { const char *env; UINT32 ch; DWORD mask; int want, recreate; } c[] = {
+            { "RECOMP_AUDIO_CHANNELS=",  8, m71,     6, 0 },
+            { "RECOMP_AUDIO_CHANNELS=",  6, m51back, 6, 0 },
+            { "RECOMP_AUDIO_CHANNELS=",  2, 0x3,     2, 0 },
+            { "RECOMP_AUDIO_CHANNELS=",  4, quad,    2, 1 },
+            { "RECOMP_AUDIO_CHANNELS=2", 8, m71,     2, 0 },
+            { "RECOMP_AUDIO_CHANNELS=6", 2, 0x3,     6, 0 },
+        };
+        static int16_t period[256][6];
+        put_env("RECOMP_AUDIO_BUF_SAMPLES=512");
+        put_env("RECOMP_AUDIO_BUF_COUNT=4");
+        for (int k = 0; k < 6; k++) {
+            put_env(c[k].env);
+            reset();
+            dev_channels = c[k].ch;
+            dev_mask = c[k].mask;
+            max_queue = 4;
+            CHECK(xa2_init() == 1);
+            CHECK(xa2_channels() == c[k].want);
+            CHECK(source_channels == c[k].want);
+            CHECK(source_mask == (c[k].want == 6 ? out51 : 0));
+            CHECK(master_destroys == c[k].recreate);
+            CHECK(master_creates == 1u + c[k].recreate);
+            /* Stereo always plays through a 2-channel mastering voice. */
+            if (c[k].want == 2) CHECK((master_asked ? master_asked : dev_channels) == 2);
+            /* Two periods fill one 512-sample buffer of want channels,
+             * interleaved as given. */
+            for (int i = 0; i < 256; i++)
+                for (int ch = 0; ch < 6; ch++)
+                    period[i][ch] = (int16_t)(i * 8 + ch);
+            xa2_submit_samples(&period[0][0], 256);
+            xa2_submit_samples(&period[0][0], 256);
+            CHECK(queue_count == 1);
+            CHECK(queued_bytes[0] == 512u * 2 * c[k].want);
+            CHECK(memcmp(snapshots[0], period, 256 * 2 * c[k].want) == 0);
+            xa2_shutdown();
+            CHECK(xa2_channels() == 2);
+        }
+        put_env("RECOMP_AUDIO_CHANNELS=");
         max_queue = 8;
     }
 
