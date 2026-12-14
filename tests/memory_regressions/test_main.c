@@ -8,55 +8,46 @@
  *
  * One process per mode, because the switches are read once:
  *
- *   default       No switch set. Pins what every title gets today, so a change
- *                 that alters the default shows up here. A freed block with
- *                 64 KB or more to spare is split on reuse (check 1).
- *   heap-split-off RECOMP_HEAP_SPLIT=0: reuse hands a freed block over whole
- *                 again, as before the split.
- *   heap-reclaim  RECOMP_HEAP_RECLAIM=1. Each check fails without the fix:
+ *   default       No switch set: memory model 2 as every title gets it. Each
+ *                 check fails without its fix:
  *
  *   1. A small request after a large free takes only what it needs. Reuse used
  *      to hand over the whole block, so a 16-byte request could take 2 MB.
  *   2. Freeing three neighbours in an awkward order merges all three. Merging
  *      left an empty slot behind that later frees did not step over, so the
  *      third block never joined the other two.
- *   2b. A live block before a run of merged frees is still found by address.
- *      A merge zeroed the emptied slot's address, which broke the binary
- *      search, so naming the block (MmGetPhysicalAddress) was lost.
- *   2c. A block carved from the front of a merged run is found by address in
- *      its second half. The empty slots after the reused one kept addresses
- *      from inside the carved block, so lookups there found the free remainder.
+ *   2b. A live block before a run of merged frees is still live and whole.
+ *   2c. A large request carves the front of a merged run, and the carved
+ *      block covers its second half.
  *   3. NtFreeVirtualMemory(MEM_RELEASE) on memory NtAllocateVirtualMemory took
  *      from the heap gives it back. It handed the 32-bit guest slot to the host
  *      VirtualFree as a pointer, which failed, so none of it ever returned.
  *   5. MEM_DECOMMIT then MEM_COMMIT on heap memory gives zeroed pages, as on
  *      the console. Both were no-ops, so the old contents came back.
  *   6. MmFreeContiguousMemory gives a contiguous block back and the next
- *      request of that size reuses it; the default never reuses one.
- *   7. (default too) MmAllocateContiguousMemoryEx's physical range is
+ *      request of that size reuses it. It never reused one.
+ *   7. MmAllocateContiguousMemoryEx's physical range is
  *      honoured. A request limited to the low 16 MB still succeeds once
  *      unconstrained requests have filled up to it -- XDK D3D's visibility
  *      test report pages ask for exactly that, and a bump pointer refused
  *      every one -- and a request for a range above the pointer lands in it.
- *   9. (default too) Contiguous pages a title made read-only (MmSetAddressProtect)
+ *   9. Contiguous pages a title made read-only (MmSetAddressProtect)
  *      and freed come back writable and zeroed, reused by the allocator or
  *      asked for by physical range. Zeroing them faulted.
- *  10. (default too) NtAllocateVirtualMemory with no base returns a 64 KB-
+ *  10. NtAllocateVirtualMemory with no base returns a 64 KB-
  *      aligned address, as on the console. It returned page-aligned ones.
  *
+ *   8. The heap, the main stack and the toolkit region are in the arena
+ *      above RAM, and a heap address is its own physical number.
+ *  11. MmQueryStatistics is RAM less what the console would be using.
+ *
+ *   bottom-up     RECOMP_CONTIG_TOP_DOWN=0: the window fills from the bottom.
  *   ext-vma       RECOMP_EXT_VMA=1. A title that reserves a specific address
- *                 above the RAM mirrors gets it, can commit inside it and use
- *                 the memory, is told the truth when it asks, and is refused
- *                 cleanly for an address that would alias live memory.
- *   Every mode without the prefix below runs the classic model
- *   (RECOMP_MEM_MODEL=1), whatever the host's default.
- *   mem2, mem2-<mode>  The mode under RECOMP_MEM_MODEL=2 (memory model 2;
- *                 "mem2" alone is heap-reclaim, which the model implies).
- *                 Check 8 and the tracker's range differ there; check 11
- *                 (MmQueryStatistics) runs only there.
- *   ext-vma-128   The same switch on a 128 MB map, where the mirrors already
- *                 reach past user space. The tracker must stay out of the way
- *                 rather than reserve a range of negative size.
+ *                 above the arena gets it, can commit inside it and use the
+ *                 memory, and is told the truth when it asks.
+ *   ext-vma-128   The same switch on a 128 MB map.
+ *   ext-vma-mirrors RECOMP_EXT_VMA=1 with RECOMP_MIRRORS=1: an address inside
+ *                 the mirrors is refused.
  */
 #include "kernel.h"
 #include "xbox_memory_layout.h"
@@ -222,44 +213,29 @@ int main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "default";
     const char *path = argc > 2 ? argv[2] : "tools/conformance/test.xbe";
-    /* A "mem2-" prefix runs the mode under RECOMP_MEM_MODEL=2. */
-    int mem2 = !strncmp(mode, "mem2", 4);
-    const char *sub = mem2 ? mode + (mode[4] == '-' ? 5 : 4) : mode;
-    int ext128 = !strcmp(sub, "ext-vma-128");
-    int mirrors = mem2 && !strcmp(sub, "ext-vma-mirrors");
-    int ext = ext128 || mirrors || !strcmp(sub, "ext-vma");
-    /* The model gives freed memory back, as RECOMP_HEAP_RECLAIM does. */
-    int bottom = mem2 && !strcmp(sub, "bottom-up");
-    int reclaim = !strcmp(sub, "heap-reclaim") || (mem2 && !ext);
-    /* The model fills the contiguous window from the top. */
-    int topdown = mem2 && !bottom;
-    int avoid = !strcmp(sub, "contig-avoid-image");
-    int split_off = !strcmp(sub, "heap-split-off");
+    int ext128 = !strcmp(mode, "ext-vma-128");
+    int mirrors = !strcmp(mode, "ext-vma-mirrors");
+    int ext = ext128 || mirrors || !strcmp(mode, "ext-vma");
+    int bottom = !strcmp(mode, "bottom-up");
+    /* The reuse checks run where the heap's addresses are known. */
+    int reclaim = !ext;
+    int topdown = !bottom;
     size_t xbe_len = 0;
     unsigned char *xbe;
     char d[160];
     int i;
 
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (!reclaim && !ext && !avoid && !split_off && !bottom && strcmp(sub, "default")) {
+    if (!ext && !bottom && strcmp(mode, "default")) {
         printf("unknown mode '%s'\n", mode);
         return 2;
     }
-    /* Model 2 is the default on Windows: the other modes ask for the classic
-     * model by name. */
-    set_env("RECOMP_MEM_MODEL", mem2 ? "2" : "1");
-    if (!mem2 && reclaim)
-        set_env("RECOMP_HEAP_RECLAIM", "1");
     if (mirrors)
         set_env("RECOMP_MIRRORS", "1");
     if (bottom)
         set_env("RECOMP_CONTIG_TOP_DOWN", "0");
     if (ext)
         set_env("RECOMP_EXT_VMA", "1");
-    if (avoid)
-        set_env("RECOMP_CONTIG_AVOID_IMAGE", "1");
-    if (split_off)
-        set_env("RECOMP_HEAP_SPLIT", "0");
     if (ext128)
         xbox_SetTotalRam(XBOX_DEVKIT_RAM);
 
@@ -287,10 +263,9 @@ int main(int argc, char **argv)
     }
     printf("mode: %s\n", mode);
 
-    /* 8. Model 2: what is only virtual memory on the console is above RAM,
-     * in the arena, where its addresses cannot be taken for window numbers.
-     * Without it nothing is: the arena does not exist. */
-    if (mem2) {
+    /* 8. What is only virtual memory on the console is above RAM, in the
+     * arena, where its addresses cannot be taken for window numbers. */
+    {
         uint32_t pa = 0, va = 0;
 
         snprintf(d, sizeof d, "heap block 0x%08X, stack 0x%08X, arena 0x%08X..0x%08X",
@@ -306,17 +281,10 @@ int main(int argc, char **argv)
         check(xbox_mem2_guest_to_phys(scratch, &pa) && pa == scratch &&
               xbox_mem2_phys_to_guest(pa, &va) && va == scratch,
               "a heap address is its own physical number, both ways", NULL);
-    } else {
-        uint32_t pa;
-        check(!g_xbox_arena_base && !g_xbox_arena_top && !g_xbox_image_phys &&
-              !xbox_mem2_arena_has(scratch, 16) &&
-              !xbox_mem2_guest_to_phys(scratch, &pa) &&
-              scratch < (uint32_t)g_xbox_total_ram,
-              "classic model: no arena, the heap is in RAM", NULL);
     }
 
-    /* 0. A contiguous block and the loaded image share physical numbers
-     * unless RECOMP_CONTIG_AVOID_IMAGE keeps the block out of the image. */
+    /* 0. A contiguous block comes from the top of the window, clear of the
+     * image's physical numbers; from the bottom it overlaps them. */
     if (!ext) {
         uint32_t c = xbox_ContiguousAlloc(1024u * 1024u, 4096);
         uint32_t phys = c - XBOX_CONTIG_BASE;
@@ -325,11 +293,9 @@ int main(int argc, char **argv)
                  c, g_xbox_image_lo, g_xbox_image_hi);
         if (topdown)
             check(c && !overlaps && phys >= 48u * 1024 * 1024,
-                  "mem2: a 1 MB block comes from the top of the window", d);
-        else if (avoid)
-            check(c && !overlaps, "avoid-image: a 1 MB block lands outside the image", d);
+                  "a 1 MB block comes from the top of the window", d);
         else
-            check(c && overlaps, "a 1 MB block still fills from the bottom by default", d);
+            check(c && overlaps, "bottom-up: a 1 MB block fills from the bottom", d);
         xbox_ContiguousFree(c);
     }
 
@@ -345,20 +311,11 @@ int main(int argc, char **argv)
         s1 = xbox_HeapAlloc(16, 16);
         s2 = xbox_HeapAlloc(16, 16);
 
-        if (reclaim || !split_off) {
-            /* RECOMP_HEAP_RECLAIM carves every reuse; by default a freed block
-             * with 64 KB or more to spare is split too. */
-            snprintf(d, sizeof d, "block is %u bytes, expected 16", xbox_HeapBlockSize(s1));
-            check(xbox_HeapBlockSize(s1) == 16, "16-byte request takes 16 bytes of a freed 2 MB", d);
-            snprintf(d, sizeof d, "second request at 0x%08X, outside 0x%08X", s2, a);
-            check(s2 >= a && s2 < a + big, "the rest of the block is still available", d);
-        } else {
-            snprintf(d, sizeof d, "block is %u bytes", xbox_HeapBlockSize(s1));
-            check(s1 == a && xbox_HeapBlockSize(s1) == big,
-                  "default: reuse hands over the whole freed block", d);
-            check(s2 < a || s2 >= a + big,
-                  "default: the second request cannot share it", NULL);
-        }
+        /* Every reuse is carved. */
+        snprintf(d, sizeof d, "block is %u bytes, expected 16", xbox_HeapBlockSize(s1));
+        check(xbox_HeapBlockSize(s1) == 16, "16-byte request takes 16 bytes of a freed 2 MB", d);
+        snprintf(d, sizeof d, "second request at 0x%08X, outside 0x%08X", s2, a);
+        check(s2 >= a && s2 < a + big, "the rest of the block is still available", d);
     }
 
     /* 2. Three neighbours freed so that the third meets an empty slot. */
@@ -390,13 +347,9 @@ int main(int argc, char **argv)
         (void)guard;
         for (k = 0; k < RUN; k++)
             xbox_HeapFree(run[k]);           /* each merges into run[0] */
-        /* Model 2 keeps no record of named heap pages: its heap is above RAM. */
-        if (!mem2) {
-            xbox_PhysNoteRamName(t);
-            snprintf(d, sizeof d, "block 0x%08X, run 0x%08X..", t, run[0]);
-            check(xbox_PhysRamNamedAt(t),
-                  "a named block before 255 merged-away slots stays named", d);
-        }
+        snprintf(d, sizeof d, "block 0x%08X, run 0x%08X..", t, run[0]);
+        check(xbox_HeapBlockSize(t) == 64,
+              "a live block before 255 merged-away slots is still live and whole", d);
     }
 
     /* 2c. Carving the front of a merged run reuses the slot after it for the
@@ -425,12 +378,9 @@ int main(int argc, char **argv)
             snprintf(d, sizeof d, "got 0x%08X, expected 0x%08X", big, run[0]);
             check(big == run[0], "a large request carves the merged run's front", d);
             tail = big + TAKE - PIECE;
-            if (!mem2) {                     /* no named-page record there */
-                xbox_PhysNoteRamName(tail);
-                snprintf(d, sizeof d, "block 0x%08X+0x%X, looked up 0x%08X", big, TAKE, tail);
-                check(xbox_PhysRamNamedAt(tail),
-                      "the carved block's second half is found by address", d);
-            }
+            snprintf(d, sizeof d, "block 0x%08X+0x%X, looked up 0x%08X", big, TAKE, tail);
+            check(xbox_HeapBlockSize(tail) == PIECE,
+                  "the carved block covers its second half", d);
         }
     }
 
@@ -477,12 +427,10 @@ int main(int argc, char **argv)
 
         snprintf(d, sizeof d, "free said %d", xbox_ContiguousFree(c1));
         c2 = xbox_ContiguousAlloc(0x20000, 4096);
-        if (reclaim) {
+        {
             char d2[160];
             snprintf(d2, sizeof d2, "%s, got 0x%08X, expected 0x%08X", d, c2, c1);
             check(c1 && c2 == c1, "a freed contiguous block is reused", d2);
-        } else {
-            check(c1 && c2 != c1, "default: contiguous memory is never reused", d);
         }
     }
 
@@ -497,10 +445,8 @@ int main(int argc, char **argv)
         *G(c1) = 0x11111111u;
         mm_contig_protect_and_free(c1, size);
         c2 = mm_contig_alloc(size, 0, 0xFFFFFFFFu);
-        if (reclaim) {
-            snprintf(d, sizeof d, "got 0x%08X, expected 0x%08X", c2, c1);
-            check(c1 && c2 == c1, "a read-only freed block is reused", d);
-        }
+        snprintf(d, sizeof d, "got 0x%08X, expected 0x%08X", c2, c1);
+        check(c1 && c2 == c1, "a read-only freed block is reused", d);
         if (c2) {
             check(*G(c2) == 0 && *G(c2 + size - 4) == 0, "it comes back zeroed", NULL);
             *G(c2 + size - 4) = 0x22222222u;
@@ -566,8 +512,8 @@ int main(int argc, char **argv)
               "NtAllocateVirtualMemory addresses are 64 KB-aligned", d);
     }
 
-    /* 9. Model 2 fills the window from the top, as the console's kernel
-     * does, so low memory is the last to go. */
+    /* 9. The window fills from the top, as the console's kernel does, so
+     * low memory is the last to go. */
     if (topdown && !ext) {
         const uint32_t MB = 1024u * 1024u;
         uint32_t a = xbox_ContiguousAlloc(0x3000, 4096);
@@ -575,17 +521,6 @@ int main(int argc, char **argv)
         uint32_t al = xbox_ContiguousAlloc(0x1000, 0x10000);
         uint32_t lo = xbox_ContiguousAllocEx(0x1000, 4096, 0, 0x00FFFFFFu);
         uint32_t again, k, c, lowest = 0xFFFFFFFFu;
-
-        /* RECOMP_CONTIG_AVOID_IMAGE is ignored here: two pages that must
-         * end one page above the image take the image's last page. */
-        if (avoid) {
-            uint32_t end = (g_xbox_image_hi + 0xFFFu) & ~0xFFFu;
-            c = xbox_ContiguousAllocEx(0x2000, 4096, 0, end + 0xFFFu);
-            snprintf(d, sizeof d, "got 0x%08X, image ends 0x%08X", c, end);
-            check(c == XBOX_CONTIG_BASE + end - 0x1000,
-                  "top-down: RECOMP_CONTIG_AVOID_IMAGE is ignored", d);
-            xbox_ContiguousFree(c);
-        }
 
         snprintf(d, sizeof d, "0x%08X then 0x%08X", a, b);
         check(a && b && b < a, "top-down: the next block is below the last", d);
@@ -616,22 +551,14 @@ int main(int argc, char **argv)
               "top-down: the megabyte below 16 MB is still there for it", d);
     }
 
-    /* 4. Above the RAM mirrors: [0x74000000, 0x7FFE0000) at 64 MB. */
+    /* 4. Above the arena: an address a title asks for by name. */
     {
         const uint32_t hi = 0x76000000u;
         uint32_t base, size, st, mbi[7];
 
-        if (ext128 && mem2) {
+        if (ext128) {
             check(guest_vmem_active(),
                   "128 MB: the tracker has the range above the arena", NULL);
-        } else if (ext128) {
-            check(!guest_vmem_active(),
-                  "128 MB: the mirrors reach past user space, tracker stays off", NULL);
-        } else if (!ext && !reclaim) {
-            base = hi; size = 0x100000;
-            st = nt_alloc_at(&base, &size, 0x2000);
-            snprintf(d, sizeof d, "status 0x%08X, base 0x%08X", st, base);
-            check(base != hi, "default: an explicit high base is not honoured", d);
         } else if (ext) {
             /* The layout's own reservations (the Windows placeholder window,
              * the POSIX span) cover this range; it must hand it over, or the
@@ -687,7 +614,7 @@ int main(int argc, char **argv)
             base = 0x10000000u; size = 0x100000;
             st = nt_alloc_at(&base, &size, 0x2000);
             snprintf(d, sizeof d, "status 0x%08X, base 0x%08X", st, base);
-            if (mem2 && !mirrors) {
+            if (!mirrors) {
                 /* With no mirror there it is ordinary address space. */
                 check(st == 0 && base == 0x10000000u,
                       "where a mirror used to be, a reservation is granted", d);
@@ -699,11 +626,10 @@ int main(int argc, char **argv)
                       "query: the mirrors read as reserved, so a scanner moves on", d);
             }
 
-            /* base = 0 still comes from the heap, below the mirrors. */
+            /* base = 0 still comes from the heap. */
             st = nt_alloc(0x10000, &base);
             snprintf(d, sizeof d, "status 0x%08X, base 0x%08X", st, base);
-            check(st == 0 && base &&
-                  (mem2 ? xbox_HeapBlockSize(base) != 0 : base < 0x04000000u),
+            check(st == 0 && base && xbox_HeapBlockSize(base) != 0,
                   "base = 0 still comes from the heap", d);
 
             /* Release gives the range back. */
@@ -719,10 +645,10 @@ int main(int argc, char **argv)
         }
     }
 
-    /* 11. Model 2: MmQueryStatistics is RAM less what the console would be
-     * using, so 1 MB of heap is 256 pages fewer and freeing it gives them
-     * back. Last, so the freed block moves no other check's addresses. */
-    if (mem2) {
+    /* 11. MmQueryStatistics is RAM less what the console would be using, so
+     * 1 MB of heap is 256 pages fewer and freeing it gives them back. Last,
+     * so the freed block moves no other check's addresses. */
+    {
         XBOX_MM_STATISTICS s0, s1, s2;
         uint32_t mb;
         xbox_MmQueryStatistics(&s0);

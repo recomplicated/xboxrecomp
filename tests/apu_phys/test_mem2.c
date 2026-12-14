@@ -77,11 +77,6 @@ int main(int argc, char **argv)
     uint32_t h, w, wpa;
 
     setvbuf(stdout, NULL, _IONBF, 0);
-#if defined(_WIN32)
-    _putenv_s("RECOMP_MEM_MODEL", "2");
-#else
-    setenv("RECOMP_MEM_MODEL", "2", 1);
-#endif
     xbe = load_file(path, &xbe_len);
     if (!xbe) {
         printf("cannot read %s -- run: python tools/conformance/mkxbe.py\n", path);

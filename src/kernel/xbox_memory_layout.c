@@ -2743,12 +2743,8 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      */
     /* Map the full Xbox address space (covers all sections + stack + heap).
      * Size is runtime-configurable: retail 64 MB, devkit debug builds 128 MB. */
-    /* The mapped range, which is not necessarily RAM. Mirrors are placed
-     * at multiples of this, so growing it is what stops a title's
-     * above-RAM allocations from aliasing low memory. */
-    g_memory_size = g_xbox_map_size ? g_xbox_map_size : g_xbox_total_ram;
-    if (xbox_mem2_on())             /* mem2: RAM only; the arena grows instead */
-        g_memory_size = g_xbox_total_ram;
+    /* RAM only: xbox_SetMapSize raises the arena's top instead (mem2). */
+    g_memory_size = g_xbox_total_ram;
 
     /*
      * Create a file mapping backed by the page file.
@@ -3127,51 +3123,15 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
     }
 
     /*
-     * Place the toolkit region above the image (xbox_memory_layout.h). Has to
-     * come after the section loop -- that is what sets g_xbox_image_hi -- and
-     * before anything below writes the scratch structures, the stack or the
-     * heap.
+     * Place the toolkit region, the stack and the heap in the arena above RAM
+     * (mem2, xbox_mem2.c). Has to come after the section loop -- that is what
+     * sets g_xbox_image_hi, the end of the image's second view -- and before
+     * anything below writes the scratch structures, the stack or the heap.
      */
-    if (xbox_mem2_on()) {           /* mem2: all three go in the arena */
-        if (!xbox_mem2_place(g_memory_base, g_memory_size, g_mapping_handle,
-                             (xbox_mem2_map_fn)layout_map_view, layout_commit_at))
-            return FALSE;
-        xbox_heap_reset_base();
-    } else
-    {
-        const uint32_t MB = 1024u * 1024u;
-        uint32_t image_end = (g_xbox_image_hi + 0xFFFFu) & ~0xFFFFu;
-        uint32_t region = image_end > XBOX_REGION_MIN ? image_end : XBOX_REGION_MIN;
-        uint32_t stack_base = region + XBOX_REGION_STACK_OFF;
-        uint32_t top = XBOX_HEAP_TOP;
-        uint32_t avail = top > stack_base ? top - stack_base : 0;
-        uint32_t stack_size = 8 * MB;
-
-        if (avail < 2 * MB) {
-            fprintf(stderr,
-                    "  ERROR: the title image ends at 0x%08X; with the toolkit "
-                    "region at 0x%08X that leaves %u KB below the end of RAM "
-                    "(0x%08X), less than the 1 MB stack + 1 MB heap minimum\n",
-                    g_xbox_image_hi, region, avail / 1024, top);
-            return FALSE;
-        }
-        if (avail - stack_size < 16 * MB) {
-            stack_size = avail > 17 * MB ? (avail - 16 * MB) & ~0xFFFFu : 1 * MB;
-            if (stack_size < 1 * MB) stack_size = 1 * MB;
-        }
-
-        g_xbox_region_base = region;
-        g_xbox_stack_base  = stack_base;
-        g_xbox_stack_size  = stack_size;
-        xbox_heap_reset_base();
-
-        fprintf(stderr, "  Toolkit region: 0x%08X (image ends 0x%08X)%s\n",
-                region, g_xbox_image_hi,
-                region != XBOX_REGION_MIN ? " -- moved above the image" : "");
-        if (stack_size != 8 * MB)
-            fprintf(stderr, "  Stack shrunk to %u KB so the heap keeps %u MB\n",
-                    stack_size / 1024, (avail - stack_size) / MB);
-    }
+    if (!xbox_mem2_place(g_memory_base, g_memory_size, g_mapping_handle,
+                         (xbox_mem2_map_fn)layout_map_view, layout_commit_at))
+        return FALSE;
+    xbox_heap_reset_base();
 
     /*
      * Parse the kernel thunk table address from the XBE header.
@@ -3712,16 +3672,15 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                         m + 1, (unsigned)XBOX_NV2A_BASE);
                 continue;
             }
-            if (xbox_mem2_on()) {   /* mem2: the arena has the first slices,
-                                     * and the rest are off unless asked for */
-                if (guest_lo < g_xbox_arena_top)
-                    continue;
-                if (!xbox_mem2_mirrors_on()) {
-                    if (!g_span_base && !getenv("RECOMP_EXT_VMA"))
-                        VirtualAlloc((LPVOID)mirror_base, g_memory_size,
-                                     MEM_RESERVE, PAGE_NOACCESS);
-                    continue;
-                }
+            /* mem2: the arena has the first slices, and the rest are off
+             * unless asked for */
+            if (guest_lo < g_xbox_arena_top)
+                continue;
+            if (!xbox_mem2_mirrors_on()) {
+                if (!g_span_base && !getenv("RECOMP_EXT_VMA"))
+                    VirtualAlloc((LPVOID)mirror_base, g_memory_size,
+                                 MEM_RESERVE, PAGE_NOACCESS);
+                continue;
             }
             /* Inside the reservation this hands back the slice we are about
              * to use; outside it (no reservation) this is a no-op on an
@@ -3755,11 +3714,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         uint64_t ext;
         size_t held = 0;
 
-        if (xbox_mem2_on()) {       /* mem2: the tracker starts above the arena */
-            mirror_lo = g_xbox_arena_top;
-            if (!xbox_mem2_mirrors_on())
-                mirror_top = mirror_lo;
-        }
+        mirror_lo = g_xbox_arena_top;   /* mem2: the tracker starts above the arena */
+        if (!xbox_mem2_mirrors_on())
+            mirror_top = mirror_lo;
         ext = ext_vma_span(mirror_top);
 
         /* The range is the title's, as on the console, where nothing else
@@ -4116,7 +4073,7 @@ int xbox_HeapReclaimEnabled(void)
 {
     static int on = -1;
     if (on < 0)
-        on = getenv("RECOMP_HEAP_RECLAIM") != NULL || xbox_mem2_on();
+        on = 1;                    /* mem2 always gives memory back */
     return on;
 }
 

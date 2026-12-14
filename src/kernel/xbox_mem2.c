@@ -1,12 +1,11 @@
 /*
- * Memory model 2: RECOMP_MEM_MODEL=2, the default on Windows (=1 is the
- * classic model).
+ * Memory model 2, the toolkit's only memory model.
  *
- * The classic model keeps the heap and the stacks in RAM above the image,
- * where an address doubles as a physical number, while the contiguous window
- * (separate storage at 0x80000000) hands out the same numbers for different
- * pages. A device given a physical address then has to guess which page was
- * meant, and each wrong guess was a bug: noise for sound, a pad that froze.
+ * The classic model it replaced kept the heap and the stacks in RAM above the
+ * image, where an address doubled as a physical number, while the contiguous
+ * window (separate storage at 0x80000000) handed out the same numbers for
+ * different pages. A device given a physical address had to guess which page
+ * was meant, and each wrong guess was a bug: noise for sound, a pad that froze.
  *
  * Here each kind of guest memory has physical numbers no other kind has:
  *
@@ -22,10 +21,10 @@
  * the number, where a title following the window rule looks. So a number at
  * or above 64 MB is the guest address of the same value.
  *
- * With the model on, freed memory is always given back (as under
- * RECOMP_HEAP_RECLAIM), the RAM mirrors are off unless RECOMP_MIRRORS=1, and
- * the contiguous window is filled from the top unless RECOMP_CONTIG_TOP_DOWN=0.
- * The hooks in the classic files are marked "mem2".
+ * Freed memory is always given back (as under RECOMP_HEAP_RECLAIM), the RAM
+ * mirrors are off unless RECOMP_MIRRORS=1, and the contiguous window is
+ * filled from the top unless RECOMP_CONTIG_TOP_DOWN=0. The hooks in the
+ * layout and device files are marked "mem2".
  *
  * docs/technical/memory-experiment.md has the background and the findings.
  */
@@ -50,25 +49,6 @@ static void *g_image_window_view;    /* and at 0x80000000 + those */
 #define MEM2_PAGE   4096u
 #define MEM2_PAGES  (XBOX_CONTIG_SIZE / MEM2_PAGE)
 static uint8_t g_contig_ever[MEM2_PAGES];
-
-/* The default when RECOMP_MEM_MODEL is unset or empty: model 2 on Windows,
- * where it has been played; the classic model elsewhere, where it has not
- * been run. */
-#if defined(_WIN32)
-#define MEM2_DEFAULT 1
-#else
-#define MEM2_DEFAULT 0
-#endif
-
-int xbox_mem2_on(void)
-{
-    static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("RECOMP_MEM_MODEL");
-        on = (e && e[0]) ? e[0] == '2' : MEM2_DEFAULT;
-    }
-    return on;
-}
 
 int xbox_mem2_mirrors_on(void)
 {
@@ -211,7 +191,7 @@ int xbox_mem2_contig_top_down(void)
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("RECOMP_CONTIG_TOP_DOWN");
-        on = xbox_mem2_on() && !(e && e[0] == '0');
+        on = !(e && e[0] == '0');
     }
     return on;
 }

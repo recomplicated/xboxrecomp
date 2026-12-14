@@ -24,7 +24,7 @@
 
 #include "platform/xbox_winnt.h"
 #include <stdint.h>
-#include "xbox_mem2.h"              /* memory model 2, RECOMP_MEM_MODEL=2 */
+#include "xbox_mem2.h"              /* memory model 2, the only one */
 
 #ifdef __cplusplus
 extern "C" {
