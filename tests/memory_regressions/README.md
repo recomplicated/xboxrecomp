@@ -15,47 +15,42 @@ One test per mode, one process each, because the switches are read once and cach
 
 | Test | What it checks |
 |---|---|
-| `memory_regressions_default` | No switch set. Pins what every title gets today: reuse splits a freed block with 64 KB or more to spare and hands a smaller one over whole, contiguous memory is never reused, an explicit high base is not honoured. A change to the default fails here. |
-| `memory_regressions_heap_split_off` | `RECOMP_HEAP_SPLIT=0`: reuse hands a freed block over whole, as before the split. |
-| `memory_regressions_heap_reclaim` | `RECOMP_HEAP_RECLAIM=1`. The first table below. |
-| `memory_regressions_contig_avoid_image` | `RECOMP_CONTIG_AVOID_IMAGE=1`: a contiguous block lands outside the loaded image. The default and heap-reclaim modes check that a block still fills from the bottom. |
+| `memory_regressions_default` | No switch set: memory model 2, as every title gets it. The first table below. |
 | `memory_regressions_ext_vma` | `RECOMP_EXT_VMA=1`. The second table. |
-| `memory_regressions_ext_vma_128` | `RECOMP_EXT_VMA=1` on a 128 MB map. The tracker stays off. |
+| `memory_regressions_ext_vma_128` | `RECOMP_EXT_VMA=1` on a 128 MB map: the tracker has the range above the arena. |
 
-## `RECOMP_HEAP_RECLAIM`
+## The default
 
-Each check fails without the change and passes with it.
+Each check fails without the change it came with.
 
 | Check | Without it |
 |---|---|
+| The heap, the main stack and the toolkit region are in the arena above RAM, and a heap address is its own physical number | (memory model 2) A heap page and a window page could share a physical number, and a device had to guess which was meant. |
 | A 16-byte request after a 2 MB free takes 16 bytes | The whole 2 MB block, so a few thousand small requests drain the heap. |
 | The rest of that block is still available | Not reachable: it went with the first request. |
 | Freeing three neighbours in the order first, second, third merges all three | The third never joins: the merge of the first two left an empty slot that the neighbour search stopped at. |
 | `NtFreeVirtualMemory(MEM_RELEASE)` on memory the heap supplied returns it | `STATUS_UNSUCCESSFUL`. The 32-bit guest slot went to the host `VirtualFree` as a pointer, so nothing came back. |
 | A page `MEM_DECOMMIT` then `MEM_COMMIT` again reads as zero; its neighbours keep their data | The old contents: both calls were no-ops on heap memory, while the console hands recommitted pages back zeroed. |
-| `MmFreeContiguousMemory` gives a contiguous block back and the next request of that size reuses it | Nothing came back: the address went to the general heap, which does not own it, so a title that frees and reloads a scene runs the 64 MB window out. The default mode pins the old bump allocator. |
+| `MmFreeContiguousMemory` gives a contiguous block back and the next request of that size reuses it | Nothing came back: the address went to the general heap, which does not own it, so a title that frees and reloads a scene runs the 64 MB window out. |
+| The window fills from the top, as the console's kernel fills it, and keeps the megabyte below 16 MB for requests that must be there | XDK D3D's visibility-test report pages (asked for below 16 MB) failed once the low window was full. |
+| `MmQueryStatistics` is RAM less what the console would be using | The host's free memory, which says nothing about the title's. |
 
 ## `RECOMP_EXT_VMA`
 
-A title that reserves a specific address above the RAM mirrors (`0x74000000` up
-on a 64 MB map) and checks it got that address back. Without the switch the
-request is satisfied from the heap at a different address; the title notices and
-fails, and touching the address it asked for faults.
+A title that reserves a specific address above the arena and checks it got that
+address back. Without the switch the request is satisfied from the heap at a
+different address; the title notices and fails, and touching the address it
+asked for faults.
 
 | Check | Without it |
 |---|---|
-| Reserve at `0x76000000` returns `0x76000000` | The heap's address (`0x00F90000` in the run above). |
+| Reserve at `0x76000000` returns `0x76000000` | The heap's address. |
 | Commit inside it succeeds and the memory is usable | Access violation: nothing backs that host address. |
 | Query reports the committed part `MEM_COMMIT`, the rest `MEM_RESERVE`, one allocation base | "Everything above RAM is free", so a scanner is handed live memory. |
 | Reserving the same range again is `STATUS_CONFLICTING_ADDRESSES` | A second grant. |
-| An address inside the mirrors is refused, and queries report it reserved | It aliases low memory: a reservation there zeroed live `.rdata` on the title this came from. A scanner that is told "free" retries the same address forever. |
+| `0x10000000`, where a RAM mirror used to be, can be reserved | (the mirrors are gone: the console has none) |
 | `base = 0` still comes from the heap | (unchanged) |
 | Release, then query, then reserve again works, and the memory is zero | (n/a) |
-
-The 128 MB mode guards the case where the mirrors already reach past user space
-(`128 MB * 29` is 3.7 GB): there is nothing above them to track, and a tracker
-that subtracted anyway would ask for a range of negative size. It cannot fail on
-v0.12.0, which has no tracker; it exists for this tracker.
 
 The tracker reserves host memory at guest address plus the layout's offset, and
 stops at the first thing the host has there. On Windows with the image mapped at
@@ -66,10 +61,8 @@ loader does not place modules in the low 2 GB.
 
 ## What it does not cover
 
-Titles. It shows the allocator and the tracker do what they should when the
-switch is set and what they did before when it is not; it does not show any
-particular title runs better with them. Which titles free enough for the switch to matter, and
-whether a title's addresses matter to it, is a per-title question.
+Titles. It shows the allocator and the tracker do what they should; it does
+not show any particular title runs better with them.
 
 The block table's lock is not exercised: nothing here allocates from two
 threads.

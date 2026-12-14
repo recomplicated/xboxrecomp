@@ -13,6 +13,5 @@ set(XBE ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/conformance/test.xbe)
 # One process per mode: the switches are read once and cached, so they cannot be
 # flipped inside a run.
 add_test(NAME memory_regressions_default COMMAND memory_regressions_test default ${XBE})
-add_test(NAME memory_regressions_bottom_up COMMAND memory_regressions_test bottom-up ${XBE})
 add_test(NAME memory_regressions_ext_vma COMMAND memory_regressions_test ext-vma ${XBE})
 add_test(NAME memory_regressions_ext_vma_128 COMMAND memory_regressions_test ext-vma-128 ${XBE})

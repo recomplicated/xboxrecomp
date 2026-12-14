@@ -4260,14 +4260,9 @@ void xbox_FreeThreadStack(uint32_t stack_top)
  * times a run, EndVisibilityTest returned E_OUTOFMEMORY, and
  * GetVisibilityTestResult read its results through a NULL page.
  *
- * Allocating from the top would match the console, but it would move every
- * surface and buffer the logs and tools name by address (a title's back
- * buffers, for one). Keeping one megabyte back
- * changes nothing that is placed below 15 MB. A request whose range ends
- * below 16 MB can use the reserve; any other request skips it.
- *
- * Memory model 2 does allocate from the top (xbox_mem2_contig_top_down) and
- * keeps the reserve for a window that has filled all the way down. */
+ * The window is filled from the top now, as the console fills it, and the
+ * reserve stays for a window that has filled all the way down. A request
+ * whose range ends below 16 MB can use it; any other request skips it. */
 #define CONTIG_LOW_RESERVE_START ((15u << 20) / CONTIG_PAGE)
 #define CONTIG_LOW_RESERVE_END   ((16u << 20) / CONTIG_PAGE)
 
@@ -4289,8 +4284,8 @@ static uint32_t g_contig_len[CONTIG_PAGES];    /* pages, at a block's first page
 static uint32_t g_contig_pages_in_use;
 static uint32_t g_contig_high = CONTIG_PAGE;   /* high-water mark, bytes */
 static uint32_t g_contig_first_free = 1;       /* no free page below this */
-static uint32_t g_contig_low = XBOX_CONTIG_SIZE; /* mem2, top-down: the lowest
-                                                  * an ordinary request got */
+static uint32_t g_contig_low = XBOX_CONTIG_SIZE; /* the lowest an ordinary
+                                                  * request got */
 static uint32_t g_contig_allocs, g_contig_frees;
 static uint32_t g_contig_peak_pages;
 static DWORD    g_contig_t0;
@@ -4376,8 +4371,7 @@ static void contig_report(const char *what, uint32_t va, uint32_t pages)
             pages * (CONTIG_PAGE / 1024),
             g_contig_pages_in_use * (CONTIG_PAGE / 1024),
             g_contig_peak_pages * (CONTIG_PAGE / 1024),
-            xbox_mem2_contig_top_down() ? "filled down to" : "high-water",
-            (xbox_mem2_contig_top_down() ? g_contig_low : g_contig_high) / 1024,
+            "filled down to", g_contig_low / 1024,
             g_contig_allocs, g_contig_frees);
     fflush(stderr);
 }
@@ -4399,46 +4393,10 @@ static void contig_take(uint32_t first, uint32_t n)
         g_contig_first_free++;
 }
 
-/* Whether page q may start or extend a new block.
- *
- * The first pass also keeps out of the loaded image's physical range. Here
- * the window and the RAM the image sits in are separate storage, so a block
- * placed at an image page gives one physical number two meanings, and a
- * device model holding only the number has to guess. Darkwatch's XPP lost
- * that guess both ways: a 1200 KB block at 0x0045C000 covered its .data
- * control-transfer buffer (0x004C20D4), and its OHCI descriptors, allocated
- * inside the block, resolved to the image and read back zero, so the pad
- * never enumerated. The console never has the overlap: its kernel keeps the
- * image's pages out of the pool. The second pass allows them, because an
- * image whose BSS runs past 48 MB would otherwise leave almost no window.
- *
- * Opt-in (RECOMP_CONTIG_AVOID_IMAGE=1): it moves every block above the
- * image, and game glue names some of them by address (a DSP doorbell, say). */
-static int contig_avoid_image(void)
-{
-    static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("RECOMP_CONTIG_AVOID_IMAGE");
-        /* mem2: filled from the top, blocks reach the image last and its
-         * numbers are not the window's, so the switch is ignored. */
-        on = e && atoi(e) != 0 && !xbox_mem2_contig_top_down();
-    }
-    return on;
-}
-
-static int contig_page_free(uint32_t q, int avoid_image)
-{
-    if (g_contig_used[q])
-        return 0;
-    return !(avoid_image && g_xbox_image_hi
-             && q >= g_xbox_image_lo / CONTIG_PAGE
-             && q < (g_xbox_image_hi + CONTIG_PAGE - 1) / CONTIG_PAGE);
-}
-
 uint32_t xbox_ContiguousAllocEx(uint32_t size, uint32_t alignment,
                                 uint32_t phys_lo, uint32_t phys_hi)
 {
-    uint32_t n, align_pages, lo_page, limit, p, q, pass, result = 0;
+    uint32_t n, align_pages, lo_page, limit, p, q, result = 0;
 
     if (alignment < CONTIG_PAGE) alignment = CONTIG_PAGE;
     if (alignment & (alignment - 1)) {            /* round up to a power of 2 */
@@ -4457,60 +4415,34 @@ uint32_t xbox_ContiguousAllocEx(uint32_t size, uint32_t alignment,
 
     contig_lock();
     if (lo_page < g_contig_first_free) lo_page = g_contig_first_free;
-    for (pass = contig_avoid_image() ? 0 : 1; pass < 2 && !result; pass++) {
-        int avoid = pass == 0;
-        if (xbox_mem2_contig_top_down()) {
-            /* mem2: the highest run that fits, as the console's kernel
-             * chooses. Low memory stays free for the requests that must be
-             * there and for blocks a title places itself. */
-            p = limit >= n ? (limit - n) & ~(align_pages - 1) : 0;
-            while (limit >= n && p >= lo_page) {
-                uint32_t below = p;        /* the next candidate ends here */
+    /* The highest run that fits, as the console's kernel chooses (mem2). Low
+     * memory stays free for the requests that must be there and for blocks a
+     * title places itself. */
+    p = limit >= n ? (limit - n) & ~(align_pages - 1) : 0;
+    while (limit >= n && p >= lo_page) {
+        uint32_t below = p;        /* the next candidate ends here */
 
-                if (limit > CONTIG_LOW_RESERVE_END && p < CONTIG_LOW_RESERVE_END
-                        && p + n > CONTIG_LOW_RESERVE_START) {
-                    below = CONTIG_LOW_RESERVE_START;
-                } else {
-                    for (q = p + n; q > p && contig_page_free(q - 1, avoid); q--)
-                        ;
-                    if (q == p) {
-                        contig_take(p, n);
-                        result = XBOX_CONTIG_BASE + p * CONTIG_PAGE;
-                        if (limit > CONTIG_LOW_RESERVE_END
-                                && p * CONTIG_PAGE < g_contig_low)
-                            g_contig_low = p * CONTIG_PAGE;
-                        break;
-                    }
-                    /* Page q - 1 stopped us: go below the run it is in. */
-                    for (below = q - 1;
-                         below > 0 && !contig_page_free(below - 1, avoid); below--)
-                        ;
-                }
-                if (below < n)
-                    break;
-                p = (below - n) & ~(align_pages - 1);
-            }
-            continue;
-        }
-        p = (lo_page + align_pages - 1) & ~(align_pages - 1);
-        while ((uint64_t)p + n <= limit) {
-            /* A request free to go above 16 MB steps over the low reserve. */
-            if (limit > CONTIG_LOW_RESERVE_END && p < CONTIG_LOW_RESERVE_END
-                    && p + n > CONTIG_LOW_RESERVE_START) {
-                p = (CONTIG_LOW_RESERVE_END + align_pages - 1) & ~(align_pages - 1);
-                continue;
-            }
-            for (q = p; q < p + n && contig_page_free(q, avoid); q++)
+        if (limit > CONTIG_LOW_RESERVE_END && p < CONTIG_LOW_RESERVE_END
+                && p + n > CONTIG_LOW_RESERVE_START) {
+            below = CONTIG_LOW_RESERVE_START;
+        } else {
+            for (q = p + n; q > p && !g_contig_used[q - 1]; q--)
                 ;
-            if (q == p + n) {
+            if (q == p) {
                 contig_take(p, n);
                 result = XBOX_CONTIG_BASE + p * CONTIG_PAGE;
+                if (limit > CONTIG_LOW_RESERVE_END
+                        && p * CONTIG_PAGE < g_contig_low)
+                    g_contig_low = p * CONTIG_PAGE;
                 break;
             }
-            /* Skip the run that stopped us, then realign. */
-            while (q < limit && !contig_page_free(q, avoid)) q++;
-            p = (q + align_pages - 1) & ~(align_pages - 1);
+            /* Page q - 1 stopped us: go below the run it is in. */
+            for (below = q - 1; below > 0 && g_contig_used[below - 1]; below--)
+                ;
         }
+        if (below < n)
+            break;
+        p = (below - n) & ~(align_pages - 1);
     }
     if (result) {
         g_contig_allocs++;

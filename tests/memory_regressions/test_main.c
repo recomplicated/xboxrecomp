@@ -41,7 +41,6 @@
  *      above RAM, and a heap address is its own physical number.
  *  11. MmQueryStatistics is RAM less what the console would be using.
  *
- *   bottom-up     RECOMP_CONTIG_TOP_DOWN=0: the window fills from the bottom.
  *   ext-vma       RECOMP_EXT_VMA=1. A title that reserves a specific address
  *                 above the arena gets it, can commit inside it and use the
  *                 memory, and is told the truth when it asks.
@@ -213,22 +212,18 @@ int main(int argc, char **argv)
     const char *path = argc > 2 ? argv[2] : "tools/conformance/test.xbe";
     int ext128 = !strcmp(mode, "ext-vma-128");
     int ext = ext128 || !strcmp(mode, "ext-vma");
-    int bottom = !strcmp(mode, "bottom-up");
     /* The reuse checks run where the heap's addresses are known. */
     int reclaim = !ext;
-    int topdown = !bottom;
     size_t xbe_len = 0;
     unsigned char *xbe;
     char d[160];
     int i;
 
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (!ext && !bottom && strcmp(mode, "default")) {
+    if (!ext && strcmp(mode, "default")) {
         printf("unknown mode '%s'\n", mode);
         return 2;
     }
-    if (bottom)
-        set_env("RECOMP_CONTIG_TOP_DOWN", "0");
     if (ext)
         set_env("RECOMP_EXT_VMA", "1");
     if (ext128)
@@ -279,18 +274,15 @@ int main(int argc, char **argv)
     }
 
     /* 0. A contiguous block comes from the top of the window, clear of the
-     * image's physical numbers; from the bottom it overlaps them. */
+     * image's physical numbers. */
     if (!ext) {
         uint32_t c = xbox_ContiguousAlloc(1024u * 1024u, 4096);
         uint32_t phys = c - XBOX_CONTIG_BASE;
         int overlaps = phys < g_xbox_image_hi && phys + 1024u * 1024u > g_xbox_image_lo;
         snprintf(d, sizeof d, "block 0x%08X, image 0x%08X..0x%08X",
                  c, g_xbox_image_lo, g_xbox_image_hi);
-        if (topdown)
-            check(c && !overlaps && phys >= 48u * 1024 * 1024,
-                  "a 1 MB block comes from the top of the window", d);
-        else
-            check(c && overlaps, "bottom-up: a 1 MB block fills from the bottom", d);
+        check(c && !overlaps && phys >= 48u * 1024 * 1024,
+              "a 1 MB block comes from the top of the window", d);
         xbox_ContiguousFree(c);
     }
 
@@ -509,7 +501,7 @@ int main(int argc, char **argv)
 
     /* 9. The window fills from the top, as the console's kernel does, so
      * low memory is the last to go. */
-    if (topdown && !ext) {
+    if (!ext) {
         const uint32_t MB = 1024u * 1024u;
         uint32_t a = xbox_ContiguousAlloc(0x3000, 4096);
         uint32_t b = xbox_ContiguousAlloc(0x1000, 4096);
