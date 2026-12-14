@@ -13,3 +13,16 @@ elseif(NOT WIN32)
     target_link_libraries(nv2a-zclamp-test PRIVATE m pthread)
 endif()
 add_test(NAME nv2a-zclamp COMMAND nv2a-zclamp-test)
+
+add_executable(nv2a-zclear-test zclear_test.c
+    ../../src/kernel/nv2a_pb_exec.c
+    ../../src/kernel/nv2a_vsh_interp.c
+    ../../src/kernel/nv2a_combiner.c
+    ../../src/kernel/nv2a_perf.c)
+target_include_directories(nv2a-zclear-test PRIVATE ../../src/kernel ../../src)
+if(MSVC)
+    target_compile_definitions(nv2a-zclear-test PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(NOT WIN32)
+    target_link_libraries(nv2a-zclear-test PRIVATE m pthread)
+endif()
+add_test(NAME nv2a-zclear COMMAND nv2a-zclear-test)

@@ -2781,9 +2781,37 @@ static void raster_indexed(uint32_t i0, uint32_t i1, uint32_t i2, uint32_t argb)
  * the title does reads it back, so a float buffer per zeta offset is enough. */
 #define NV_ZBUF_W 1280   /* 640x480 at 2x2 anti-aliasing */
 #define NV_ZBUF_H 1024
-static struct { uint32_t offset, addr, bits; float *z; uint8_t *s; } s_zbufs[4];  /* s: stencil, Z24S8 */
+/* A clear is only noted (zpend, spend) and filled in when the CPU rasteriser
+ * next reads the buffer: with a batch back end drawing, it never does. */
+static struct {
+    uint32_t offset, addr, bits;
+    float *z;
+    uint8_t *s;                 /* stencil, Z24S8 */
+    float zval;
+    uint8_t sval, zpend, spend;
+} s_zbufs[4];
 static int s_ftrace;            /* frame trace: 0 idle, 2 tracing, 3 done */
 static int s_zbuf_next;
+
+/* Slot i's buffers as its last clears left them. */
+static void zbuf_settle(int i)
+{
+    size_t k;
+
+    if (s_zbufs[i].zpend && s_zbufs[i].z) {
+        for (k = 0; k < (size_t)NV_ZBUF_W * NV_ZBUF_H; k++)
+            s_zbufs[i].z[k] = s_zbufs[i].zval;
+        s_zbufs[i].zpend = 0;
+    }
+    if (s_zbufs[i].spend) {
+        if (!s_zbufs[i].s)
+            s_zbufs[i].s = (uint8_t *)calloc((size_t)NV_ZBUF_W * NV_ZBUF_H, 1);
+        if (s_zbufs[i].s) {
+            memset(s_zbufs[i].s, s_zbufs[i].sval, (size_t)NV_ZBUF_W * NV_ZBUF_H);
+            s_zbufs[i].spend = 0;
+        }
+    }
+}
 
 /* The depth at (x, y) of the depth buffer at `addr` (resolved), and its bits,
  * if the rasteriser has one there: a title reading its depth buffer as a
@@ -2796,6 +2824,7 @@ static int zbuf_read(uint32_t addr, uint32_t x, uint32_t y, float *z, uint32_t *
         return 0;
     for (i = 0; i < 4; i++)
         if (s_zbufs[i].z && s_zbufs[i].addr == addr) {
+            zbuf_settle(i);
             *z = s_zbufs[i].z[(size_t)y * NV_ZBUF_W + x];
             *bits = s_zbufs[i].bits;
             return 1;
@@ -2820,8 +2849,11 @@ static int zbuf_word(uint32_t addr, uint32_t x, uint32_t y, uint32_t *word)
     z = z < 0.0f ? 0.0f : (z > 16777215.0f ? 16777215.0f : z);
     *word = (uint32_t)z << 8;
     for (i = 0; i < 4; i++)
-        if (s_zbufs[i].s && s_zbufs[i].addr == addr)
-            *word |= s_zbufs[i].s[(size_t)y * NV_ZBUF_W + x];
+        if (s_zbufs[i].z && s_zbufs[i].addr == addr) {
+            zbuf_settle(i);
+            if (s_zbufs[i].s)
+                *word |= s_zbufs[i].s[(size_t)y * NV_ZBUF_W + x];
+        }
     return 1;
 }
 
@@ -2833,64 +2865,73 @@ static float zclear_value(void)
                    : (float)(s_gpu.zstencil_clear >> 8);
 }
 
-static float *zbuf_current(int create)
+/* The slot of the current zeta surface, made with `create` (nothing filled
+ * yet: far depths, stencil 0, both pending); -1 if there is none. */
+static int zbuf_slot(int create)
 {
     int i;
-    size_t k;
 
     for (i = 0; i < 4; i++)
         if (s_zbufs[i].z && s_zbufs[i].offset == s_gpu.zeta_offset)
-            return s_zbufs[i].z;
+            return i;
     if (!create)
-        return NULL;
+        return -1;
     i = s_zbuf_next++ & 3;
     if (!s_zbufs[i].z)
         s_zbufs[i].z = (float *)malloc(sizeof(float) * NV_ZBUF_W * NV_ZBUF_H);
     if (!s_zbufs[i].z)
-        return NULL;
+        return -1;
     s_zbufs[i].offset = s_gpu.zeta_offset;
     s_zbufs[i].addr = dma_resolve(s_gpu.zeta_offset);   /* once, not per texel */
     s_zbufs[i].bits = ((s_gpu.format >> 4) & 0xF) == 1 ? 16 : 24;   /* Z16, else Z24S8 */
-    for (k = 0; k < (size_t)NV_ZBUF_W * NV_ZBUF_H; k++)
-        s_zbufs[i].z[k] = 3.4e38f;
-    if (s_zbufs[i].s)
-        memset(s_zbufs[i].s, 0, (size_t)NV_ZBUF_W * NV_ZBUF_H);
+    s_zbufs[i].zval = 3.4e38f;
+    s_zbufs[i].zpend = 1;
+    s_zbufs[i].sval = 0;
+    s_zbufs[i].spend = s_zbufs[i].s != NULL;
+    return i;
+}
+
+static float *zbuf_current(int create)
+{
+    int i = zbuf_slot(create);
+
+    if (i < 0)
+        return NULL;
+    zbuf_settle(i);
     return s_zbufs[i].z;
 }
 
 /* The current zeta surface's stencil, made on first use; NULL for Z16. */
 static uint8_t *stencil_current(void)
 {
-    int i;
+    int i = zbuf_slot(1);
 
-    if (!zbuf_current(1))
+    if (i < 0 || s_zbufs[i].bits != 24)
         return NULL;
-    for (i = 0; i < 4; i++)
-        if (s_zbufs[i].z && s_zbufs[i].offset == s_gpu.zeta_offset) {
-            if (s_zbufs[i].bits != 24)
-                return NULL;
-            if (!s_zbufs[i].s)
-                s_zbufs[i].s = (uint8_t *)calloc((size_t)NV_ZBUF_W * NV_ZBUF_H, 1);
-            return s_zbufs[i].s;
-        }
-    return NULL;
+    if (!s_zbufs[i].s)
+        s_zbufs[i].s = (uint8_t *)calloc((size_t)NV_ZBUF_W * NV_ZBUF_H, 1);
+    zbuf_settle(i);
+    return s_zbufs[i].s;
 }
 
 static void zbuf_clear(void)
 {
-    float *z = zbuf_current(1), v = zclear_value();
-    size_t k;
-    if (z)
-        for (k = 0; k < (size_t)NV_ZBUF_W * NV_ZBUF_H; k++)
-            z[k] = v;
+    int i = zbuf_slot(1);
+
+    if (i >= 0) {
+        s_zbufs[i].zval = zclear_value();
+        s_zbufs[i].zpend = 1;
+    }
 }
 
 static void stencil_clear(void)
 {
-    uint8_t *s = stencil_current();
+    int i = zbuf_slot(1);
 
-    if (s)
-        memset(s, (int)(s_gpu.zstencil_clear & 0xFF), (size_t)NV_ZBUF_W * NV_ZBUF_H);
+    if (i >= 0 && s_zbufs[i].bits == 24) {
+        s_zbufs[i].sval = (uint8_t)(s_gpu.zstencil_clear & 0xFF);
+        s_zbufs[i].spend = 1;
+    }
 }
 
 /* SET_STENCIL_FUNC, _REF and _FUNC_MASK, GL's enums as the depth test's. */
