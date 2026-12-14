@@ -55,12 +55,8 @@ Opt-ins that change how the kernel layer behaves. Each fixes a class of titles; 
 | Variable | Default | What it does | Where |
 |---|---|---|---|
 | `RECOMP_SAVE_DIR=<dir>` | off | Root for the title's `UDATA`, `TDATA` and cache folders; created if missing. Absolute. Saves left in the game folder are then not used. | `kernel_path.c` |
-| `RECOMP_MEM_MODEL=1` or `=2` | `2` on Windows, `1` elsewhere | `2` is memory model 2, `1` the classic model. Model 2: the heap and the stacks move above RAM and every kind of guest memory gets physical numbers of its own, so the device models no longer guess which page a number means. Implies `RECOMP_HEAP_RECLAIM` and turns the RAM mirrors off (`RECOMP_MIRRORS=1` keeps them). See `docs/technical/memory-experiment.md`. | `xbox_mem2.c` |
-| `RECOMP_HEAP_RECLAIM` | off | Gives freed guest heap back. | `xbox_memory_layout.c` |
-| `RECOMP_HEAP_SPLIT=0` | on | Hands a freed heap block over whole on reuse instead of splitting one with 64 KB or more to spare. | `xbox_memory_layout.c` |
-| `RECOMP_PHYS_RAM_ALIAS=0` | on | `MmGetPhysicalAddress` names a heap page below 64 MB by its own address again, instead of its alias in the first RAM mirror. | `xbox_memory_layout.c` |
-| `RECOMP_EXT_VMA` | off | Extended virtual-memory areas above the mirrors. | `guest_vmem.c`, `xbox_memory_layout.c` |
-| `RECOMP_CONTIG_AVOID_IMAGE=1` | off | Keeps contiguous allocations out of the image range. Ignored under memory model 2 unless `RECOMP_CONTIG_TOP_DOWN=0`. | `xbox_memory_layout.c` |
+| `RECOMP_EXT_VMA` | off | Honours a title's reservation at a fixed address above the arena (256 MB). | `guest_vmem.c`, `xbox_memory_layout.c` |
+| `RECOMP_MEM_MODEL`, `RECOMP_MIRRORS`, `RECOMP_HEAP_RECLAIM`, `RECOMP_HEAP_SPLIT`, `RECOMP_PHYS_RAM_ALIAS`, `RECOMP_CONTIG_TOP_DOWN`, `RECOMP_CONTIG_AVOID_IMAGE` | gone | Memory model 2 is the only memory model (`docs/technical/memory-experiment.md`): the heap and the stacks live above RAM and every kind of guest memory has physical numbers of its own, freed memory is always given back, there are no RAM mirrors and the contiguous window is filled from the top, as on the console. Set, they do nothing. | `xbox_mem2.c` |
 | `RECOMP_WIN_PLACEHOLDER` | off | Reserves the guest window with placeholders on Windows hosts where fixed bases are taken. | `xbox_memory_layout.c` |
 | `RECOMP_TITLE_KEVENTS=1` | off | Host events for every event a title builds inline instead of through `KeInitializeEvent`. Without it, only those the title sets with `KeSetEvent` (and the D3D wake event) get one. | `kernel_bridge.c` |
 | `RECOMP_CPU` | gone | Guest threads always take turns on one guest CPU (`docs/technical/one-guest-cpu.md`); `parallel` and the guest lock (`RECOMP_GUEST_LOCK`, `_QUANTUM`, `_CPU_TRACE`, `RECOMP_GUEST_CPUS`) are gone. Set, it prints one line and is ignored. | `kernel_cpu.c` |

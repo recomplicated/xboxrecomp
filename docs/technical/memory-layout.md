@@ -53,6 +53,10 @@ Address 0x04070000 == Address 0x00070000  (both access same physical byte)
 Address 0x20000448 == Address 0x00000448
 ```
 
+(The upstream port's reading. The console's memory controller wraps a
+physical address that way, but its kernel maps no such aliases in virtual
+space; see the note at the end of this section.)
+
 The RenderWare engine exploits this. Its memory walker crosses 64 MB and reads mirrored data for an extended walk covering 256+ MB of virtual addresses. Game initialization code also writes large data structures past 64 MB that on real hardware wrap into physical RAM.
 
 **VirtualAlloc cannot do this.** VirtualAlloc gives you distinct physical pages at each virtual address. Writing to 0x04070000 does NOT update the data at 0x00070000. We wasted days debugging this before switching to file mappings.
@@ -78,21 +82,9 @@ void *base = MapViewOfFileEx(
     (LPVOID)0x00000000     // desired base address
 );
 
-// Map mirror views at 64 MB intervals
-for (int m = 0; m < 28; m++) {
-    uintptr_t mirror_addr = (uintptr_t)base + (m + 1) * 64 * 1024 * 1024;
-    void *mirror = MapViewOfFileEx(
-        mapping,
-        FILE_MAP_ALL_ACCESS,
-        0, 0,
-        64 * 1024 * 1024,
-        (LPVOID)mirror_addr
-    );
-    // Now writes to mirror_addr + X are visible at base + X
-}
 ```
 
-With 28 mirror views covering 1.75 GB of address space, the RenderWare memory walker can traverse the full range it expects.
+The toolkit maps no RAM mirrors any more: a console title cannot reach RAM through an address above 64 MB (the kernel lab's console runs, `docs/technical/memory-experiment.md`), and memory model 2 puts the heap and the stacks there instead. The file mapping stays: the contiguous window and the tiled aperture are views of storage of their own.
 
 ## Address Translation: The XBOX_PTR Macro
 
@@ -196,10 +188,6 @@ size_t file_offset = (name_va - 0x36B7C0) + 0x35C000;
 const char *name = (const char *)(g_xbe_data + file_offset);
 ```
 
-### BSS Mirror Addresses Fail
-
-Some BSS addresses (around 0x76000000) would need mirror views at addresses that Windows 11 reserves for system use. About 4 out of 33 mirror views fail to map. This is acceptable -- the game only accesses those addresses through the base view, and the RenderWare walker handles missing mirrors gracefully.
-
 ### Fake Thread Information Block
 
 The recompiler drops the `fs:` segment prefix from memory accesses like `mov eax, fs:[0x28]`. These become `MEM32(0x28)`, reading from low memory. A fake TIB is populated at address 0x0:
@@ -298,7 +286,6 @@ The allocated pages are zeroed, so GPU register reads return 0 (safe defaults). 
 0x00F80000  ├──────────────────────┤
             │ Dynamic Heap         │  ~49 MB (bump allocator)
 0x03FFFFFF  └──────────────────────┘  End of 64 MB region
-            │ ... 28 mirror views  │  Each 64 MB, aliased to base
 0x80010000  │ Fake kernel PE hdr   │  1 page
 0xFD000000  │ NV2A GPU registers   │  On-demand VEH allocation
 0xFE000000  │ Kernel thunks        │  Synthetic VAs for 147 imports

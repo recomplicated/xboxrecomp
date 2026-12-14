@@ -299,8 +299,8 @@ Sections 3, 5 and 6 of the [design](nv2a-vulkan-sync.md), without `touch`
 - **What the title's CPU writes** is found by comparing with stale memory, so
   a write of what was there already does not show. Three rules narrow it: a
   surface it rewrote more than half of is its, whole; so is a surface it wrote
-  to and then uses as something else; and freeing contiguous memory
-  (`RECOMP_HEAP_RECLAIM`) forgets the surfaces in it.
+  to and then uses as something else; and freeing contiguous memory forgets
+  the surfaces in it.
 
 `tests/nv2a_vk`: twenty flips without a wait; CPU pixels over a
 picture, and a whole one; a picture sampled in the next frame; a texture loaded

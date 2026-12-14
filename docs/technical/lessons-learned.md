@@ -24,6 +24,9 @@ void *mirror = VirtualAlloc(mirror_hint, size, MEM_COMMIT | MEM_RESERVE, PAGE_RE
 memcpy(mirror, base, size);  // only a snapshot, not a true alias
 ```
 
+(Since then the toolkit maps no RAM mirrors: the console has none in virtual
+space, per the kernel lab's console runs; `docs/technical/memory-experiment.md`.)
+
 ### Global Register Model
 
 Simple, correct, and surprisingly fast. MSVC optimizes global variable access well within basic blocks, and the register globals are always hot in L1 cache. The alternative (passing registers as function parameters to 22,000+ void(void) functions) would have been far more complex for no measurable benefit.

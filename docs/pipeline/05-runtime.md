@@ -50,25 +50,7 @@ With `VirtualAlloc`, two allocations at different addresses are completely indep
 
 ### Mirror Views
 
-The Xbox maps its 64 MB of RAM at multiple address ranges. The runtime pre-maps 28 mirror views:
-
-```c
-#define XBOX_NUM_MIRRORS 28
-
-for (int i = 1; i <= XBOX_NUM_MIRRORS; i++) {
-    uintptr_t mirror_addr = (uintptr_t)i * 64 * 1024 * 1024;
-    g_mirror_views[i-1] = MapViewOfFileEx(
-        hMapping,
-        FILE_MAP_ALL_ACCESS,
-        0, 0,
-        64 * 1024 * 1024,
-        (void*)mirror_addr
-    );
-    // Some mirrors will fail (address already in use) -- that's OK
-}
-```
-
-Not all mirrors succeed -- Windows may have DLLs or other allocations at some addresses. For Burnout 3, 4 out of 33 attempted mirrors fail due to address conflicts. This is acceptable because the game primarily accesses RAM through the base view.
+The toolkit maps no RAM mirrors any more: a console title cannot reach RAM through an address above 64 MB (the kernel lab's console runs, `docs/technical/memory-experiment.md`), and memory model 2 puts the heap and the stacks there instead.
 
 ### Section Loading
 

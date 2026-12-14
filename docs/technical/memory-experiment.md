@@ -1,24 +1,22 @@
 # Memory model 2: one owner per physical number
 
-Design document for memory model 2, the default on Windows hosts since
-2026-11-20 (`RECOMP_MEM_MODEL=1` is the classic model, `=2` model 2). It was first developed on a `memory-experiment` branch (since deleted)
-as a rewrite of the default; the `mem2` branch carries the same design
-behind that switch, in `src/kernel/xbox_mem2.c` (section 7 says how the
-branch is laid out). It starts with the
-background the design rests on (how the console's memory works, what a title
-relies on, what the host gives us), then the problem, the design, its status
-and what is still open.
+Design document for memory model 2, the toolkit's only memory model since
+2026-12-13 (the default on Windows hosts from 2026-11-20, beside the classic
+model, which `RECOMP_MEM_MODEL=1` chose). It lives in `src/kernel/xbox_mem2.c`
+and its hooks in the layout and device files. It starts with the background
+the design rests on (how the console's memory works, what a title relies on,
+what the host gives us), then the problem, the design, its status and what is
+still open. The phase history in sections 8 to 11 is the first branch's.
 
-**Status on `mem2`:** unset, a title gets the classic model unchanged. With
-the switch, everything below applies. The phase history in sections 8 to 11
-is that first branch's.
-
-**Status of the design:** step 1 (freed memory is always given back), the `[MEM]` report,
-and phases 1 and 2 are done.
-Phase 3 is done in the lighter of the two shapes described
+**Status:** step 1 (freed memory is always given back), the `[MEM]` report and
+phases 1 to 3 are done, phase 3 in the lighter of the two shapes described
 below: every kind of guest memory has physical numbers of its own and the
-device models share one resolver. `RECOMP_CONTIG_AVOID_IMAGE` is still
-there, as a placement choice for bottom-up filling only.
+device models share one resolver. The classic model, its switches
+(`RECOMP_MEM_MODEL`, `RECOMP_MIRRORS`, `RECOMP_HEAP_RECLAIM`,
+`RECOMP_HEAP_SPLIT`, `RECOMP_PHYS_RAM_ALIAS`, `RECOMP_CONTIG_TOP_DOWN`,
+`RECOMP_CONTIG_AVOID_IMAGE`) and its guesses are deleted: the console has no
+RAM mirrors in virtual space and fills the window from the top (kernel lab
+v8), and nothing in the workspace used them.
 
 ## Contents
 
@@ -336,38 +334,24 @@ apart and give the image numbers of its own.
 
 ## 7. The design as built
 
-### The switch and the branch layout
+### The only model
 
-`RECOMP_MEM_MODEL=2` turns the model on and `1` is the classic model, byte
-for byte what the toolkit did before. Unset or empty, the model is on on
-Windows hosts, where the five titles were played with it, and off elsewhere,
-where it has not been run. A port can still set either in its own `main.c`
-before the layout is initialised, like its other defaults; the toolkit's
-tests ask for the classic model by name where they check it.
+Until 2026-12-13 `RECOMP_MEM_MODEL` chose between this model and the classic
+one, which every hook fell through to. Now the hooks are the code:
 
-The `mem2` branch is laid out to rebase onto upstream with little friction:
-
-| Commits | What | Conflicts when upstream edits the classic files |
-|---|---|---|
-| `[MEM]` report | Right in both models; an upstream candidate as it stands | Possible, small |
-| `xbox_mem2.c`, `xbox_mem2.h` | The whole model: placing the arena, the image's second view, both translations between addresses and physical numbers | None: upstream does not have the files |
-| The hooks | About 25 places in the classic files, each one to five lines marked `mem2` or calling `xbox_mem2_*`, of the form "if the model is on, ask it; otherwise carry on" | Possible, each trivial |
-
-Every `xbox_mem2_*` entry point answers "no" while the model is off, so a
-hook falls through to the code that was there. With the model on:
-
-- freed memory is given back, as under `RECOMP_HEAP_RECLAIM`;
-- the RAM mirrors are off unless `RECOMP_MIRRORS=1`;
-- the contiguous window is filled from the top unless
-  `RECOMP_CONTIG_TOP_DOWN=0` (see "The window fills from the top" below);
+- freed memory is always given back;
+- there are no RAM mirrors; the slots above the arena are held no-access, so
+  a touch faults and names the address (`RECOMP_EXT_VMA` reservations as
+  before);
+- the contiguous window is filled from the top (see "The window fills from
+  the top" below);
 - the classic machinery for guessing an owner (the record of heap pages a
   title named, the window's high-water mark, the three resolvers' own rules)
-  is still compiled and is never reached.
+  is deleted.
 
-The rest of this section describes the model when it is on. Function names
-are the first branch's; on `mem2` the same rules are
-`xbox_mem2_guest_to_phys`, `xbox_mem2_phys_to_guest` and
-`xbox_mem2_arena_has`.
+The rest of this section describes the model. Function names are the first
+branch's; in the toolkit the same rules are `xbox_mem2_guest_to_phys`,
+`xbox_mem2_phys_to_guest` and `xbox_mem2_arena_has`.
 
 ### Address map (64 MB layout)
 
@@ -422,13 +406,13 @@ mask: a heap buffer at `0x0505A500` reaches the chip unchanged, one at
 3. **One bound check.** `xbox_GuestMapped(va, bytes)` is true for RAM, the
    arena and the window. It replaces range checks that meant "below RAM
    size".
-4. **The mirrors are off.** `RECOMP_MIRRORS=1` maps them, above the arena.
+4. **There are no mirrors.** The slots above the arena are held no-access.
 5. **`xbox_SetMapSize` raises the arena's top**, not the size of RAM.
 
 ### The window fills from the top
 
-With the model on, a contiguous request gets the highest run of free pages
-that fits its range and alignment; the classic model takes the lowest. The
+A contiguous request gets the highest run of free pages that fits its range
+and alignment; the classic model took the lowest. The
 console's kernel fills from the top (measured: kernel lab v8, `mm.contig`;
 pages in a row step down, a freed hole is refilled first, a range request
 gets the highest free page in its range), and titles are written against
@@ -439,14 +423,11 @@ that:
   15 MB is still kept, for a window that has filled all the way down.
 - A title that places blocks itself at low addresses finds them free. Halo
   pins 26 MB from `0x61000` up; bottom-up, ordinary blocks were in the way
-  unless `RECOMP_CONTIG_AVOID_IMAGE=1` happened to move them.
-- Ordinary blocks reach the image's address range last, so
-  `RECOMP_CONTIG_AVOID_IMAGE` has nothing left to do and is ignored. It
-  still applies bottom-up (the classic model, and `RECOMP_CONTIG_TOP_DOWN=0`).
+  unless `RECOMP_CONTIG_AVOID_IMAGE=1` (since deleted) happened to move them.
+- Ordinary blocks reach the image's address range last.
 
 The `[CONTIG]` line reports "filled down to" in place of the high-water
-mark. `RECOMP_CONTIG_TOP_DOWN=0` puts the model back on bottom-up, to tell a
-placement problem from a model problem.
+mark.
 
 Found by it: the pushbuffer scan reads up to 4 MB from where it starts
 without knowing where the pushbuffer ends, and with a pushbuffer near the
@@ -461,14 +442,16 @@ Played with the model on: Halo, Splinter Cell, DOAX, MechAssault and
 Burnout 3 into gameplay, each with the switch as its port sets it and with
 `RECOMP_CONTIG_AVOID_IMAGE=0`, before the switch was ignored.
 
-### What went away (on the first branch; bypassed, not deleted, on `mem2`)
+### What went away (deleted 2026-12-13)
 
-`RECOMP_HEAP_RECLAIM`; the record of heap pages a title named
+The classic model and its switches; the record of heap pages a title named
 (`g_phys_ram_named`, the block table's `named` flag, `xbox_PhysNoteRamName`,
 `xbox_PhysRamNamedAt`, `xbox_PhysRamNameMap`, `heap_forget_ram_names`,
 `heap_block_at`); the named-page branches in the three resolvers. With
 phase 3: the three resolvers' own rules, the window's high-water mark as an
-address test and `xbox_ContiguousAllocatedBytes`.
+address test and `xbox_ContiguousAllocatedBytes`; the RAM mirrors and the
+heap pages' mirror-alias names (`xbox_PhysRamAlias`, `xbox_PhysRamName`);
+bottom-up filling.
 
 ### One case still guessed, and logged
 
@@ -532,9 +515,11 @@ frame, then a played level.
   - Splinter Cell: from the menus to the start of the Tbilisi level, three
     restarts of its own. Peak 55,422 KB.
   - DOAX: movies, the island and attract mode, 60 fps. Peak 64,942 KB.
-  - Halo: played in a level at its own 30 fps. Peak 66,154 KB: over 64 MB,
-    probably its pin at `0x61000` counted both as the image and as
-    contiguous memory (unchecked).
+  - Halo: played in a level at its own 30 fps. Peak 66,154 KB: over 64 MB.
+    Not a double count of its pin at `0x61000` as image and contiguous
+    memory: on the console a pin over image pages moves those pages
+    elsewhere and both cost memory (kernel lab v12, section 10). Why the
+    peak passes 64 MB is open.
   - Burnout 3: races with two level loads, 60 fps. Peak 64,894 KB.
 
   All five: sound by ear with no underrun, no `[PHYS]` line.
@@ -587,17 +572,10 @@ a title that ran on a console does not ask for more than the console had.
 
 Still open after shape 2:
 
-- **`RECOMP_CONTIG_AVOID_IMAGE` cannot simply be deleted.** It no longer
-  decides which bytes a number names, but it has a second effect: it keeps
-  ordinary blocks off the lowest few MB, which leaves them for requests
-  that must sit below 16 MB. Halo needs that. It pins blocks from
-  `0x61000` to 26 MB, which covers the 1 MB reserve at 15 MB, so only 384 KB
-  below 16 MB is left; with the switch off, ordinary small blocks take it
-  and every below-16 MB request fails (`[CONTIG] arena exhausted`). Removal
-  was tried and undone for that. The console avoids this by filling
-  contiguous memory from the top, and with the model on the toolkit now
-  does too (section 7): Halo boots with the switch off, and top-down
-  filling ignores it. The switch stays for bottom-up filling.
+- **`RECOMP_CONTIG_AVOID_IMAGE`** kept ordinary blocks off the lowest few
+  MB, which Halo needed bottom-up (its pins from `0x61000` to 26 MB leave
+  384 KB below 16 MB). Top-down filling does that the console's way, and
+  the switch is deleted.
 - **A pinned request that lands on memory already handed out** is zeroed
   before ownership is checked. It should be refused.
 
@@ -612,6 +590,7 @@ the ten titles in this workspace were checked for the calls behind each
 | Console (measured) | Toolkit | Left because |
 |---|---|---|
 | Contiguous memory fills from the top; a range request gets the highest free page in it | The same | - |
+| A pin (`MmAllocateContiguousMemoryEx` with a range of exactly its size) over the image's pages is granted: the kernel moves the image's pages elsewhere, the block keeps their old bytes, unzeroed, and both cost memory (v12, `mm.pin`) | Granted; the image has storage of its own, so nothing moves; the block starts zeroed | Halo pins over its image and boots and plays; whether any title reads a pinned block before writing it is not checked |
 | The window shows only the kernel's pages and contiguous memory; heap, stack, pool and image pages are not in it, nothing from `0x84000000` up | The window shows contiguous memory, and the image's second view at its own numbers | Matches where it matters; the extra view is harmless |
 | One 64 MB pool: 8 MB held of either kind leaves 8 MB less of the other; an 80 MB commit fails; one 61 MB contiguous block can be had | Image 64 MB, arena 192 MB, window 64 MB; only contiguous memory is held to 64 MB, so commits past 64 MB succeed | More lenient, never fails where the console succeeds |
 | The window has no hole | The megabyte at 15 MB is kept for requests below 16 MB, so the largest contiguous block is 46.7 MB | No title asks for one block that large |
@@ -660,20 +639,16 @@ The trade against the old layout:
 | A title assumes its heap is below 64 MB (pointer packing, a 26-bit mask) | Crash, or wrong bytes with no crash | Levels on the four titles |
 | A title checks a physical number, or indexes a per-page table with it | Assertion or out-of-range access | The fault names it; a title that needs numbers below 64 MB needs option A |
 | A title turns a heap physical number into a window address itself | Fault at `0x84000000` or above | None needed: the console's window does not show heap pages either (section 1) |
-| A title uses the mirrors in a level | Fault between 256 MB and 2 GB, naming the address | `RECOMP_MIRRORS=1` |
+| A title uses the mirrors in a level | Fault between 256 MB and 2 GB, naming the address | None needed: the console has no mirrors in virtual space (kernel lab v8) |
 | Phase 3, shape 1: Burnout 3's contiguous blocks move | Its old race crash returns | Race sessions before anything is merged; shape 2 avoids it |
 | POSIX hosts | Untested | Needs a POSIX run |
 | `xbox_SetMapSize` titles | None in this workspace | Untested |
 
 ## 13. Not decided
 
-- **A port's `RECOMP_CONTIG_AVOID_IMAGE=1`** can go now that the model is
-  the default on Windows: top-down filling ignores it (section 7).
 - **Other weak points, untouched:** the 65,536-entry block table stops
   recording when full; heap size rounding wraps for requests near 4 GB.
 - **Upstream.** Phase 2 moves every heap address in every title, which
-  upstream's policy keeps behind a switch. The `mem2` branch is that switch;
-  whether and how to propose it (the interface between the two models) is
-  not decided.
-- **The default on POSIX hosts.** The classic model until the model has
-  been run there.
+  upstream's policy keeps behind a switch. The fork has no classic model
+  left, so this is not proposed upstream as it stands.
+- **POSIX hosts** run the model too; it has never been built or run there.
