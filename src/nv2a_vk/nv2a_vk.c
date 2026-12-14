@@ -4409,13 +4409,27 @@ static VkPipeline any_pipeline(uint64_t k)
 
 static VkPipeline pipeline_for(uint64_t k, const GpuDraw *d)
 {
+    /* The last draw's, while the key and state are the same: most draws repeat
+     * it. Not one it fell back to while its own was compiling. */
+    static struct { uint64_t k; LONG how; GpuDraw d; VkPipeline p; int specialized; } last;
     LONG how = s_shader_compile;
-    VkPipeline p = how ? specialized_for(k, d, how == NV2A_VK_COMPILE_SYNC) : VK_NULL_HANDLE;
+    VkPipeline p;
 
+    if (last.p && last.k == k && last.how == how && memcmp(&last.d, d, sizeof *d) == 0) {
+        if (last.specialized)
+            s_stats.specialized_draws++;
+        return last.p;
+    }
+    p = how ? specialized_for(k, d, how == NV2A_VK_COMPILE_SYNC) : VK_NULL_HANDLE;
+    last.specialized = p != VK_NULL_HANDLE;
     if (p)
         s_stats.specialized_draws++;
     else
         p = any_pipeline(k);
+    last.p = how && !last.specialized ? VK_NULL_HANDLE : p;
+    last.k = k;
+    last.how = how;
+    last.d = *d;
     return p;
 }
 
