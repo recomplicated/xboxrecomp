@@ -859,37 +859,13 @@ static void hs_submit(int n, int ok, int q)
     }
 }
 
-/* Saturating add of a 16-bit stereo block into another. */
-static void mix_into(int16_t dst[][2], const int16_t src[][2], int n)
+/* The test tone and software mixer (16-bit) added to the front pair of a
+ * float period of ch channels. */
+static void add_extra(float *out, int ch, const int16_t extra[][2])
 {
-    for (int i = 0; i < n; i++) {
-        for (int c = 0; c < 2; c++) {
-            int32_t v = (int32_t)dst[i][c] + src[i][c];
-            if (v > 32767)  v = 32767;
-            if (v < -32768) v = -32768;
-            dst[i][c] = (int16_t)v;
-        }
-    }
-}
-
-/* The period in 5.1 for a 6-channel device: the DSP stage's surround_buf,
- * with the test tone and software mixer (extra; NULL when muted) on the
- * front pair. The stereo period stays what the WAV dump and meters see. */
-static void surround_period(MCPXAPUState *d, int16_t out[][6],
-                            const int16_t extra[][2])
-{
-    if (!extra) {
-        memset(out, 0, MIXER_FRAME_SAMPLES * 6 * sizeof(int16_t));
-        return;
-    }
-    memcpy(out, d->monitor.surround_buf, MIXER_FRAME_SAMPLES * 6 * sizeof(int16_t));
     for (int i = 0; i < MIXER_FRAME_SAMPLES; i++) {
-        for (int c = 0; c < 2; c++) {
-            int32_t v = (int32_t)out[i][c] + extra[i][c];
-            if (v > 32767)  v = 32767;
-            if (v < -32768) v = -32768;
-            out[i][c] = (int16_t)v;
-        }
+        out[i * ch]     += extra[i][0] / 32767.0f;
+        out[i * ch + 1] += extra[i][1] / 32767.0f;
     }
 }
 
@@ -940,9 +916,10 @@ static void waveout_submit(MCPXAPUState *d, const int16_t period[][2])
  * rendered a whole device buffer (1024 samples) per 256-sample period. */
 void mcpx_apu_monitor_frame(MCPXAPUState *d)
 {
-    int16_t period[MIXER_FRAME_SAMPLES][2];
+    float period[MIXER_FRAME_SAMPLES][2];
+    float period6[MIXER_FRAME_SAMPLES][6];
     int16_t extra[MIXER_FRAME_SAMPLES][2];
-    int16_t period6[MIXER_FRAME_SAMPLES][6];
+    int16_t pcm[MIXER_FRAME_SAMPLES][2];
 
     if ((d->ep_frame_div + 1) % FRAMES_PER_PERIOD) {
         return;
@@ -957,12 +934,14 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
         }
     }
     memcpy(period, d->monitor.frame_buf, sizeof(period));
+    memcpy(period6, d->monitor.surround_buf, sizeof(period6));
     /* The VP monitor point accumulates into frame_buf, so the next period
      * has to start from silence. */
     memset(d->monitor.frame_buf, 0, sizeof(d->monitor.frame_buf));
 
     if (g_audio_muted) {
         memset(period, 0, sizeof(period));
+        memset(period6, 0, sizeof(period6));
     } else {
         memset(extra, 0, sizeof(extra));
         if (g_test_tone.active) {
@@ -976,27 +955,30 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
             }
         }
         mixer_render(extra, MIXER_FRAME_SAMPLES);
-        mix_into(period, (const int16_t (*)[2])extra, MIXER_FRAME_SAMPLES);
+        add_extra(&period[0][0], 2, (const int16_t (*)[2])extra);
+        add_extra(&period6[0][0], 6, (const int16_t (*)[2])extra);
+    }
+
+    /* The 16-bit outputs clip here; XAudio2 gets the float period. */
+    for (int i = 0; i < MIXER_FRAME_SAMPLES; i++) {
+        pcm[i][0] = apu_out_pcm16(period[i][0]);
+        pcm[i][1] = apu_out_pcm16(period[i][1]);
     }
 
     /* A period dropped while pacing is stalled never reaches the device,
      * so it stays out of the dump too. */
     if (!(xa2_is_active() && d->pace_stalled)) {
-        apu_wav_write((const int16_t *)period, MIXER_FRAME_SAMPLES);
-        apu_stats_period((const int16_t *)period, MIXER_FRAME_SAMPLES);
+        apu_wav_write((const int16_t *)pcm, MIXER_FRAME_SAMPLES);
+        apu_stats_period((const int16_t *)pcm, MIXER_FRAME_SAMPLES);
     }
 
     if (xa2_is_active()) {
         if (!d->pace_stalled) {
             int q = hs_poll();
             int ok;
-            if (xa2_channels() == 6) {
-                surround_period(d, period6, g_audio_muted ? NULL : extra);
-                ok = xa2_submit_samples(&period6[0][0], MIXER_FRAME_SAMPLES);
-            } else {
-                ok = xa2_submit_samples((const int16_t *)period,
-                                        MIXER_FRAME_SAMPLES);
-            }
+            ok = xa2_submit_samples(xa2_channels() == 6 ? &period6[0][0]
+                                                        : &period[0][0],
+                                    MIXER_FRAME_SAMPLES);
             if (!ok)
                 apu_stats_event(APU_ST_REFUSED, 0, 0);
             hs_submit(MIXER_FRAME_SAMPLES, ok, q);
@@ -1004,7 +986,7 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
         return;
     }
     if (g_waveout.initialized)
-        waveout_submit(d, (const int16_t (*)[2])period);
+        waveout_submit(d, (const int16_t (*)[2])pcm);
 }
 
 /* ============================================================

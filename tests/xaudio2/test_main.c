@@ -23,7 +23,7 @@ static IXAudio2SourceVoice source;
 static IXAudio2MasteringVoiceVtbl master_vtable;
 static IXAudio2SourceVoiceVtbl source_vtable;
 static const BYTE *queued[8];
-static BYTE snapshots[8][4096 * 4];
+static BYTE snapshots[8][4096 * 6 * sizeof(float)];
 static UINT32 queued_bytes[8], queue_count;
 static UINT32 max_queue = 3;   /* the buffer count the backend was given */
 
@@ -49,6 +49,7 @@ static UINT32 dev_channels = 2, master_asked, master_creates;
 static DWORD dev_mask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
 static WORD source_channels;
 static DWORD source_mask;
+static int source_float;     /* 32-bit IEEE float, plain or extensible */
 
 static HRESULT fake_master(IXAudio2MasteringVoice **out, UINT32 channels)
 {
@@ -77,6 +78,11 @@ static HRESULT fake_source(IXAudio2SourceVoice **out, const WAVEFORMATEX *fmt)
     source_channels = fmt->nChannels;
     source_mask = fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE
         ? ((const WAVEFORMATEXTENSIBLE *)fmt)->dwChannelMask : 0;
+    source_float = fmt->wBitsPerSample == 32
+        && fmt->nBlockAlign == fmt->nChannels * 4
+        && (fmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT
+            || (fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE
+                && ((const WAVEFORMATEXTENSIBLE *)fmt)->SubFormat.Data1 == WAVE_FORMAT_IEEE_FLOAT));
     if (SUCCEEDED(source_result)) *out = &source;
     return source_result;
 }
@@ -212,7 +218,7 @@ int main(void)
     reset();
     CHECK(xa2_init() == 1 && xa2_is_active());
     CHECK(xa2_init() == 1 && com_refs == 1);
-    int16_t samples[1024][2];
+    float samples[1024][2];
     memset(samples, 1, sizeof(samples));
     CHECK(xa2_submit_samples(&samples[0][0], 1024) == 1);
     submit_result = E_FAIL;
@@ -250,16 +256,16 @@ int main(void)
     reset();
     CHECK(xa2_init() == 1);
     {
-        int16_t period[256][2];
+        float period[256][2];
         for (int p = 0; p < 4; p++) {
             memset(period, 0x10 + p, sizeof(period));
             CHECK(xa2_submit_samples(&period[0][0], 256) == 1);
             CHECK(queue_count == (p == 3 ? 1u : 0u));
         }
-        CHECK(queued_bytes[0] == 1024 * 4);
+        CHECK(queued_bytes[0] == 1024 * 2 * sizeof(float));
         for (int p = 0; p < 4; p++)
-            CHECK(snapshots[0][p * 1024] == 0x10 + p
-                  && snapshots[0][p * 1024 + 1023] == 0x10 + p);
+            CHECK(snapshots[0][p * 2048] == 0x10 + p
+                  && snapshots[0][p * 2048 + 2047] == 0x10 + p);
         CHECK(g_xa2_next_buf == 1 && g_xa2_fill == 0);
     }
     xa2_shutdown();
@@ -273,7 +279,7 @@ int main(void)
             { "RECOMP_AUDIO_BUF_SAMPLES=9999", "RECOMP_AUDIO_BUF_COUNT=1", 4096, 2 },
             { "RECOMP_AUDIO_BUF_SAMPLES=16",   "RECOMP_AUDIO_BUF_COUNT=99", 128, 8 },
         };
-        static int16_t period[256][2];
+        static float period[256][2];
         for (int k = 0; k < 4; k++) {
             put_env(c[k].samples);
             put_env(c[k].count);
@@ -286,7 +292,7 @@ int main(void)
             for (UINT32 i = 0; i < (c[k].want_n + 1) * c[k].want_s / 128; i++)
                 xa2_submit_samples(&period[0][0], 128);
             CHECK(queue_count == c[k].want_n);
-            CHECK(queued_bytes[0] == c[k].want_s * 4);
+            CHECK(queued_bytes[0] == c[k].want_s * 2 * sizeof(float));
             xa2_shutdown();
         }
         max_queue = 8;
@@ -298,7 +304,7 @@ int main(void)
      * voice completes its oldest buffer every third period. Then a voice
      * that runs dry after audio started is one underrun per dry spell. */
     {
-        static int16_t period[256][2];
+        static float period[256][2];
         int high, refused = 0;
         put_env("RECOMP_AUDIO_BUF_SAMPLES=");
         put_env("RECOMP_AUDIO_BUF_COUNT=");
@@ -373,7 +379,7 @@ int main(void)
             { "RECOMP_AUDIO_BUF_SAMPLES=320", "RECOMP_AUDIO_BUF_COUNT=3", 320, 3, 480, 960, 1 },
             { "RECOMP_AUDIO_BUF_SAMPLES=128", "RECOMP_AUDIO_BUF_COUNT=2", 128, 2,  64, 128, 0 },
         };
-        static int16_t period[256][2];
+        static float period[256][2];
         for (int k = 0; k < 2; k++) {
             int low, high, refused = 0, started = 0, credit = 0, submits = 0;
             put_env(c[k].s);
@@ -433,7 +439,7 @@ int main(void)
             { "RECOMP_AUDIO_CHANNELS=6", 2, 0x3, 6 },
             { "RECOMP_AUDIO_CHANNELS=2", 8, m71, 2 },
         };
-        static int16_t period[256][6];
+        static float period[256][6];
         put_env("RECOMP_AUDIO_BUF_SAMPLES=512");
         put_env("RECOMP_AUDIO_BUF_COUNT=4");
         for (int k = 0; k < 4; k++) {
@@ -446,18 +452,19 @@ int main(void)
             CHECK(xa2_channels() == c[k].want);
             CHECK(source_channels == c[k].want);
             CHECK(source_mask == (c[k].want == 6 ? out51 : 0));
+            CHECK(source_float);
             CHECK(master_destroys == 0 && master_creates == 1);
             CHECK(master_asked == (c[k].want == 2 ? 2u : XAUDIO2_DEFAULT_CHANNELS));
             /* Two periods fill one 512-sample buffer of want channels,
              * interleaved as given. */
             for (int i = 0; i < 256; i++)
                 for (int ch = 0; ch < 6; ch++)
-                    period[i][ch] = (int16_t)(i * 8 + ch);
+                    period[i][ch] = (float)(i * 8 + ch);
             xa2_submit_samples(&period[0][0], 256);
             xa2_submit_samples(&period[0][0], 256);
             CHECK(queue_count == 1);
-            CHECK(queued_bytes[0] == 512u * 2 * c[k].want);
-            CHECK(memcmp(snapshots[0], period, 256 * 2 * c[k].want) == 0);
+            CHECK(queued_bytes[0] == 512u * sizeof(float) * c[k].want);
+            CHECK(memcmp(snapshots[0], period, 256 * sizeof(float) * c[k].want) == 0);
             xa2_shutdown();
             CHECK(xa2_channels() == 2);
         }

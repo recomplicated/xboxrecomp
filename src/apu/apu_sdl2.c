@@ -177,9 +177,14 @@ int xa2_is_active(void)
 /* Hand one EP period to the queue. SDL copies the samples, so the caller's
  * buffer is free on return. Nothing is ever refused by depth: the queue is
  * unbounded and pacing by queue depth holds it at the marks. */
-int xa2_submit_samples(const int16_t *samples, int num_samples)
+int xa2_submit_samples(const float *in, int num_samples)
 {
+    int16_t samples[512 * SDLA_CHANNELS];
     if (!g_initialized || !g_dev || num_samples <= 0) return 0;
+    /* The device takes 16-bit PCM: clipped here. One EP period at a time. */
+    if (num_samples > 512) num_samples = 512;
+    for (int i = 0; i < num_samples * SDLA_CHANNELS; i++)
+        samples[i] = apu_out_pcm16(in[i]);
     if (SDL_QueueAudio(g_dev, samples,
                        (Uint32)num_samples * SDLA_CHANNELS * sizeof(int16_t)) != 0) {
         fprintf(stderr, "[SDL2] SDL_QueueAudio failed: %s\n", SDL_GetError());

@@ -18,6 +18,7 @@
  */
 
 #include "apu_state.h"
+#include "apu_xaudio2.h"
 #include "apu_gp.h"
 #include "fpconv.h"
 #include "apu_mixcap.h"
@@ -260,21 +261,12 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
              * included; without one, the stereo sum on the front pair. */
             for (int c = 0; c < 6; c++) {
                 float v = gp_fx ? mixbins[c][i] : c == 0 ? left : c == 1 ? right : 0.0f;
-                if (v > 1.0f) v = 1.0f;
-                if (v < -1.0f) v = -1.0f;
-                d->monitor.surround_buf[off + i][c] = (int16_t)(v * 32767.0f);
+                d->monitor.surround_buf[off + i][c] = apu_out_sample(v);
             }
-
-            /* Clamp to [-1, 1] range */
-            if (left > 1.0f) left = 1.0f;
-            if (left < -1.0f) left = -1.0f;
-            if (right > 1.0f) right = 1.0f;
-            if (right < -1.0f) right = -1.0f;
-
-            /* Convert to 16-bit and write (not accumulate) into frame buffer.
-             * Each of the 8 sub-frames writes its own 32-sample slice. */
-            d->monitor.frame_buf[off + i][0] = (int16_t)(left * 32767.0f);
-            d->monitor.frame_buf[off + i][1] = (int16_t)(right * 32767.0f);
+            /* Written, not accumulated: each of the 8 sub-frames has its
+             * own 32-sample slice. Clipping is left to the device. */
+            d->monitor.frame_buf[off + i][0] = apu_out_sample(left);
+            d->monitor.frame_buf[off + i][1] = apu_out_sample(right);
         }
     }
 

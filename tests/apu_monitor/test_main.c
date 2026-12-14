@@ -28,8 +28,8 @@ extern volatile int g_audio_muted;
 /* ---- fake device: every xa2_* symbol, so apu_xaudio2.o is not linked ----
  * It records what it is given and, for the pacing case, models a queue that
  * a consumption clock drains (dev_*). */
-static int16_t got[PERIOD * 8][2];
-static int16_t got6[PERIOD * 8][6];      /* when the device takes 5.1 */
+static float got[PERIOD * 8][2];
+static float got6[PERIOD * 8][6];        /* when the device takes 5.1 */
 static int got_samples, got_calls;
 static int dev_ch = 2;
 
@@ -47,7 +47,7 @@ unsigned xa2_underruns(void) { return 0; }
 uint64_t xa2_samples_played(void) { return dev_head; }
 int  xa2_queued_samples(void) { return (int)(dev_tail - dev_head); }
 void xa2_expect_drain(void)  {}
-int  xa2_submit_samples(const int16_t *s, int n)
+int  xa2_submit_samples(const float *s, int n)
 {
     got_calls++;
     if (dev_model) {
@@ -55,8 +55,8 @@ int  xa2_submit_samples(const int16_t *s, int n)
          * right = k >> 15. Anything dropped or doubled breaks the run. */
         for (int i = 0; i < n; i++) {
             uint64_t k = dev_tail + (uint64_t)i;
-            if ((uint16_t)s[2 * i] != (k & 0x7FFF)
-                    || (uint16_t)s[2 * i + 1] != (uint16_t)(k >> 15))
+            if (s[2 * i] != (float)(k & 0x7FFF)
+                    || s[2 * i + 1] != (float)(uint16_t)(k >> 15))
                 dev_seq_errors++;
         }
         dev_tail += (uint64_t)n;
@@ -64,9 +64,9 @@ int  xa2_submit_samples(const int16_t *s, int n)
     }
     if (got_samples + n <= PERIOD * 8) {
         if (dev_ch == 6)
-            memcpy(got6[got_samples], s, (size_t)n * 6 * sizeof(int16_t));
+            memcpy(got6[got_samples], s, (size_t)n * 6 * sizeof(float));
         else
-            memcpy(got[got_samples], s, (size_t)n * 2 * sizeof(int16_t));
+            memcpy(got[got_samples], s, (size_t)n * 2 * sizeof(float));
     }
     got_samples += n;
     return 1;
@@ -76,7 +76,7 @@ static int failures;
 #define CHECK(name, cond) \
     do { if (!(cond)) { printf("FAIL: %s\n", name); failures++; } } while (0)
 
-/* What dsp_frame writes for bin value v: (int16_t)(v * 32767). Bin 0 is
+/* What dsp_frame writes for bin value v: v itself, as float. Bin 0 is
  * left and bin 1 right in both mixdown modes. */
 static float left_of(int k, int i)  { return (float)(k * SUB + i) / 4096.0f; }
 static float right_of(int k, int i) { return -(float)(k * SUB + i) / 8192.0f; }
@@ -100,10 +100,8 @@ static void run_period(MCPXAPUState *d)
     }
 }
 
-static int16_t want_l(int s) { return (int16_t)(left_of(s / SUB, s % SUB) * 32767.0f); }
-static int16_t want_r(int s) { return (int16_t)(right_of(s / SUB, s % SUB) * 32767.0f); }
-
-static int16_t clamp16(int v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
+static float want_l(int s) { return left_of(s / SUB, s % SUB); }
+static float want_r(int s) { return right_of(s / SUB, s % SUB); }
 
 /* ---- the voice position trace ----
  * One looping 16-bit mono voice in fake guest RAM, run through the real VP
@@ -428,8 +426,8 @@ static bool render_frame(MCPXAPUState *d)
     if (period_end) {
         for (int i = 0; i < PERIOD; i++) {
             uint64_t k = dev_tail + (uint64_t)i;
-            d->monitor.frame_buf[i][0] = (int16_t)(k & 0x7FFF);
-            d->monitor.frame_buf[i][1] = (int16_t)(uint16_t)(k >> 15);
+            d->monitor.frame_buf[i][0] = (float)(k & 0x7FFF);
+            d->monitor.frame_buf[i][1] = (float)(uint16_t)(k >> 15);
         }
         mcpx_apu_monitor_frame(d);
     }
@@ -857,8 +855,8 @@ int main(int argc, char **argv)
         run_period(d);
         CHECK("one submit with the mixer on", got_calls == 1 && got_samples == PERIOD);
         for (ok = 1, i = 0; i < PERIOD; i++)
-            if (got[i][0] != clamp16(want_l(i) + 1000)
-                    || got[i][1] != clamp16(want_r(i) - 2000)) ok = 0;
+            if (got[i][0] != want_l(i) + 1000 / 32767.0f
+                    || got[i][1] != want_r(i) + -2000 / 32767.0f) ok = 0;
         CHECK("mixer is added to the DSP frame", ok);
 
         /* 3. Muted: silence, still one period. */
@@ -877,6 +875,47 @@ int main(int argc, char **argv)
     for (i = 0; i < 10; i++) run_period(d);
     CHECK("ten periods, ten submits", got_calls == 10);
     CHECK("ten periods, 2560 samples", got_samples == 10 * PERIOD);
+
+    /* 4a. Output samples: a NaN (a broken effects program) is silent and a
+     * huge value held at +18 dB; the 16-bit outputs clip at full scale. */
+    {
+        volatile float zero = 0.0f;
+        float nan = zero / zero;
+        CHECK("output sample: NaN silent", apu_out_sample(nan) == 0.0f);
+        CHECK("output sample: held at +-8",
+              apu_out_sample(1e30f) == 8.0f && apu_out_sample(-1e30f) == -8.0f
+              && apu_out_sample(1.5f) == 1.5f);
+        CHECK("16-bit sample: clipped at full scale, NaN silent",
+              apu_out_pcm16(1.5f) == 32767 && apu_out_pcm16(-1.5f) == -32767
+              && apu_out_pcm16(0.5f) == 16383 && apu_out_pcm16(nan) == 0);
+    }
+
+    /* 4b. A peak above full scale reaches the device as it is (the host
+     * mixer may still turn it down), in stereo and in 5.1. */
+    {
+        static float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
+        for (int ch = 2; ch <= 6; ch += 4) {
+            dev_ch = ch;
+            got_calls = got_samples = 0;
+            for (int k = 0; k < 8; k++) {
+                memset(mixbins, 0, sizeof(mixbins));
+                for (i = 0; i < SUB; i++) {
+                    mixbins[0][i] = 1.5f;
+                    mixbins[1][i] = -1.25f;
+                }
+                d->ep_frame_div = k;
+                mcpx_apu_dsp_frame(d, mixbins);
+                mcpx_apu_monitor_frame(d);
+            }
+            ok = got_samples == PERIOD;
+            for (i = 0; i < PERIOD; i++)
+                ok &= ch == 2 ? got[i][0] == 1.5f && got[i][1] == -1.25f
+                              : got6[i][0] == 1.5f && got6[i][1] == -1.25f;
+            CHECK(ch == 2 ? "stereo: a peak above full scale is kept"
+                          : "5.1: a peak above full scale is kept", ok);
+        }
+        dev_ch = 2;
+    }
 
     /* 5. A 5.1 device: with no chain, the stereo sum on the front pair and
      * silence elsewhere; the software mixer joins the front pair; muted is
@@ -904,8 +943,8 @@ int main(int argc, char **argv)
         got_calls = got_samples = 0;
         run_period(d);
         for (ok = 1, i = 0; i < PERIOD; i++)
-            if (got6[i][0] != clamp16(want_l(i) + 1000)
-                    || got6[i][1] != clamp16(want_r(i) - 2000) || got6[i][2]) ok = 0;
+            if (got6[i][0] != want_l(i) + 1000 / 32767.0f
+                    || got6[i][1] != want_r(i) + -2000 / 32767.0f || got6[i][2]) ok = 0;
         CHECK("5.1: the mixer is added to the front pair", ok);
 
         g_audio_muted = 1;
@@ -922,8 +961,8 @@ int main(int argc, char **argv)
         d->monitor.point = MCPX_APU_DEBUG_MON_VP;
         memset(d->monitor.surround_buf, 0x55, sizeof(d->monitor.surround_buf));
         for (i = 0; i < PERIOD; i++) {
-            d->monitor.frame_buf[i][0] = (int16_t)i;
-            d->monitor.frame_buf[i][1] = (int16_t)-i;
+            d->monitor.frame_buf[i][0] = (float)i;
+            d->monitor.frame_buf[i][1] = (float)-i;
         }
         got_calls = got_samples = 0;
         d->ep_frame_div = 7;

@@ -42,7 +42,7 @@ int  xa2_queued_samples(void)  { return 0; }
 uint64_t xa2_samples_played(void) { return 0; }
 void xa2_expect_drain(void)    {}
 int  xa2_channels(void)        { return 2; }
-int  xa2_submit_samples(const int16_t *s, int n) { (void)s; (void)n; return 1; }
+int  xa2_submit_samples(const float *s, int n) { (void)s; (void)n; return 1; }
 
 #define FAKE_RAM   (256u << 10)
 #define SGE_TABLE  0x00010000u

@@ -64,7 +64,9 @@ static IXAudio2SourceVoice    *g_xa2_source = NULL;
  * XA2_NUM_BUFS slots the staging buffer was the oldest queued one, and
  * filling it overwrote audio the device had not played yet. */
 #define XA2_RING (XA2_NUM_BUFS + 1)
-static int16_t                 g_xa2_bufs[XA2_NUM_BUFS_MAX + 1][XA2_BUF_SAMPLES_MAX * XA2_CH_MAX];
+/* Float, 1.0 = full scale: peaks above it reach Windows' mixer, which
+ * applies the volume before the device's conversion clips. */
+static float                   g_xa2_bufs[XA2_NUM_BUFS_MAX + 1][XA2_BUF_SAMPLES_MAX * XA2_CH_MAX];
 static int                     g_xa2_next_buf = 0;
 static int                     g_xa2_fill = 0;  /* samples staged in bufs[next_buf] */
 static unsigned  g_xa2_underruns;
@@ -82,8 +84,8 @@ static int                     g_xa2_frames_written = 0;
                            SPEAKER_FRONT_CENTER | SPEAKER_LOW_FREQUENCY | \
                            SPEAKER_SIDE_LEFT | SPEAKER_SIDE_RIGHT)
 
-static const GUID xa2_subtype_pcm =
-    { 0x00000001, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+static const GUID xa2_subtype_float =
+    { 0x00000003, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
 
 int xa2_init(void)
 {
@@ -139,18 +141,18 @@ int xa2_init(void)
             g_xa2_master->lpVtbl->SetVolume(g_xa2_master, 0.0f, XAUDIO2_COMMIT_NOW);
     }
 
-    wfx.Format.wFormatTag      = WAVE_FORMAT_PCM;
+    wfx.Format.wFormatTag      = WAVE_FORMAT_IEEE_FLOAT;
     wfx.Format.nChannels       = (WORD)XA2_CHANNELS;
     wfx.Format.nSamplesPerSec  = XA2_SAMPLE_RATE;
-    wfx.Format.wBitsPerSample  = 16;
-    wfx.Format.nBlockAlign     = (WORD)(XA2_CHANNELS * 2);
+    wfx.Format.wBitsPerSample  = 32;
+    wfx.Format.nBlockAlign     = (WORD)(XA2_CHANNELS * sizeof(float));
     wfx.Format.nAvgBytesPerSec = XA2_SAMPLE_RATE * wfx.Format.nBlockAlign;
     if (XA2_CHANNELS == 6) {
         wfx.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
         wfx.Format.cbSize = sizeof(wfx) - sizeof(wfx.Format);
-        wfx.Samples.wValidBitsPerSample = 16;
+        wfx.Samples.wValidBitsPerSample = 32;
         wfx.dwChannelMask = XA2_MASK_OUT_51;
-        wfx.SubFormat = xa2_subtype_pcm;
+        wfx.SubFormat = xa2_subtype_float;
     }
 
     hr = IXAudio2_CreateSourceVoice(g_xa2, &g_xa2_source,
@@ -172,7 +174,7 @@ int xa2_init(void)
     g_xa2_initialized = 1;
     g_xa2_frames_written = 0;
 
-    fprintf(stderr, "[XA2] XAudio2 initialized (%d Hz %s 16-bit, %d x %d-sample buffers, %.1f ms queued max;"
+    fprintf(stderr, "[XA2] XAudio2 initialized (%d Hz %s float, %d x %d-sample buffers, %.1f ms queued max;"
             " device %u channels, mask 0x%lX)\n",
             XA2_SAMPLE_RATE, XA2_CHANNELS == 6 ? "5.1" : "stereo",
             XA2_NUM_BUFS, XA2_BUF_SAMPLES,
@@ -226,7 +228,7 @@ int xa2_channels(void)
  * kept, not padded or dropped. Returns 1 if every sample was accepted; 0 if
  * the voice already had every buffer queued when one filled, in which case
  * that buffer is discarded (pacing by queue depth is what prevents it). */
-int xa2_submit_samples(const int16_t *samples, int num_samples)
+int xa2_submit_samples(const float *samples, int num_samples)
 {
     XAUDIO2_VOICE_STATE state;
     XAUDIO2_BUFFER xbuf;
@@ -240,7 +242,7 @@ int xa2_submit_samples(const int16_t *samples, int num_samples)
         n = XA2_BUF_SAMPLES - g_xa2_fill;
         if (n > num_samples) n = num_samples;
         memcpy(&g_xa2_bufs[idx][g_xa2_fill * XA2_CHANNELS], samples,
-               n * XA2_CHANNELS * sizeof(int16_t));
+               n * XA2_CHANNELS * sizeof(float));
         g_xa2_fill += n;
         samples += n * XA2_CHANNELS;
         num_samples -= n;
@@ -253,7 +255,7 @@ int xa2_submit_samples(const int16_t *samples, int num_samples)
         if ((int)state.BuffersQueued >= XA2_NUM_BUFS) { ok = 0; continue; }
 
         memset(&xbuf, 0, sizeof(xbuf));
-        xbuf.AudioBytes = XA2_BUF_SAMPLES * XA2_CHANNELS * sizeof(int16_t);
+        xbuf.AudioBytes = XA2_BUF_SAMPLES * XA2_CHANNELS * sizeof(float);
         xbuf.pAudioData = (const BYTE *)g_xa2_bufs[idx];
         hr = IXAudio2SourceVoice_SubmitSourceBuffer(g_xa2_source, &xbuf, NULL);
         if (FAILED(hr)) { ok = 0; continue; }

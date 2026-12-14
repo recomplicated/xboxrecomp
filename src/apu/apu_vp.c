@@ -20,6 +20,7 @@
  */
 
 #include "apu_state.h"
+#include "apu_xaudio2.h"
 #include "apu.h"
 #include "fpconv.h"
 #include "apu_stats.h"
@@ -2442,13 +2443,10 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
 
     /* VP monitor output */
     if (d->monitor.point == MCPX_APU_DEBUG_MON_VP) {
-        int16_t isamp[NUM_SAMPLES_PER_FRAME * 2];
-        src_float_to_short_array((float *)d->vp.sample_buf, isamp,
-                                 NUM_SAMPLES_PER_FRAME * 2);
         int off = (d->ep_frame_div % FRAMES_PER_PERIOD) * NUM_SAMPLES_PER_FRAME;
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-            d->monitor.frame_buf[off + i][0] += isamp[2 * i];
-            d->monitor.frame_buf[off + i][1] += isamp[2 * i + 1];
+            d->monitor.frame_buf[off + i][0] += apu_out_sample(d->vp.sample_buf[i][0]);
+            d->monitor.frame_buf[off + i][1] += apu_out_sample(d->vp.sample_buf[i][1]);
         }
         memset(d->vp.sample_buf, 0, sizeof(d->vp.sample_buf));
         memset(mixbins, 0, sizeof(float) * NUM_MIXBINS * NUM_SAMPLES_PER_FRAME);

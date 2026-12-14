@@ -28,9 +28,30 @@ int xa2_is_active(void);
  * xa2_init to xa2_shutdown. */
 int xa2_channels(void);
 
-/* Submit interleaved 16-bit samples, xa2_channels() values each. Returns 1
- * if accepted. */
-int xa2_submit_samples(const int16_t *samples, int num_samples);
+/* Submit interleaved float samples (1.0 = full scale, may exceed it),
+ * xa2_channels() values each. Returns 1 if accepted. */
+int xa2_submit_samples(const float *samples, int num_samples);
+
+/* An output sample as the device gets it: a NaN (a broken effects
+ * program) silent, anything else limited to +-8 (+18 dBFS), so a bad value
+ * cannot blow up the host's mix. Above 1.0 is kept for the host. */
+static inline float apu_out_sample(float v)
+{
+    if (v != v) return 0.0f;
+    if (v > 8.0f) return 8.0f;
+    if (v < -8.0f) return -8.0f;
+    return v;
+}
+
+/* The same sample in 16 bits, clipped at full scale, for the outputs that
+ * take 16-bit PCM (the WAV dump, the meters, waveOut, SDL2). */
+static inline int16_t apu_out_pcm16(float v)
+{
+    if (v != v) v = 0.0f;
+    if (v > 1.0f) v = 1.0f;
+    if (v < -1.0f) v = -1.0f;
+    return (int16_t)(v * 32767.0f);
+}
 
 /* Get the preferred buffer size in samples. */
 int xa2_get_buffer_size(void);
