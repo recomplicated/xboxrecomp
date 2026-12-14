@@ -281,6 +281,13 @@ static struct {
     GpuDraw  last_draw;
     uint32_t last_index;
     int      last_valid;
+    struct {                    /* dynamic state as last set (dyn_same) */
+        uint32_t known;         /* DS_ bits: the value below is set */
+        float    blend[4], bias[3];
+        uint32_t cull, front, ztest, zwrite, zop, bias_on;
+        uint32_t stest, sop, scmp, swrite, sref;
+        VkRect2D scissor;
+    } dyn;
 } g = { .scale = 1, .samples = 1, .copyback = NV2A_VK_COPYBACK_NEVER };
 static volatile LONG s_scale = 1;       /* as asked for */
 static volatile LONG s_aniso = 1;       /* likewise */
@@ -813,6 +820,7 @@ static void begin_recording(void)
     g.recording = 1;
     g.bound_pipe = VK_NULL_HANDLE;
     g.last_valid = 0;
+    g.dyn.known = 0;
     g.recorded_ns = xbox_HostNowNs();
     g.recorded_draws = 0;
     if (!g.f->used)
@@ -2102,6 +2110,7 @@ static void picture_draw(VkImageView view, uint32_t w, uint32_t h, VkPipeline pi
     vkCmdSetViewport(g.cmd, 0, 1, &vp);
     vkCmdSetScissor(g.cmd, 0, 1, &ri.renderArea);
     vkCmdBindPipeline(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    g.dyn.known = 0;                    /* its state is fixed: the draws' is lost */
     vkCmdBindDescriptorSets(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g.layout, 0, 1, &g.set,
                             0, NULL);
     vkCmdPushConstants(g.cmd, g.layout,
@@ -4713,6 +4722,7 @@ static void zeta_from_colours(Zeta *z, const Nv2aVkDepth *d, const Nv2aTarget *t
     vkCmdSetViewport(g.cmd, 0, 1, &vp);
     vkCmdSetScissor(g.cmd, 0, 1, &ri.renderArea);
     vkCmdBindPipeline(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, made[z->samples]);
+    g.dyn.known = 0;                    /* its state is fixed: the draws' is lost */
     vkCmdBindDescriptorSets(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g.layout, 0, 1, &g.set,
                             0, NULL);
     vkCmdPushConstants(g.cmd, g.layout,
@@ -5213,6 +5223,70 @@ static VkRect2D scaled_rect(const VkRect2D *r)
     return out;
 }
 
+/* Dynamic state is set only when it changes: most draws repeat the last one's.
+ * Forgotten with a new command buffer and when a pipeline with fixed state is bound. */
+enum {
+    DS_BLEND = 1u << 0, DS_CULL = 1u << 1, DS_FRONT = 1u << 2, DS_ZTEST = 1u << 3,
+    DS_ZWRITE = 1u << 4, DS_ZOP = 1u << 5, DS_BIAS_ON = 1u << 6, DS_BIAS = 1u << 7,
+    DS_STEST = 1u << 8, DS_SOP = 1u << 9, DS_SCMP = 1u << 10, DS_SWRITE = 1u << 11,
+    DS_SREF = 1u << 12, DS_SCISSOR = 1u << 13, DS_INDEX = 1u << 14
+};
+
+/* Nonzero: `slot` already holds `v`; else it does from now. */
+static int dyn_same(uint32_t bit, void *slot, const void *v, size_t bytes)
+{
+    if ((g.dyn.known & bit) && memcmp(slot, v, bytes) == 0)
+        return 1;
+    memcpy(slot, v, bytes);
+    g.dyn.known |= bit;
+    return 0;
+}
+
+static void dyn_u32(uint32_t bit, uint32_t *slot, uint32_t v)
+{
+    VkStencilFaceFlags both = VK_STENCIL_FACE_FRONT_AND_BACK;
+
+    if (dyn_same(bit, slot, &v, sizeof v))
+        return;
+    switch (bit) {
+    case DS_CULL:    vkCmdSetCullMode(g.cmd, v); break;
+    case DS_FRONT:   vkCmdSetFrontFace(g.cmd, (VkFrontFace)v); break;
+    case DS_ZTEST:   vkCmdSetDepthTestEnable(g.cmd, v); break;
+    case DS_ZWRITE:  vkCmdSetDepthWriteEnable(g.cmd, v); break;
+    case DS_ZOP:     vkCmdSetDepthCompareOp(g.cmd, (VkCompareOp)v); break;
+    case DS_BIAS_ON: vkCmdSetDepthBiasEnable(g.cmd, v); break;
+    case DS_STEST:   vkCmdSetStencilTestEnable(g.cmd, v); break;
+    case DS_SOP:     vkCmdSetStencilOp(g.cmd, both, (VkStencilOp)(v & 0xFF),
+                                       (VkStencilOp)(v >> 8 & 0xFF),
+                                       (VkStencilOp)(v >> 16 & 0xFF), (VkCompareOp)(v >> 24));
+                     break;
+    case DS_SCMP:    vkCmdSetStencilCompareMask(g.cmd, both, v); break;
+    case DS_SWRITE:  vkCmdSetStencilWriteMask(g.cmd, both, v); break;
+    case DS_SREF:    vkCmdSetStencilReference(g.cmd, both, v); break;
+    }
+}
+
+static void dyn_blend(const float c[4])
+{
+    if (!dyn_same(DS_BLEND, g.dyn.blend, c, sizeof g.dyn.blend))
+        vkCmdSetBlendConstants(g.cmd, c);
+}
+
+static void dyn_bias(float constant, float clamp, float slope)
+{
+    float b[3] = { constant, clamp, slope };
+
+    if (!dyn_same(DS_BIAS, g.dyn.bias, b, sizeof b))
+        vkCmdSetDepthBias(g.cmd, constant, clamp, slope);
+}
+
+static void dyn_stencil_op(VkStencilOp fail, VkStencilOp pass, VkStencilOp zfail,
+                           VkCompareOp cmp)
+{
+    dyn_u32(DS_SOP, &g.dyn.sop, (uint32_t)fail | (uint32_t)pass << 8
+                                | (uint32_t)zfail << 16 | (uint32_t)cmp << 24);
+}
+
 /* `scissor` in the title's pixels. */
 static int submit(const GpuDraw *d, uint32_t verts, uint32_t vertex, uint32_t indices,
                   uint64_t key, const VkRect2D *scissor)
@@ -5249,37 +5323,41 @@ static int submit(const GpuDraw *d, uint32_t verts, uint32_t vertex, uint32_t in
         vkCmdBindPipeline(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         g.bound_pipe = pipe;
     }
-    vkCmdSetScissor(g.cmd, 0, 1, &clip);
+    if (!dyn_same(DS_SCISSOR, &g.dyn.scissor, &clip, sizeof clip))
+        vkCmdSetScissor(g.cmd, 0, 1, &clip);
     push[0] = g.last_index;
     push[1] = vertex;
     vkCmdPushConstants(g.cmd, g.layout,
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                        sizeof push, push);
-    vkCmdBindIndexBuffer(g.cmd, g.stream, iat, VK_INDEX_TYPE_UINT32);
-    vkCmdDrawIndexed(g.cmd, indices, 1, 0,
+    /* The whole stream once; each draw's indices by where they start. */
+    if (!(g.dyn.known & DS_INDEX)) {
+        vkCmdBindIndexBuffer(g.cmd, g.stream, 0, VK_INDEX_TYPE_UINT32);
+        g.dyn.known |= DS_INDEX;
+    }
+    vkCmdDrawIndexed(g.cmd, indices, 1, (uint32_t)(iat / 4),
                      verts ? (int32_t)(vat / sizeof(Nv2aVshOutput)) : 0, 0);
     return 1;
 }
 
 static void fixed_state(void)
 {
-    VkStencilFaceFlags both = VK_STENCIL_FACE_FRONT_AND_BACK;
     static const float zero[4];
 
-    vkCmdSetBlendConstants(g.cmd, zero);
-    vkCmdSetCullMode(g.cmd, VK_CULL_MODE_NONE);
-    vkCmdSetFrontFace(g.cmd, VK_FRONT_FACE_CLOCKWISE);
-    vkCmdSetDepthTestEnable(g.cmd, VK_FALSE);
-    vkCmdSetDepthWriteEnable(g.cmd, VK_FALSE);
-    vkCmdSetDepthCompareOp(g.cmd, VK_COMPARE_OP_ALWAYS);
-    vkCmdSetDepthBiasEnable(g.cmd, VK_FALSE);
-    vkCmdSetDepthBias(g.cmd, 0.0f, 0.0f, 0.0f);
-    vkCmdSetStencilTestEnable(g.cmd, VK_FALSE);
-    vkCmdSetStencilOp(g.cmd, both, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP,
-                      VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS);
-    vkCmdSetStencilCompareMask(g.cmd, both, 0xFF);
-    vkCmdSetStencilWriteMask(g.cmd, both, 0xFF);
-    vkCmdSetStencilReference(g.cmd, both, 0);
+    dyn_blend(zero);
+    dyn_u32(DS_CULL, &g.dyn.cull, VK_CULL_MODE_NONE);
+    dyn_u32(DS_FRONT, &g.dyn.front, VK_FRONT_FACE_CLOCKWISE);
+    dyn_u32(DS_ZTEST, &g.dyn.ztest, VK_FALSE);
+    dyn_u32(DS_ZWRITE, &g.dyn.zwrite, VK_FALSE);
+    dyn_u32(DS_ZOP, &g.dyn.zop, VK_COMPARE_OP_ALWAYS);
+    dyn_u32(DS_BIAS_ON, &g.dyn.bias_on, VK_FALSE);
+    dyn_bias(0.0f, 0.0f, 0.0f);
+    dyn_u32(DS_STEST, &g.dyn.stest, VK_FALSE);
+    dyn_stencil_op(VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP,
+                   VK_COMPARE_OP_ALWAYS);
+    dyn_u32(DS_SCMP, &g.dyn.scmp, 0xFF);
+    dyn_u32(DS_SWRITE, &g.dyn.swrite, 0xFF);
+    dyn_u32(DS_SREF, &g.dyn.sref, 0);
 }
 
 /* SET_FRONT_POLYGON_MODE's values to VkPolygonMode's. */
@@ -5300,9 +5378,9 @@ static void fill_state(const Nv2aRawBatch *b, uint32_t fill, VkCullModeFlags ski
     if (r->cull_enable)
         skip |= r->cull_face == 0x404 ? VK_CULL_MODE_FRONT_BIT
               : r->cull_face == 0x408 ? VK_CULL_MODE_FRONT_AND_BACK : VK_CULL_MODE_BACK_BIT;
-    vkCmdSetCullMode(g.cmd, skip);
+    dyn_u32(DS_CULL, &g.dyn.cull, skip);
     /* SET_POLY_OFFSET_FILL_ENABLE, or _LINE_ or _POINT_. */
-    vkCmdSetDepthBiasEnable(g.cmd, b->regs[offset_on[fill] / 4] & 1);
+    dyn_u32(DS_BIAS_ON, &g.dyn.bias_on, b->regs[offset_on[fill] / 4] & 1);
 }
 
 /* SET_LINE_WIDTH is in eighths of a pixel. */
@@ -5330,7 +5408,6 @@ static VkCompareOp turned(VkCompareOp op)
 static void batch_state(const Nv2aRawBatch *b)
 {
     const Nv2aRenderState *r = b->state;
-    VkStencilFaceFlags both = VK_STENCIL_FACE_FRONT_AND_BACK;
     uint32_t i;
     float c[4];
 
@@ -5342,33 +5419,32 @@ static void batch_state(const Nv2aRawBatch *b)
         c[0] = c[2];
         c[2] = red;
     }
-    vkCmdSetBlendConstants(g.cmd, c);
-    vkCmdSetFrontFace(g.cmd, r->front_face == 0x900 ? VK_FRONT_FACE_CLOCKWISE
-                                                    : VK_FRONT_FACE_COUNTER_CLOCKWISE);
+    dyn_blend(c);
+    dyn_u32(DS_FRONT, &g.dyn.front, r->front_face == 0x900 ? VK_FRONT_FACE_CLOCKWISE
+                                                           : VK_FRONT_FACE_COUNTER_CLOCKWISE);
     /* GL's depth write needs the depth test on; so does Vulkan's. */
-    vkCmdSetDepthTestEnable(g.cmd, zeta_used() && r->depth_test_enable);
-    vkCmdSetDepthWriteEnable(g.cmd, zeta_used() && r->depth_test_enable && r->depth_write);
+    dyn_u32(DS_ZTEST, &g.dyn.ztest, zeta_used() && r->depth_test_enable);
+    dyn_u32(DS_ZWRITE, &g.dyn.zwrite, zeta_used() && r->depth_test_enable && r->depth_write);
     if (zeta_used() && zeta_used()->reciprocal) {
-        vkCmdSetDepthCompareOp(g.cmd, turned(compare_op(r->depth_func)));
+        dyn_u32(DS_ZOP, &g.dyn.zop, turned(compare_op(r->depth_func)));
         /* The units are the vertex shader's: no constant of the host's. */
-        vkCmdSetDepthBias(g.cmd, 0.0f, 0.0f,
-                          -as_float(b->regs[0x0384 / 4]) * (float)g.scale);
+        dyn_bias(0.0f, 0.0f, -as_float(b->regs[0x0384 / 4]) * (float)g.scale);
     } else {
-        vkCmdSetDepthCompareOp(g.cmd, compare_op(r->depth_func));
+        dyn_u32(DS_ZOP, &g.dyn.zop, compare_op(r->depth_func));
         /* SET_POLYGON_OFFSET_*. A unit is one step of the title's depth buffer,
          * about the host's smallest at 24 bits. */
-        vkCmdSetDepthBias(g.cmd, as_float(b->regs[0x0388 / 4])
-                                 * (((b->target->format >> 4) & 0xF) == 1
-                                    ? (depth_is_float(b->regs) ? 2048.0f : 256.0f)
-                                    : depth_is_float(b->regs) ? 128.0f : 1.0f),
-                          0.0f, as_float(b->regs[0x0384 / 4]) * (float)g.scale);
+        dyn_bias(as_float(b->regs[0x0388 / 4])
+                 * (((b->target->format >> 4) & 0xF) == 1
+                    ? (depth_is_float(b->regs) ? 2048.0f : 256.0f)
+                    : depth_is_float(b->regs) ? 128.0f : 1.0f),
+                 0.0f, as_float(b->regs[0x0384 / 4]) * (float)g.scale);
     }
-    vkCmdSetStencilTestEnable(g.cmd, zeta_used() && r->stencil_enable);
-    vkCmdSetStencilOp(g.cmd, both, stencil_op(r->stencil_fail), stencil_op(r->stencil_zpass),
-                      stencil_op(r->stencil_zfail), compare_op(r->stencil_func));
-    vkCmdSetStencilCompareMask(g.cmd, both, r->stencil_func_mask & 0xFF);
-    vkCmdSetStencilWriteMask(g.cmd, both, r->stencil_write_mask & 0xFF);
-    vkCmdSetStencilReference(g.cmd, both, r->stencil_ref & 0xFF);
+    dyn_u32(DS_STEST, &g.dyn.stest, zeta_used() && r->stencil_enable);
+    dyn_stencil_op(stencil_op(r->stencil_fail), stencil_op(r->stencil_zpass),
+                   stencil_op(r->stencil_zfail), compare_op(r->stencil_func));
+    dyn_u32(DS_SCMP, &g.dyn.scmp, r->stencil_func_mask & 0xFF);
+    dyn_u32(DS_SWRITE, &g.dyn.swrite, r->stencil_write_mask & 0xFF);
+    dyn_u32(DS_SREF, &g.dyn.sref, r->stencil_ref & 0xFF);
 }
 
 static void surface_state(GpuDraw *d, const Nv2aTarget *t)
