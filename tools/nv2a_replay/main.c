@@ -82,6 +82,12 @@ static void vulkan_stats(int repeat)
            (double)st.resolved / repeat, (double)st.spread / repeat,
            (double)st.surface_uploads / repeat, (double)st.texture_uploads / repeat,
            st.gpu_ms / repeat);
+    printf("vulkan: 2D copies: %u on the card, %u in guest memory\n", st.blits_card,
+           st.blits_memory);
+    for (i = 0; i < NV2A_VK_BLIT_REASONS; i++)
+        if (st.blit_by[i])
+            printf("vulkan: 2D copy in guest memory, %s: %u\n", nv2a_vk_blit_name((unsigned)i),
+                   st.blit_by[i]);
     for (i = 0; i < NV2A_VK_BACK_CAUSES; i++)
         if (st.back_by[i])
             printf("vulkan: back, %s: %u\n", nv2a_vk_back_name((unsigned)i), st.back_by[i]);

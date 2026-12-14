@@ -180,8 +180,9 @@ today are the ways to meet it, and stay:
   writes without being asked;
 - `sync` is the ask;
 - the page guard is how `touch` hears of a read;
-- `memory_freed` and `blit` tell the back end that guest memory changed
-  under it.
+- `memory_freed` tells the back end that guest memory changed under it;
+  `blit` asks it for a 2D copy, which it does on the card or in guest
+  memory (the Vulkan back end: on the card between whole surfaces of rows).
 
 No behaviour changes here. `RECOMP_NV2A_VK_COPYBACK` stays as it is.
 

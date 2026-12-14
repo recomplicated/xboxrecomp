@@ -309,6 +309,16 @@ Sections 3, 5 and 6 of the [design](nv2a-vulkan-sync.md), without `touch`
   ask: what it saves of drawn surfaces is stale with `never` and zero with
   `touch`, so `always` is the default while capture is on, from the start or
   the menu.
+- **A 2D copy** (`blit`) whose source is whole rows of the newest surface over
+  it, of rows and not swizzled, copied whole rows of the same pitch to memory
+  apart from it with no depth buffer under either, is copied on the card with
+  no wait. The destination becomes a surface of the source's shape, newer than
+  guest memory (made if it has none, refused if one there has another shape),
+  so it is drawn, sampled and copied back as any drawn surface. Any other 2D
+  copy goes through guest memory as before: what was drawn under either
+  rectangle is copied back first. `RECOMP_NV2A_VK_STATS` and `nv2a-replay`
+  count both, and the reasons of those over drawn surfaces; the first of each
+  reason is said with its shapes.
 - **What the title's CPU writes** is found by comparing with stale memory, so
   a write of what was there already does not show. Three rules narrow it: a
   surface it rewrote more than half of is its, whole; so is a surface it wrote
@@ -318,7 +328,9 @@ Sections 3, 5 and 6 of the [design](nv2a-vulkan-sync.md), without `touch`
 `tests/nv2a_vk`: twenty flips without a wait; CPU pixels over a
 picture, and a whole one; a picture sampled in the next frame; a texture loaded
 over an old surface; freed memory; vertices out of a drawn surface; and 7,200
-random operations ending in the same memory as with `always`.
+random operations ending in the same memory as with `always`; a drawn surface
+copied whole on the card and sampled, with nothing copied back, and part of
+one copied through guest memory.
 
 ## Step 6c as built
 

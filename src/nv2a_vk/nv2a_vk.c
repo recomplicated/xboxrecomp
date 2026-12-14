@@ -5985,6 +5985,15 @@ static void report(void)
             s_stats.dropped_by[NV2A_VK_DROPPED_PLAN],
             s_stats.dropped_by[NV2A_VK_DROPPED_SPAN],
             s_stats.dropped_by[NV2A_VK_DROPPED_NONE]);
+    {
+        unsigned over = 0, k;
+
+        for (k = 0; k < NV2A_VK_BLIT_REASONS; k++)
+            over += s_stats.blit_by[k];
+        fprintf(stderr, "[NV2A-VK] 2D copies since the start: %u on the card, %u in guest"
+                " memory (%u of them over drawn surfaces)\n", s_stats.blits_card,
+                s_stats.blits_memory, over);
+    }
     fprintf(stderr, "[NV2A-VK] a frame: %.0f draws (%.0f programs, %.0f specialized),"
             " %.0f vertices (%.0f KB),"
             " %.1f flushes, %.1f surfaces"
@@ -6524,18 +6533,144 @@ static void vk_clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aR
     leave();
 }
 
-/* A 2D copy, in guest memory as xemu does it: what was drawn under either
- * rectangle is copied back first, and afterwards memory is the newest picture
- * there, over colour surfaces and depth buffers alike. */
+const char *nv2a_vk_blit_name(unsigned reason)
+{
+    static const char *const names[NV2A_VK_BLIT_REASONS] = {
+        "not whole rows of one pitch", "the source is not one newer surface's rows",
+        "the title wrote the source's surface", "overlapping, or a destination of another shape",
+        "a depth buffer under it", "no record for the destination" };
+
+    return reason < NV2A_VK_BLIT_REASONS ? names[reason] : "?";
+}
+
+/* A 2D copy over drawn surfaces that goes through guest memory: counted, and
+ * the first of each reason said with its shapes. */
+static void blit_through_memory(const Nv2aBlit *b, unsigned why, const Surface *s)
+{
+    static unsigned said;
+
+    s_stats.blit_by[why]++;
+    if (said & 1u << why)
+        return;
+    said |= 1u << why;
+    fprintf(stderr, "[NV2A-VK] 2D copy through guest memory: %s (%08X pitch %u, %u bytes"
+            " x %u rows, to %08X pitch %u", nv2a_vk_blit_name(why), b->src, b->spitch,
+            b->row, b->h, b->dst, b->dpitch);
+    if (s)
+        fprintf(stderr, "; newest surface over the source %08X %ux%u pitch %u, %u bytes%s",
+                s->va, s->w, s->h, s->pitch, s->bpp, s->swizzled ? ", swizzled" : "");
+    fprintf(stderr, ")\n");
+}
+
+/* A depth buffer under [va, va + bytes). */
+static int zeta_under(uint32_t va, uint64_t bytes)
+{
+    uint32_t n;
+
+    for (n = 0; n < MAX_ZETAS; n++)
+        if (s_zetas[n].used && s_zetas[n].va < va + bytes
+            && s_zetas[n].va + zeta_bytes(&s_zetas[n]) > va)
+            return 1;
+    return 0;
+}
+
+/* A 2D copy on the card, with no wait, where the source's newest pixels are
+ * whole rows of one surface the card holds: the destination becomes a surface
+ * of the same shape, newer than guest memory (created if it has no record),
+ * as if drawn. Else 0, and why in *why (NV2A_VK_BLIT_REASONS: nothing drawn
+ * under either, guest memory is the picture). */
+static int blit_on_card(const Nv2aBlit *b, uint64_t sbytes, uint64_t dbytes, unsigned *why)
+{
+    Surface *list[MAX_SURFACES], *under[MAX_SURFACES], *s, *d = NULL;
+    uint32_t ns, nd, i, serial;
+    VkImageCopy c = {0};
+
+    *why = NV2A_VK_BLIT_REASONS;
+    ns = owners(b->src, sbytes, NULL, list);
+    nd = owners(b->dst, dbytes, NULL, under);
+    if ((!ns && !nd) || g.textures_via_ram)
+        return 0;
+    s = ns ? list[ns - 1] : NULL;       /* the newest over the source */
+    if (b->spitch != b->dpitch || b->row != b->spitch)
+        return *why = NV2A_VK_BLIT_ROWS, 0;
+    if (!s || s->swizzled || s->pitch != b->spitch || b->src < s->va
+        || b->src + sbytes > (uint64_t)s->va + s->bytes || (b->src - s->va) % s->pitch
+        || s->w * s->bpp != s->pitch)
+        return *why = NV2A_VK_BLIT_SOURCE, 0;
+    if (b->dst < b->src + sbytes && b->src < b->dst + dbytes)
+        return *why = NV2A_VK_BLIT_TARGET, 0;
+    if (zeta_under(b->src, sbytes) || zeta_under(b->dst, dbytes))
+        return *why = NV2A_VK_BLIT_DEPTH, 0;
+    if (!unchanged(s))
+        return *why = NV2A_VK_BLIT_WRITTEN, 0;
+    for (i = 0; i < MAX_SURFACES; i++) {
+        Surface *k = &s_surfaces[i];
+
+        if (!k->used || k->va != b->dst)
+            continue;
+        if (k->swizzled || k->cls != s->cls || k->pitch != s->pitch || k->h != b->h)
+            return *why = NV2A_VK_BLIT_TARGET, 0;
+        d = k;
+    }
+    if (!d) {
+        serial = s->serial;
+        d = surface_new(b->dst, s->pitch, s->color, 0, s->w, b->h);
+        if (!d)
+            return *why = NV2A_VK_BLIT_RECORD, 0;
+        if (!s->used || s->serial != serial)    /* evicted for it: in memory now */
+            return *why = NV2A_VK_BLIT_RECORD, 0;
+    }
+    end_rendering();
+    begin_recording();
+    surface_layout(s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    d->newest = IN_ONE;                 /* all of it is replaced */
+    surface_layout(d, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    c.srcSubresource.aspectMask = c.dstSubresource.aspectMask = COLOR_BIT;
+    c.srcSubresource.layerCount = c.dstSubresource.layerCount = 1;
+    c.srcOffset.y = (int32_t)((b->src - s->va) / s->pitch * g.scale);
+    c.extent.width = s->w * g.scale;
+    c.extent.height = b->h * g.scale;
+    c.extent.depth = 1;
+    vkCmdCopyImage(g.cmd, s->img.image, s->layout, d->img.image, d->layout, 1, &c);
+    /* Guest memory is as it was: what the title writes there from now on is
+     * told by the shadow, as for a surface drawn into. */
+    memcpy(d->shadow, guest(d->va), d->bytes);
+    d->valid = 1;
+    d->seen = 0;
+    d->checked = g.frame;
+    d->copy_of = 0;
+    d->last_use = s->last_use = g.frame;
+    d->color = s->color;
+    d->drawn_w = s->drawn_w;
+    surface_drawn(d);
+    surface_changed(d);
+    memory_changed(b->dst, (uint32_t)dbytes, d);
+    s_stats.blits_card++;
+    return 1;
+}
+
+/* A 2D copy: on the card where it can be (blit_on_card), else in guest memory
+ * as xemu does it: what was drawn under either rectangle is copied back first,
+ * and afterwards memory is the newest picture there, over colour surfaces and
+ * depth buffers alike. */
 static int blit(const Nv2aBlit *b)
 {
     uint64_t sbytes = (uint64_t)(b->h - 1) * b->spitch + b->row;
     uint64_t dbytes = (uint64_t)(b->h - 1) * b->dpitch + b->row;
+    Surface *list[MAX_SURFACES];
     uint8_t *s, *d;
     uint32_t y, n;
+    unsigned why;
 
     if (!b->h || !b->row || !guest_span_ok(b->src, sbytes) || !guest_writable(b->dst, dbytes))
         return 0;
+    if (blit_on_card(b, sbytes, dbytes, &why))
+        return 1;
+    s_stats.blits_memory++;
+    if (why < NV2A_VK_BLIT_REASONS) {
+        n = owners(b->src, sbytes, NULL, list);
+        blit_through_memory(b, why, n ? list[n - 1] : NULL);
+    }
     if (g.mode == NV2A_VK_COPYBACK_TOUCH) {
         pages_open(b->src, sbytes, 0);
         pages_open(b->dst, dbytes, 1);
@@ -6571,7 +6706,9 @@ static void vk_blit(const Nv2aBlit *b)
     done = blit(b);
     leave();
     if (!done && said++ < 4)
-        fprintf(stderr, "[PB] image blit dropped: the back end draws%c", 10);
+        fprintf(stderr, "[NV2A-VK] 2D copy not done: %u rows of %u bytes, %08X to %08X:"
+                " source outside guest memory or destination not writable\n",
+                b->h, b->row, b->src, b->dst);
 }
 
 static void vk_report_clear(void)

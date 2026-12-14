@@ -189,6 +189,20 @@ enum {
     NV2A_VK_DROPPED_REASONS
 };
 
+/* Why a 2D copy over drawn surfaces went through guest memory, not the card
+ * (Nv2aVkStats.blit_by). */
+enum {
+    NV2A_VK_BLIT_ROWS,          /* not whole rows of one pitch on both sides */
+    NV2A_VK_BLIT_SOURCE,        /* the source is not inside the newest surface
+                                 * over it, of rows */
+    NV2A_VK_BLIT_WRITTEN,       /* the title wrote that surface's memory since */
+    NV2A_VK_BLIT_TARGET,        /* the two overlap, or the destination has a
+                                 * record of another shape */
+    NV2A_VK_BLIT_DEPTH,         /* a depth buffer under either */
+    NV2A_VK_BLIT_RECORD,        /* no record for the destination */
+    NV2A_VK_BLIT_REASONS
+};
+
 /* Slow calls the executor's thread makes (Nv2aVkStats.slow). */
 enum {
     NV2A_VK_SLOW_LOCK,          /* the queue, shared with the present */
@@ -202,6 +216,7 @@ enum {
 const char *nv2a_vk_back_name(unsigned cause);
 const char *nv2a_vk_refusal_name(unsigned reason);
 const char *nv2a_vk_dropped_name(unsigned reason);
+const char *nv2a_vk_blit_name(unsigned reason);
 
 /* Totals since the start, for tools. */
 typedef struct {
@@ -224,6 +239,9 @@ typedef struct {
     unsigned back_by[NV2A_VK_BACK_CAUSES];      /* of readbacks, why */
     unsigned refused_by[NV2A_VK_REFUSALS];      /* times, why */
     unsigned dropped_by[NV2A_VK_DROPPED_REASONS];       /* batches not drawn, why */
+    unsigned blits_card;        /* 2D copies done on the card, */
+    unsigned blits_memory;      /* and in guest memory; */
+    unsigned blit_by[NV2A_VK_BLIT_REASONS];     /* of those, over drawn surfaces, why */
     unsigned surface_uploads, texture_uploads;
     unsigned sampled;           /* stages that sampled a drawn surface on the card */
     unsigned card_copies;       /* surfaces' pixels copied there as they are, */

@@ -3550,10 +3550,9 @@ static void blit_rect(uint32_t from, uint32_t spitch, uint32_t to, uint32_t dpit
     nv2a_pb_exec_method(2, 0x308, h << 16 | w);
 }
 
-static void test_blits(void)
+/* The 2D objects on subchannels 2 and 3, copying as they are. */
+static void blit_setup(void)
 {
-    uint32_t x, y;
-
     blit_object(0, 0x11, 0x1000, 0x62, 0);              /* 2D surfaces */
     blit_object(1, 0x10, 0x1010, 0x9F, 0);              /* blit */
     blit_object(2, 0x03, 0x1020, 0x3000u | 0x3D, MEM_BYTES - 1);
@@ -3562,6 +3561,13 @@ static void test_blits(void)
     nv2a_pb_exec_method(3, 0x184, 0x03);
     nv2a_pb_exec_method(3, 0x188, 0x03);
     nv2a_pb_exec_method(2, 0x2FC, 3);                   /* SRCCOPY */
+}
+
+static void test_blits(void)
+{
+    uint32_t x, y;
+
+    blit_setup();
     for (y = 0; y < 16; y++)
         for (x = 0; x < 32; x++) {
             uint32_t v = 0xFF000000u | y << 16 | x << 8 | 0x5A;
@@ -3594,6 +3600,57 @@ static void test_blits(void)
     CHECK(pixel(3, 1) == 0xFF04015Au && pixel(5, 2) == 0xFF05035Au);
     CHECK(pixel(1, 1) == 0xFF102030u && pixel(6, 1) == 0xFF102030u);
     CHECK(pixel(3, 3) == 0xFF102030u);
+    main_surface();
+}
+
+#define BLIT_FROM_AT 0xE8000u
+#define BLIT_TO_AT   0xEC000u
+
+/* A 2D copy of a drawn surface, whole, to memory with no surface yet: done on
+ * the card, with nothing copied back, and the destination samples as the
+ * copy. Guest memory there stays as it was until the copy is stored. */
+static void test_blit_on_card(void)
+{
+    Nv2aVkStats before, after;
+
+    blit_setup();
+    memset(s_mem + BLIT_TO_AT, 0x11, 16 * 64);
+    paint(BLIT_FROM_AT, 16, 16, 64, 0x0128, 0xFF804020u);
+    rect(4, 2, 12, 10, 0xFF20C040u);
+    nv2a_vk_stats(&before);
+    blit_rect(BLIT_FROM_AT, 64, BLIT_TO_AT, 64, 16, 16);
+    nv2a_vk_stats(&after);
+    CHECK(after.blits_card == before.blits_card + 1);
+    CHECK(after.blits_memory == before.blits_memory);
+    CHECK(after.back_by[NV2A_VK_BACK_BLIT] == before.back_by[NV2A_VK_BACK_BLIT]);
+    CHECK(s_touch || word(BLIT_TO_AT + 5 * 64 + 4 * 5) == 0x11111111u);
+    texels(BLIT_TO_AT, 0x12, 16, 16, 64);
+    CHECK(pixel(1, 1) == 0xFF804020u && pixel(5, 5) == 0xFF20C040u);
+    CHECK(pixel(11, 9) == 0xFF20C040u && pixel(12, 10) == 0xFF804020u);
+    nv2a_vk_stats(&after);
+    CHECK(after.back_by[NV2A_VK_BACK_BLIT] == before.back_by[NV2A_VK_BACK_BLIT]);
+    nv2a_vk_store();
+    CHECK(word(BLIT_TO_AT + 5 * 64 + 4 * 5) == 0xFF20C040u);
+    main_surface();
+}
+
+/* Part of each row of a drawn surface: copied through guest memory as before,
+ * counted with its reason. */
+static void test_blit_through_memory(void)
+{
+    Nv2aVkStats before, after;
+
+    blit_setup();
+    paint(BLIT_FROM_AT, 16, 16, 64, 0x0128, 0xFF102030u);
+    rect(0, 0, 16, 16, 0xFF102030u);
+    nv2a_vk_stats(&before);
+    blit_rect(BLIT_FROM_AT, 64, BLIT_TO_AT, 64, 8, 16);
+    nv2a_vk_stats(&after);
+    CHECK(after.blits_card == before.blits_card);
+    CHECK(after.blits_memory == before.blits_memory + 1);
+    CHECK(after.blit_by[NV2A_VK_BLIT_ROWS] == before.blit_by[NV2A_VK_BLIT_ROWS] + 1);
+    CHECK(s_touch || after.back_by[NV2A_VK_BACK_BLIT] > before.back_by[NV2A_VK_BACK_BLIT]);
+    CHECK(word(BLIT_TO_AT + 3 * 64 + 4 * 7) == 0xFF102030u);
     main_surface();
 }
 
@@ -5367,6 +5424,8 @@ static void test_all(void)
     RUN(test_depth_textures);
     RUN(test_depth_kinds);
     RUN(test_blits);
+    RUN(test_blit_on_card);
+    RUN(test_blit_through_memory);
     RUN(test_title_over_depth);
     RUN(test_w_buffer);
     RUN(test_vertex_formats);

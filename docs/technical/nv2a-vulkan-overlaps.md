@@ -139,7 +139,8 @@ all of them are known to do yet.
 
 **If M1 surprises.** The design assumes most round trips are a texture or a
 surface over other surfaces. Should a title's be mostly 2D copies (`blit`, done
-in guest memory today) or reads by the executor, this document is the wrong
+in guest memory when this was written; on the card between whole surfaces of
+rows since, see [nv2a-vulkan.md](nv2a-vulkan.md)) or reads by the executor, this document is the wrong
 next step for that title and says so here before any code.
 
 ## Design
