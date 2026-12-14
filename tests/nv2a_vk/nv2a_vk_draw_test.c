@@ -3603,6 +3603,19 @@ static void test_blits(void)
     main_surface();
 }
 
+/* The window is the back end's from its start, with copy-back always and no
+ * swap chain: the host's window never draws a frame from guest memory. */
+static void test_window_claimed(void)
+{
+#if defined(_WIN32)
+    CHECK(s_external == 3 && !nv2a_vk_present_on());
+    main_surface();
+    clear(0xFF102030u);
+    flip();
+    CHECK(s_external == 3);
+#endif
+}
+
 #define BLIT_FROM_AT 0xE8000u
 #define BLIT_TO_AT   0xEC000u
 
@@ -6342,7 +6355,7 @@ static void test_present(void)
 
     /* Four thirds of the window's height, centred; the surface's 32 rows are
      * the first 32 of 480, its 64 columns all 640. */
-    CHECK(s_external == 2);     /* the window draws until our first picture */
+    CHECK(s_external == 3);     /* ours from the start: never the title's memory */
     nv2a_vk_present_watch(seen, 1);
     test_overlay_first();
     s_seen_count = 0;
@@ -6562,11 +6575,11 @@ static int present_main(void)
     nv2a_vk_panel_set(NV2A_VK_PANEL_OFF);
     _putenv_s("RECOMP_NV2A_VK_PANEL", "");
 #endif
-    if (!memory_init() || !nv2a_vk_init() || s_external != 2) {
+    if (!memory_init() || !nv2a_vk_init() || s_external != 3) {
         puts("no Vulkan window output here: skipped");
         return 77;
     }
-    CHECK(!nv2a_vk_present_on() && s_external == 2);    /* no window yet */
+    CHECK(!nv2a_vk_present_on() && s_external == 3);    /* no window yet, and ours */
     CloseHandle(CreateThread(NULL, 0, window_thread, opened, 0, NULL));
     WaitForSingleObject(opened, 5000);
     CHECK(GetForegroundWindow() != (HWND)s_window);
@@ -6754,6 +6767,7 @@ int main(int argc, char **argv)
     RUN(test_title_over_depth);
     RUN(test_refused);
     nv2a_vk_copyback(NV2A_VK_COPYBACK_ALWAYS);
+    RUN(test_window_claimed);
     test_all();
     RUN(test_late);
     nv2a_vk_scale(2);

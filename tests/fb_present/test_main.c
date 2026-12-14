@@ -90,6 +90,18 @@ static int output_is(uint32_t value)
     return 1;
 }
 
+/* A host renderer's window (the Vulkan back end's, from its start): a frame
+ * handed over at the flip is not taken, so the window has nothing of the
+ * title's memory to draw. Run first: no frame is taken before it. */
+static int test_claimed_window(void)
+{
+    fill32(0x00445566u);
+    xbox_FramebufferWindowSetExternal(3);
+    frame_done(640u * 4u, 1, 0x8);
+    xbox_FramebufferWindowSetExternal(0);
+    return !fb_copy_presented_frame(output);
+}
+
 static int test_formats_and_gates(void)
 {
     uint16_t *rgb565 = (uint16_t *)(guest + FRAME_VA);
@@ -298,8 +310,10 @@ int main(void)
         return 2;
     }
     InterlockedExchange(&s_fb_running, 1);
-    ok = test_formats_and_gates();
+    ok = test_claimed_window();
     if (!ok)
+        fprintf(stderr, "The host took a frame while a renderer owns the window\n");
+    if (ok && !(ok = test_formats_and_gates()))
         fprintf(stderr, "Presentation format or gate regression\n");
     if (ok && !(ok = test_overlay()))
         fprintf(stderr, "The video overlay was not drawn, kept or ended\n");

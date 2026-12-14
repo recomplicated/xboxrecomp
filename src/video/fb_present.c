@@ -774,7 +774,7 @@ void xbox_HostFrameDone(const HostFrame *f)
     if (!f->va)
         return;
     fb_take(f);
-    if (!f->shown)
+    if (!f->shown && !(s_fb_external & 1))  /* a host renderer's window: never */
         fb_present(f->va, f->pitch);
 }
 

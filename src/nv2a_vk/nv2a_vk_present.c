@@ -158,7 +158,6 @@ typedef struct {
 
 static struct {
     int opened;
-    int took;                   /* the window's pixels are ours (show) */
     volatile LONG closed;       /* the window; the title goes on */
     VkInstance instance;
     VkPhysicalDevice phys;
@@ -1125,13 +1124,6 @@ static int show(Picture *pic, int panel, int overlay, int watched)
         from = &p.over;
     if (!from)
         return 0;
-    /* Until our first picture the window draws the title's framebuffer
-     * itself, which is all a title that never flips has. Its drawing stops
-     * before ours starts, or both draw. */
-    if (!p.took) {
-        xbox_FramebufferWindowSetExternal(3);   /* with the video overlay */
-        p.took = 1;
-    }
     for (tries = 0;; tries++) {
         if (!p.chain || tries) {
             int made = tries < 3 ? chain_make() : 0;
@@ -1372,8 +1364,9 @@ void nv2a_vk_present_start(VkInstance instance, VkPhysicalDevice phys, VkDevice 
         if (_stat64(s_shot.file, &st) == 0)
             s_shot.pos = st.st_size;
     }
-    /* A D3D11 swap chain would be in the way of one of Vulkan's. */
-    xbox_FramebufferWindowSetExternal(2);
+    /* The window's pixels are ours from the start, the video overlay too:
+     * until our first picture it shows nothing, never the title's memory. */
+    xbox_FramebufferWindowSetExternal(3);
     xbox_FramebufferWindowOnOpen(window_opened);
 }
 

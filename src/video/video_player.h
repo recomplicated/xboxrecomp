@@ -84,10 +84,11 @@ void xbox_FramebufferWindowSetTitle(const uint16_t *name, int max_chars);
  * xbox_FramebufferWindowFullscreen. The host owns the window, its input, the
  * movie overlay and fullscreen; the renderer takes the handle and presents. */
 /* For a host renderer presenting to the window itself: the HWND (NULL until
- * the window exists), and a switch that stops the window drawing guest
- * memory; it still pumps messages and updates the title bar. The toolkit's own
- * says 2 until it presents: the window draws, with GDI; then 3, and it draws
- * the video overlay too. */
+ * the window exists), and a switch (bit 0) that stops the window drawing
+ * guest memory, frames handed over at the flip included; it still pumps
+ * messages and updates the title bar. The toolkit's own says 3 when it
+ * starts, before any frame: the window never draws the title's memory, and
+ * the renderer draws the video overlay too. */
 void *xbox_FramebufferWindowHandle(void);
 void  xbox_FramebufferWindowSetExternal(int on);
 /* A function key pressed in the window, on its thread: nonzero if it was the
