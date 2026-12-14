@@ -25,8 +25,8 @@
 #pragma comment(lib, "ole32.lib")
 
 #define XA2_SAMPLE_RATE   48000
-/* Channels per sample: 2, or 6 (the EP's FL FR C LFE BL BR) when the
- * device takes 5.1 (xa2_pick_channels). */
+/* Channels per sample: 6 (the EP's FL FR C LFE BL BR), or 2 with
+ * RECOMP_AUDIO_CHANNELS=2. */
 #define XA2_CH_MAX        6
 static int g_xa2_channels = 2;
 #define XA2_CHANNELS      g_xa2_channels
@@ -73,31 +73,14 @@ static ULONGLONG g_xa2_underrun_logged;
 static int                     g_xa2_initialized = 0;
 static int                     g_xa2_frames_written = 0;
 
-/* The device's speakers that make it a 5.1 one: centre, LFE and a
- * surround pair, behind or at the sides. */
-#define XA2_MASK_FC_LFE   (SPEAKER_FRONT_CENTER | SPEAKER_LOW_FREQUENCY)
-#define XA2_MASK_BACK     (SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT)
-#define XA2_MASK_SIDE     (SPEAKER_SIDE_LEFT | SPEAKER_SIDE_RIGHT)
 /* What the 6 channels are sent as: Windows' 5.1, surrounds at the sides,
- * where Dolby Digital's 5.1 puts them. XAudio2 moves them to a 5.1
- * device's back pair, or folds them down on fewer speakers. */
+ * where Dolby Digital's 5.1 puts them. XAudio2 places them on the device's
+ * speakers: the back pair of a 5.1 device, the sides of a 7.1 one, and on
+ * a stereo device it folds them down as the console's stereo output does
+ * (centre and surrounds at -3 dB, no LFE). */
 #define XA2_MASK_OUT_51   (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | \
-                           XA2_MASK_FC_LFE | XA2_MASK_SIDE)
-
-/* 6 when the device (the mastering voice at its own channel count) has a
- * centre, an LFE and a surround pair, else 2. RECOMP_AUDIO_CHANNELS=2 or 6
- * forces the count; 6 on a stereo device lets Windows fold it down. */
-static int xa2_pick_channels(int env, UINT32 dev_channels, DWORD dev_mask)
-{
-    if (env == 2 || env == 6)
-        return env;
-    if (dev_channels >= 6
-            && (dev_mask & XA2_MASK_FC_LFE) == XA2_MASK_FC_LFE
-            && ((dev_mask & XA2_MASK_BACK) == XA2_MASK_BACK
-                || (dev_mask & XA2_MASK_SIDE) == XA2_MASK_SIDE))
-        return 6;
-    return 2;
-}
+                           SPEAKER_FRONT_CENTER | SPEAKER_LOW_FREQUENCY | \
+                           SPEAKER_SIDE_LEFT | SPEAKER_SIDE_RIGHT)
 
 static const GUID xa2_subtype_pcm =
     { 0x00000001, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
@@ -131,12 +114,13 @@ int xa2_init(void)
         goto fail;
     }
 
-    /* The mastering voice at the device's own channel count tells what the
-     * device takes. Stereo output keeps a 2-channel mastering voice, as
-     * before 5.1 output existed. */
-    env_channels = xa2_env_int("RECOMP_AUDIO_CHANNELS", 0, 0, XA2_CH_MAX);
+    /* 5.1 goes to a mastering voice at the device's own channel count, which
+     * places or folds the channels; stereo keeps a 2-channel one, as before
+     * 5.1 output existed. */
+    env_channels = xa2_env_int("RECOMP_AUDIO_CHANNELS", 6, 0, XA2_CH_MAX);
+    g_xa2_channels = env_channels == 2 ? 2 : 6;
     hr = IXAudio2_CreateMasteringVoice(g_xa2, &g_xa2_master,
-        env_channels == 2 ? 2 : XAUDIO2_DEFAULT_CHANNELS, XA2_SAMPLE_RATE,
+        g_xa2_channels == 2 ? 2 : XAUDIO2_DEFAULT_CHANNELS, XA2_SAMPLE_RATE,
         0, NULL, NULL, 0);
     if (FAILED(hr)) {
         fprintf(stderr, "[XA2] CreateMasteringVoice failed: 0x%08lX\n", hr);
@@ -147,17 +131,6 @@ int xa2_init(void)
         IXAudio2MasteringVoice_GetVoiceDetails(g_xa2_master, &det);
         IXAudio2MasteringVoice_GetChannelMask(g_xa2_master, &dev_mask);
         dev_channels = det.InputChannels;
-    }
-    g_xa2_channels = xa2_pick_channels(env_channels, dev_channels, dev_mask);
-    if (g_xa2_channels == 2 && dev_channels != 2) {
-        IXAudio2MasteringVoice_DestroyVoice(g_xa2_master);
-        g_xa2_master = NULL;
-        hr = IXAudio2_CreateMasteringVoice(g_xa2, &g_xa2_master,
-            2, XA2_SAMPLE_RATE, 0, NULL, NULL, 0);
-        if (FAILED(hr)) {
-            fprintf(stderr, "[XA2] CreateMasteringVoice failed: 0x%08lX\n", hr);
-            goto fail;
-        }
     }
     /* RECOMP_AUDIO_MUTE=1: silent, same device clock (paced test runs) */
     {

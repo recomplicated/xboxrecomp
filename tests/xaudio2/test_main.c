@@ -199,6 +199,9 @@ int main(void)
      * defaults and the override are checked at the end. */
     put_env("RECOMP_AUDIO_BUF_SAMPLES=1024");
     put_env("RECOMP_AUDIO_BUF_COUNT=3");
+    /* The ring and pacing cases count stereo samples; channels have their
+     * own case below. */
+    put_env("RECOMP_AUDIO_CHANNELS=2");
     check_init_failures(S_OK);
     check_init_failures(S_FALSE);
     check_init_failures(RPC_E_CHANGED_MODE);
@@ -418,24 +421,22 @@ int main(void)
         max_queue = 8;
     }
 
-    /* Channels: 5.1 when the device has a centre, an LFE and a surround
-     * pair (a 7.1 headset's virtual device, a 5.1 card), sent as Windows'
-     * 5.1 with side surrounds; stereo otherwise, on a 2-channel mastering
-     * voice as before. RECOMP_AUDIO_CHANNELS=2 or 6 forces the count. */
+    /* Channels: 5.1 by default, whatever the device, sent as Windows' 5.1
+     * with side surrounds to a mastering voice at the device's own count
+     * (XAudio2 places or folds them). RECOMP_AUDIO_CHANNELS=2: stereo on a
+     * 2-channel mastering voice, as before 5.1 output. */
     {
-        const DWORD m71 = 0x63F, m51back = 0x3F, quad = 0x33, out51 = 0x60F;
-        struct { const char *env; UINT32 ch; DWORD mask; int want, recreate; } c[] = {
-            { "RECOMP_AUDIO_CHANNELS=",  8, m71,     6, 0 },
-            { "RECOMP_AUDIO_CHANNELS=",  6, m51back, 6, 0 },
-            { "RECOMP_AUDIO_CHANNELS=",  2, 0x3,     2, 0 },
-            { "RECOMP_AUDIO_CHANNELS=",  4, quad,    2, 1 },
-            { "RECOMP_AUDIO_CHANNELS=2", 8, m71,     2, 0 },
-            { "RECOMP_AUDIO_CHANNELS=6", 2, 0x3,     6, 0 },
+        const DWORD m71 = 0x63F, out51 = 0x60F;
+        struct { const char *env; UINT32 ch; DWORD mask; int want; } c[] = {
+            { "RECOMP_AUDIO_CHANNELS=",  8, m71, 6 },
+            { "RECOMP_AUDIO_CHANNELS=",  2, 0x3, 6 },
+            { "RECOMP_AUDIO_CHANNELS=6", 2, 0x3, 6 },
+            { "RECOMP_AUDIO_CHANNELS=2", 8, m71, 2 },
         };
         static int16_t period[256][6];
         put_env("RECOMP_AUDIO_BUF_SAMPLES=512");
         put_env("RECOMP_AUDIO_BUF_COUNT=4");
-        for (int k = 0; k < 6; k++) {
+        for (int k = 0; k < 4; k++) {
             put_env(c[k].env);
             reset();
             dev_channels = c[k].ch;
@@ -445,10 +446,8 @@ int main(void)
             CHECK(xa2_channels() == c[k].want);
             CHECK(source_channels == c[k].want);
             CHECK(source_mask == (c[k].want == 6 ? out51 : 0));
-            CHECK(master_destroys == c[k].recreate);
-            CHECK(master_creates == 1u + c[k].recreate);
-            /* Stereo always plays through a 2-channel mastering voice. */
-            if (c[k].want == 2) CHECK((master_asked ? master_asked : dev_channels) == 2);
+            CHECK(master_destroys == 0 && master_creates == 1);
+            CHECK(master_asked == (c[k].want == 2 ? 2u : XAUDIO2_DEFAULT_CHANNELS));
             /* Two periods fill one 512-sample buffer of want channels,
              * interleaved as given. */
             for (int i = 0; i < 256; i++)
@@ -462,7 +461,7 @@ int main(void)
             xa2_shutdown();
             CHECK(xa2_channels() == 2);
         }
-        put_env("RECOMP_AUDIO_CHANNELS=");
+        put_env("RECOMP_AUDIO_CHANNELS=2");
         max_queue = 8;
     }
 
