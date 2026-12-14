@@ -68,20 +68,25 @@ void xbox_SetTotalRam(size_t bytes)
  * arena). */
 static HANDLE g_mapping_handle = NULL;
 
-/* POSIX: RAM and the guest range above it, up to where the RAM mirrors once
- * ended (XBOX_NUM_MIRRORS slices of the RAM size), reserved as one span. The
- * arena and the RECOMP_EXT_VMA tracker are carved out of ground we hold,
- * rather than placed at addresses the loader may already own. */
+/* POSIX: RAM and the guest range above it, up to XBOX_HELD_TOP, reserved as
+ * one span. The arena and the RECOMP_EXT_VMA tracker are carved out of ground
+ * we hold, rather than placed at addresses the loader may already own. */
 static void *g_span_base = NULL;
 static size_t g_span_size = 0;
 /* POSIX, RECOMP_EXT_VMA only: the span holds the whole 4 GB guest window, and
  * every fixed-address window is carved out of it (layout_map_view,
  * layout_commit_at). See the span reservation in xbox_MemoryLayoutInit. */
 static int g_span_whole_window = 0;
+/* Windows, and POSIX without a span: the hold from the arena's top to
+ * XBOX_HELD_TOP (xbox_MemoryLayoutInit), in 64 MB pieces. */
+#define HELD_PIECE       (64u * 1024u * 1024u)
+#define HELD_PIECES_MAX  32
+static void *g_held_above[HELD_PIECES_MAX];
+static int g_held_count;
 
 /* POSIX: hand back the part of our span reservation a fixed-address window is
  * about to take. Only when the span holds the whole window; the stock span
- * covers RAM and the mirrors alone, whose loop frees its own slices. Not
+ * is released piece by piece where the layout maps into it. Not
  * atomic: the slice is unmapped, then mapped again with MAP_FIXED_NOREPLACE,
  * and another thread's mmap could land in between. The window's map then fails
  * and says so, as it did before the span held it. */
@@ -150,21 +155,21 @@ static HANDLE g_contig_mapping = NULL;
 
 /* Windows: one reservation for the whole guest address space.
  *
- * Every guest window lives at host g_memory_offset + guest VA: RAM at 0, its
- * mirrors, the contiguous window at 0x80000000, the tiled aperture at
+ * Every guest window lives at host g_memory_offset + guest VA: RAM at 0, the
+ * arena above it, the contiguous window at 0x80000000, the tiled aperture at
  * 0xF0000000, and the NV2A, MCPX and flash apertures near the top. Reserving
- * only RAM and its mirrors, and letting the OS pick the base, leaves the rest
+ * only RAM, and letting the OS pick the base, leaves the rest
  * to luck. Under Wine the base landed at host 0x7FFF0000, so the contiguous
  * window fell on host 0xFFFF0000, which was taken (error 487). The kernel page
  * inside it went with it, and the title faulted reading guest 0x8000FFF0.
  *
- * So reserve 4 GB (or base + mirrors, if that is more) as one placeholder
+ * So reserve 4 GB as one placeholder
  * (VirtualAlloc2 + MEM_RESERVE_PLACEHOLDER). Each window is then carved out of
  * it: split the placeholder (VirtualFree MEM_RELEASE|MEM_PRESERVE_PLACEHOLDER)
  * and replace that piece with a view (MapViewOfFile3) or with private memory
  * (VirtualAlloc2), both with MEM_REPLACE_PLACEHOLDER. Nothing else in the
  * process can be placed inside the window in between. Under RECOMP_EXT_VMA
- * the range above the mirrors (or the arena) becomes guest_vmem's reservation
+ * the range above the arena becomes guest_vmem's reservation
  * the same way, with MEM_RESERVE | MEM_REPLACE_PLACEHOLDER.
  *
  * Both functions are resolved at run time from kernelbase.dll: they need
@@ -172,7 +177,7 @@ static HANDLE g_contig_mapping = NULL;
  * looks for a free 4 GB hole and maps into it without holding it (see
  * win_reserve_guest_window).
  *
- * POSIX hosts do not use any of this. They keep the base + mirrors span in
+ * POSIX hosts do not use any of this. They keep the span to XBOX_HELD_TOP in
  * xbox_MemoryLayoutInit, which works there because munmap can release part of
  * a mapping. */
 #if defined(_WIN32)
@@ -261,15 +266,14 @@ static void win_settle_placeholders(void)
 }
 #endif /* _WIN32 */
 
-/* RECOMP_EXT_VMA (guest_vmem): the guest range from the top of the
- * RAM mirrors to GUEST_VMEM_TOP, or 0 when the switch is off or the mirrors
- * already reach past it. Only when this is non-zero does the layout below
- * differ from the stock one. */
-static uint64_t ext_vma_span(uint64_t mirror_top)
+/* RECOMP_EXT_VMA (guest_vmem): the guest range from `lo` (the arena's top)
+ * to GUEST_VMEM_TOP, or 0 when the switch is off. Only when this is non-zero
+ * does the layout below differ from the stock one. */
+static uint64_t ext_vma_span(uint64_t lo)
 {
-    if (!getenv("RECOMP_EXT_VMA") || mirror_top >= GUEST_VMEM_TOP)
+    if (!getenv("RECOMP_EXT_VMA") || lo >= GUEST_VMEM_TOP)
         return 0;
-    return GUEST_VMEM_TOP - mirror_top;
+    return GUEST_VMEM_TOP - lo;
 }
 
 /* Map a view of `mapping` at a fixed host address. On Windows, inside the
@@ -321,8 +325,7 @@ static void *layout_commit_at(void *addr, size_t size)
  *    else is likely to allocate 4 GB of address space in between. */
 static void *win_reserve_guest_window(HANDLE mapping, size_t ram_size)
 {
-    size_t span = ram_size * (size_t)(1 + XBOX_NUM_MIRRORS);
-    size_t window = span > WIN_GUEST_WINDOW ? span : (size_t)WIN_GUEST_WINDOW;
+    size_t window = (size_t)WIN_GUEST_WINDOW;
     HMODULE kb = GetModuleHandleA("kernelbase.dll");
     void *ram;
 
@@ -2759,25 +2762,21 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
             g_memory_base = win_reserve_guest_window(g_mapping_handle,
                                                      g_xbox_total_ram);
 #else
-        /* Reserve base + mirrors as one range, and map the base at its head.
+        /* Reserve RAM and the range above it as one span, and map RAM at
+         * its head.
          * VirtualFree releases just the slice about to be used, so each view
          * replaces our own reservation rather than racing for free space.
          *
          * POSIX only. Win32 VirtualFree cannot release part of a reservation:
          * MEM_RELEASE with a nonzero size is ERROR_INVALID_PARAMETER, so both
          * frees below fail, the base view never maps, and the whole span stays
-         * reserved. At a 64 MB map that is 1.8 GB the OS tends to place at
+         * reserved. That is 2 GB the OS tends to place at
          * 0x80000000 -- exactly the host range the contiguous window (guest
          * 0x80000000) needs, which then fails with error 487 and the first
-         * touch of the kernel page faults. Larger map sizes push the span
-         * above 4 GB, which is why Half-Life 2 (768 MB) never saw it. Doing
-         * this on Windows needs placeholder reservations (VirtualAlloc2),
-         * which is what RECOMP_WIN_PLACEHOLDER above does. */
-        g_span_size = g_xbox_total_ram * (size_t)(1 + XBOX_NUM_MIRRORS);
-        /* Stop below the contiguous window: at 128 MB the span would
-         * otherwise run to 0xE8000000 and hold 0x80000000 against it. */
-        if (g_span_size > XBOX_CONTIG_BASE)
-            g_span_size = XBOX_CONTIG_BASE;
+         * touch of the kernel page faults. Doing this on Windows needs
+         * placeholder reservations (VirtualAlloc2), which is what
+         * RECOMP_WIN_PLACEHOLDER above does. */
+        g_span_size = XBOX_HELD_TOP;
         /* RECOMP_EXT_VMA: hold the whole 4 GB guest window, as Windows does
          * with its placeholder. Linux places mappings top-down, so the host
          * range just above a fresh span is usually already taken: guest_vmem's
@@ -2786,7 +2785,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          * instead. Each fixed window is carved out of the span as it is
          * mapped, and guest_vmem's range is handed over just before
          * guest_vmem_init. Off by default; the stock span is unchanged. */
-        if (ext_vma_span(g_span_size)) {
+        if (getenv("RECOMP_EXT_VMA")) {
             g_span_size = (size_t)1 << 32;
             g_span_whole_window = 1;
         }
@@ -3567,33 +3566,32 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
             XBOX_HEAP_BASE, XBOX_HEAP_TOP);
 
     /*
-     * Hold the guest range above the arena, up to where the old RAM mirrors
-     * ended, as no-access address space, so nothing else in the process is
-     * placed where a title's stray pointer would then find host memory. The
-     * console has no RAM mirrors in virtual address space: what lies above
-     * its RAM is ordinary virtual memory (kernel lab v8), which the arena
-     * models. Not needed when a span or the RECOMP_EXT_VMA tracker holds it.
-     * Slices that would overlap the tiled aperture, the contiguous window or
-     * the device apertures (a 128 MB map) are left to those.
+     * Hold the guest range from the arena's top to XBOX_HELD_TOP as no-access
+     * address space, so nothing else in the process is placed where a
+     * title's stray pointer would then find host memory. The console has no
+     * RAM mirrors in virtual address space: what lies above its RAM is
+     * ordinary virtual memory (kernel lab v8), which the arena models. Not
+     * needed when the POSIX span, the Windows placeholder window or the
+     * RECOMP_EXT_VMA tracker holds it. In pieces, so a host page already in
+     * use there costs only its own piece.
      */
-    if (!g_span_base && !getenv("RECOMP_EXT_VMA")) {
-        uint64_t tiled_lo = XBOX_TILED_BASE;
-        uint64_t tiled_hi = tiled_lo + XBOX_TILED_SIZE;
+    {
+#if defined(_WIN32)
+        int window_held = g_win_window_size != 0;
+#else
+        int window_held = 0;
+#endif
+        uint64_t lo = g_xbox_arena_top;
 
-        for (int m = 0; m < XBOX_NUM_MIRRORS; m++) {
-            uint64_t guest_lo = (uint64_t)(m + 1) * g_xbox_total_ram;
-            uint64_t guest_hi = guest_lo + g_xbox_total_ram;
-
-            if (guest_lo < g_xbox_arena_top)
-                continue;
-            if ((guest_lo < tiled_hi && tiled_lo < guest_hi) ||
-                (guest_lo < (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE &&
-                 XBOX_CONTIG_BASE < guest_hi) ||
-                (guest_lo < (uint64_t)XBOX_FLASH_BASE + XBOX_FLASH_SIZE &&
-                 XBOX_NV2A_BASE < guest_hi))
-                continue;
-            VirtualAlloc((LPVOID)((uintptr_t)g_memory_base + (uintptr_t)guest_lo),
-                         g_xbox_total_ram, MEM_RESERVE, PAGE_NOACCESS);
+        if (!g_span_base && !window_held && !getenv("RECOMP_EXT_VMA")) {
+            for (; lo + HELD_PIECE <= XBOX_HELD_TOP
+                   && g_held_count < HELD_PIECES_MAX; lo += HELD_PIECE) {
+                void *r = VirtualAlloc(
+                    (LPVOID)((uintptr_t)g_memory_base + (uintptr_t)lo),
+                    HELD_PIECE, MEM_RESERVE, PAGE_NOACCESS);
+                if (r)
+                    g_held_above[g_held_count++] = r;
+            }
         }
     }
 
@@ -3800,8 +3798,10 @@ void xbox_MemoryLayoutShutdown(void)
 
     guest_vmem_shutdown();
 
-    /* Whatever is left of the base+mirrors reservation. The views carved out
-     * of it are already unmapped above; this releases the range itself. */
+    while (g_held_count > 0)
+        VirtualFree(g_held_above[--g_held_count], 0, MEM_RELEASE);
+    /* Whatever is left of the span. The views carved out of it are already
+     * unmapped above; this releases the range itself. */
     if (g_span_base) {
         VirtualFree(g_span_base, g_span_size, MEM_RELEASE);
         g_span_base = NULL;

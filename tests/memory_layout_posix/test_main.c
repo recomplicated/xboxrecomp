@@ -177,7 +177,7 @@ int main(int argc, char **argv)
     if (probe < size) {
         int aliased = 0, mapped_above = 0, checked = 0;
         p[probe] = 0x5A;
-        for (int m = 1; m <= XBOX_NUM_MIRRORS; m++) {
+        for (int m = 1; (uint64_t)m * size + probe < XBOX_HELD_TOP; m++) {
             uint64_t guest = (uint64_t)m * size + probe;
             unsigned char got = 0;
             if (guest >= g_xbox_image_phys && guest < g_xbox_arena_top)

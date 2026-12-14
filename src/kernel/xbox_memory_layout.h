@@ -404,10 +404,10 @@ extern RECOMP_TLS uint32_t g_fs_base;
 #define XBOX_HEAP_TOP       (g_xbox_heap_top ? g_xbox_heap_top \
                                              : (uint32_t)g_xbox_total_ram)
 
-/** The guest range above RAM the layout holds, in RAM-sized slices (1.75 GB
- *  at 64 MB): where the RAM mirrors were mapped until memory model 2. The
- *  console has none (kernel lab v8); the slices are held, never mapped. */
-#define XBOX_NUM_MIRRORS    28
+/** The layout holds the guest range from the arena's top to here as
+ *  no-access address space, never mapped: there are no RAM mirrors (the
+ *  console has none, kernel lab v8). */
+#define XBOX_HELD_TOP       XBOX_CONTIG_BASE
 
 /* Tiled / write-combined aperture. The NV2A shows physical memory again here,
  * and titles render through it: physical page P is at XBOX_TILED_BASE + P. A
