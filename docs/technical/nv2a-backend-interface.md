@@ -364,6 +364,16 @@ in `xbox_HostFrameDone`. The flip's hand-over to the back end and the host
 is `flip_hand_over()`, the flip dump `flip_dump()`. Checked as a stage: the
 three checks passed on the last of the four commits only.
 
+**The Vulkan renderer's CPU fallback** (after the tidy-up, five commits): it
+transformed on the CPU, through `nv2a_batch_transform` and
+`nv2a_batch_positions`, the batches the card could not. Counted first, by
+reason, it took none on the 60 regression captures; such a batch is now
+dropped and counted (`Nv2aVkStats.dropped_by`), and the CPU path of a
+Vulkan draw, `nv2a_vk_cpu_vertices()` and `batch.vert`'s fixed-function
+placing are gone. The two services stay: the back-end tests' fixture and
+`nv2a-replay --mode transform` use them, and the Vulkan renderer no longer
+does.
+
 ## Not in this work
 
 - Making Vulkan the default drawing path, or removing `RECOMP_NV2A_VK`.

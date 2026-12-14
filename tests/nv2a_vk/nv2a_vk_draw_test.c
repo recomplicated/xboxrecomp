@@ -1603,7 +1603,7 @@ static void current(uint32_t attr, float x, float y, float z, float w)
 /* Colours of a back face, the specular switches and a program's point size. */
 static void test_two_sided(void)
 {
-    unsigned i, cpu, flat;
+    unsigned i, flat;
 
     program_begin();
     pass_attribute(0, 0, 0);
@@ -1617,50 +1617,47 @@ static void test_two_sided(void)
     current(7, 0, 0, 1, 1);
     current(8, 1, 1, 0, 0.25f);
     method(0x03A0, 0x900);                       /* clockwise is front */
-    for (cpu = 0; cpu < 2; cpu++)
-        for (flat = 0; flat < 2; flat++) {
-            nv2a_vk_cpu_vertices((int)cpu);
-            method(0x037C, flat ? 0x1D00 : 0x1D01);
-            clear(0xFF000000u);
-            for (i = 0; i < 2; i++) {
-                method(0x17C4, i);
-                pass(4);
-                triangle(1, 0.0f + 20.0f * (float)i);
-                triangle(0, 10.0f + 20.0f * (float)i);
-            }
-            pass(5);
-            triangle(1, 40);
-            triangle(0, 50);
-            flip();
-            CHECK(pixel(1, 1) == 0xFFFF0000u && pixel(11, 1) == 0xFFFF0000u);
-            CHECK(pixel(21, 1) == 0xFFFF0000u && pixel(31, 1) == 0xFF0000FFu);
-            CHECK(pixel(41, 1) == 0x4000FF00u && pixel(51, 1) == 0x40FFFF00u);
-
-            clear(0xFF000000u);
-            for (i = 0; i < 3; i++) {            /* off; no alpha of its own; all */
-                method(0x03B8, i != 0);
-                method(0x0294, i == 1 ? 1u : 0x20001u);
-                triangle(1, 0.0f + 20.0f * (float)i);
-                triangle(0, 10.0f + 20.0f * (float)i);
-            }
-            method(0x17C4, 0);
-            flip();
-            CHECK(pixel(1, 1) == 0xFF000000u && pixel(11, 1) == 0xFF000000u);
-            CHECK(pixel(21, 1) == 0xFF00FF00u && pixel(31, 1) == 0xFFFFFF00u);
-            CHECK(pixel(41, 1) == 0x4000FF00u && pixel(51, 1) == 0x40FFFF00u);
-
+    for (flat = 0; flat < 2; flat++) {
+        method(0x037C, flat ? 0x1D00 : 0x1D01);
+        clear(0xFF000000u);
+        for (i = 0; i < 2; i++) {
+            method(0x17C4, i);
             pass(4);
-            current(6, 6, 0, 0, 0);
-            clear(0x00000000u);
-            point_at(8, 8);                      /* the title's, 1 */
-            method(0x0318, 1);
-            point_at(24, 8);
-            method(0x0318, 0);
-            flip();
-            CHECK(painted(0, 0, 16, 16, 0) == 1);
-            CHECK(painted(16, 0, 16, 16, 0) == 36);
+            triangle(1, 0.0f + 20.0f * (float)i);
+            triangle(0, 10.0f + 20.0f * (float)i);
         }
-    nv2a_vk_cpu_vertices(0);
+        pass(5);
+        triangle(1, 40);
+        triangle(0, 50);
+        flip();
+        CHECK(pixel(1, 1) == 0xFFFF0000u && pixel(11, 1) == 0xFFFF0000u);
+        CHECK(pixel(21, 1) == 0xFFFF0000u && pixel(31, 1) == 0xFF0000FFu);
+        CHECK(pixel(41, 1) == 0x4000FF00u && pixel(51, 1) == 0x40FFFF00u);
+
+        clear(0xFF000000u);
+        for (i = 0; i < 3; i++) {            /* off; no alpha of its own; all */
+            method(0x03B8, i != 0);
+            method(0x0294, i == 1 ? 1u : 0x20001u);
+            triangle(1, 0.0f + 20.0f * (float)i);
+            triangle(0, 10.0f + 20.0f * (float)i);
+        }
+        method(0x17C4, 0);
+        flip();
+        CHECK(pixel(1, 1) == 0xFF000000u && pixel(11, 1) == 0xFF000000u);
+        CHECK(pixel(21, 1) == 0xFF00FF00u && pixel(31, 1) == 0xFFFFFF00u);
+        CHECK(pixel(41, 1) == 0x4000FF00u && pixel(51, 1) == 0x40FFFF00u);
+
+        pass(4);
+        current(6, 6, 0, 0, 0);
+        clear(0x00000000u);
+        point_at(8, 8);                      /* the title's, 1 */
+        method(0x0318, 1);
+        point_at(24, 8);
+        method(0x0318, 0);
+        flip();
+        CHECK(painted(0, 0, 16, 16, 0) == 1);
+        CHECK(painted(16, 0, 16, 16, 0) == 36);
+    }
     method(0x037C, 0x1D01);
     method(0x03A0, 0x901);
     method(0x0294, 0x20001u);
@@ -2285,8 +2282,8 @@ static void test_vertex_sources(void)
     method(0x1720, POS_AT);
 }
 
-/* A program that writes a constant runs on the CPU, and both paths draw
- * alike. */
+/* A batch whose program writes a constant is not drawn, and counted; one whose
+ * program does not is drawn on the GPU. */
 static void test_vertex_paths(void)
 {
     Nv2aVkStats was, st;
@@ -2309,27 +2306,20 @@ static void test_vertex_paths(void)
     clear(0);
     quad(0, 0, 8, 8, 0, 1, 1);
     flip();
-    CHECK(pixel(3, 3) == 0xFF336699u);
+    CHECK(pixel(3, 3) == 0);                    /* not drawn */
     nv2a_vk_stats(&st);
     CHECK(st.programs == was.programs);
+    CHECK(st.dropped_by[NV2A_VK_DROPPED_CONSTANTS]
+          == was.dropped_by[NV2A_VK_DROPPED_CONSTANTS] + 1);
 
     program_begin();
     pass_attribute(0, 0, 0);
     pass_attribute(3, 3, 1);
     method(0x1EA0, 0);
-    nv2a_vk_cpu_vertices(1);
     clear(0);
     rect(1.3f, 2.7f, 20.6f, 9.4f, 0xFF2468ACu);
     flip();
-    CHECK(pixel(5, 5) == 0xFF2468ACu);
-    memcpy(s_mem + 0x90000u, s_mem + COLOR_AT, W * H * 4);
-    nv2a_vk_cpu_vertices(0);
-    nv2a_vk_stats(&st);
-    CHECK(st.programs == was.programs);
-    clear(0);
-    rect(1.3f, 2.7f, 20.6f, 9.4f, 0xFF2468ACu);
-    flip();
-    CHECK(memcmp(s_mem + 0x90000u, s_mem + COLOR_AT, W * H * 4) == 0);
+    CHECK(pixel(5, 5) == 0xFF2468ACu && pixel(0, 0) == 0);
     nv2a_vk_stats(&st);
     CHECK(st.programs == was.programs + 1);
 }
@@ -4179,34 +4169,30 @@ static void test_touch_outside(void)
     CHECK(v == 0xFF123456u);
 }
 
-/* Vertices the GPU drew, read by the CPU's transform and by the GPU's. */
+/* Vertices the GPU drew, read by the GPU's transform. */
 static void test_touch_vertices(void)
 {
     static const float p[16] = { 4, 4, 0, 1,  12, 4, 0, 1,  12, 12, 0, 1,  4, 12, 0, 1 };
-    uint32_t i, round, k = 0xFF00FF00u;
+    uint32_t i, k = 0xFF00FF00u;
 
-    for (round = 0; round < 2; round++) {
-        memset(s_mem + A_AT, 0, 64);
-        paint(A_AT, 16, 16, 64, 0x0128, 0x00000000u);
-        for (i = 0; i < 16; i++) {
-            uint32_t v;
-            memcpy(&v, &p[i], 4);
-            rect((float)i, 0, (float)i + 1, 1, v);
-        }
-        main_surface();
-        clear(0xFF000000u);
-        flip();
-        nv2a_vk_cpu_vertices(round == 1);
-        diffuse(0xFFABCDEFu);
-        method(0x1720, A_AT);
-        method(0x17FC, 8);
-        method(0x1810, 3u << 24);
-        method(0x17FC, 0);
-        method(0x1720, POS_AT);
-        nv2a_vk_cpu_vertices(0);
-        flip();
-        CHECK(pixel(8, 8) == 0xFFABCDEFu && pixel(2, 2) == 0xFF000000u);
+    memset(s_mem + A_AT, 0, 64);
+    paint(A_AT, 16, 16, 64, 0x0128, 0x00000000u);
+    for (i = 0; i < 16; i++) {
+        uint32_t v;
+        memcpy(&v, &p[i], 4);
+        rect((float)i, 0, (float)i + 1, 1, v);
     }
+    main_surface();
+    clear(0xFF000000u);
+    flip();
+    diffuse(0xFFABCDEFu);
+    method(0x1720, A_AT);
+    method(0x17FC, 8);
+    method(0x1810, 3u << 24);
+    method(0x17FC, 0);
+    method(0x1720, POS_AT);
+    flip();
+    CHECK(pixel(8, 8) == 0xFFABCDEFu && pixel(2, 2) == 0xFF000000u);
 
     /* Colours the GPU drew, positions in low memory: both by one pointer. */
     memcpy(s_base + LOW_AT + 0x8000, p, sizeof p);

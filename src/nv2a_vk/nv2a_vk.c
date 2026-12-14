@@ -1,7 +1,7 @@
 /*
  * The Vulkan rasteriser (nv2a_vk.h), docs/technical/nv2a-vulkan.md: vertex
- * programs and everything after them on the GPU. Batches without a program
- * are transformed on the CPU.
+ * programs, the fixed function and everything after them on the GPU. A batch
+ * whose vertices the card cannot transform is not drawn, and counted.
  *
  * A surface drawn on the GPU is sampled on the GPU, whichever way its memory
  * is looked at, as far as texture_drawn() knows the way. For the rest it is
@@ -250,7 +250,7 @@ static struct {
     VkShaderModule x_vert, x_prog, x_fixed, x_frag, x_depth_frag, x_cutout_frag;
     VkShaderModule x_each_frag, x_each_depth_frag;  /* the above, with the exact depth */
     int has_exact_depth;                /* the card can (double, barycentrics) */
-    int cpu_vertices, textures_via_ram;
+    int textures_via_ram;
     uint32_t scale;                     /* what is drawn is larger than the title's:
                                          * images by this, all other sizes not */
     uint32_t samples;                   /* of a pixel, in what is drawn in depth */
@@ -4946,23 +4946,6 @@ static struct {
 } s_program;
 static struct { uint32_t revision, round, at; } s_constants;
 
-/* The CPU is about to read the batch's arrays. */
-static void arrays_read(const Nv2aRawBatch *b)
-{
-    uint32_t i, lo = UINT32_MAX, hi = 0;
-
-    if (b->inline_data || g.drawn_lo >= g.drawn_hi)
-        return;
-    for (i = 0; i < b->index_count; i++) {
-        if (b->indices[i] < lo) lo = b->indices[i];
-        if (b->indices[i] > hi) hi = b->indices[i];
-    }
-    for (i = 0; i < 16; i++)
-        if (b->attrs[i].size)
-            memory_open(b->attrs[i].offset + lo * b->attrs[i].stride,
-                        (uint64_t)(hi - lo) * b->attrs[i].stride + 16);
-}
-
 /* Where the arrays are read from, as guest address 0: the window's unguarded
  * view if they are all in the window. */
 static const uint8_t *vertices_memory(const Nv2aVkVertices *v)
@@ -5001,25 +4984,47 @@ static uint32_t fixed_misc(const Nv2aRawBatch *b)
     return colour | tex << 8 | (uint32_t)flip << 16 | (a[2].size ? 1u << 17 : 0u);
 }
 
+const char *nv2a_vk_dropped_name(unsigned reason)
+{
+    static const char *const names[NV2A_VK_DROPPED_REASONS] = {
+        "a vertex program that writes constants", "attributes with no plan for the card",
+        "a vertex range outside guest memory", "no transform" };
+
+    return reason < NV2A_VK_DROPPED_REASONS ? names[reason] : "?";
+}
+
+/* A batch whose vertices the card cannot transform: not drawn, counted, and
+ * the first of each reason said. Returns -1, vertices_on_gpu()'s "not at
+ * all". */
+static int dropped(unsigned reason)
+{
+    char what[96];
+
+    if (!s_stats.dropped_by[reason]++) {
+        snprintf(what, sizeof what, "batches not drawn: %s",
+                 nv2a_vk_dropped_name(reason));
+        say_once(22 + reason, what, 0);
+    }
+    return -1;
+}
+
 /* How the batch's vertices get transformed: 1 on the GPU by its program, 2 on
- * the GPU by fixed.vert, 0 on the CPU, -1 not at all. */
+ * the GPU by fixed.vert, -1 not at all. */
 static int vertices_on_gpu(const Nv2aRawBatch *b, Nv2aVkVertices *v)
 {
     uint32_t i;
     int how = 1;
 
-    if (g.cpu_vertices)
-        return 0;
     if (b->transform == NV2A_TRANSFORM_FIXED) {
         uint32_t misc = fixed_misc(b);
 
         how = 2;
         if (!nv2a_vk_vertices_plan(b, 0x1E3Fu | 1u << (misc & 0xFFu)
                                       | 1u << (misc >> 8 & 0xFFu), v))
-            return 0;
+            return dropped(NV2A_VK_DROPPED_PLAN);
         v->header[6] = misc;
     } else if (b->transform != NV2A_TRANSFORM_PROGRAM) {
-        return 0;
+        return dropped(NV2A_VK_DROPPED_NONE);
     } else {
         if (!s_program.known || s_program.revision != b->program_revision) {
             nv2a_vk_program_scan(b->program, b->program_start, &s_program.info);
@@ -5030,14 +5035,15 @@ static int vertices_on_gpu(const Nv2aRawBatch *b, Nv2aVkVertices *v)
         if (!s_program.info.complete)
             return -1;
         /* Every vertex reads the constants the one before left. */
-        if (s_program.info.writes_constants
-            || !nv2a_vk_vertices_plan(b, s_program.info.inputs, v))
-            return 0;
+        if (s_program.info.writes_constants)
+            return dropped(NV2A_VK_DROPPED_CONSTANTS);
+        if (!nv2a_vk_vertices_plan(b, s_program.info.inputs, v))
+            return dropped(NV2A_VK_DROPPED_PLAN);
     }
     if (!b->inline_data)
         for (i = 0; i < v->ranges; i++)
             if (!guest_span_ok(v->range[i].from, v->range[i].bytes))
-                return 0;
+                return dropped(NV2A_VK_DROPPED_SPAN);
     if (!b->inline_data) {
         int guarded = vertices_memory(v) == (const uint8_t *)xbox_GetMemoryOffset();
 
@@ -5048,62 +5054,6 @@ static int vertices_on_gpu(const Nv2aRawBatch *b, Nv2aVkVertices *v)
                 memory_read(v->range[i].from, v->range[i].bytes);
     }
     return how;
-}
-
-/* What batch.vert places a fixed-function batch's vertices with: the composite
- * matrix, the viewport's offset, the anti-aliasing scale. */
-typedef struct {
-    float matrix[16], offset[4], scale[4];
-} Fixed;
-
-static struct {
-    Fixed is;
-    uint32_t round, at;                         /* at: in words */
-} s_fixed;
-
-/* Its vertices' positions are the title's then: with no image, all 0. */
-static int fixed_on_gpu(const Nv2aRawBatch *b, Fixed *f)
-{
-    static float (*from)[4];
-    static uint32_t room;
-    uint32_t i, n = b->index_count;
-
-    if (b->transform != NV2A_TRANSFORM_FIXED || g.cpu_vertices)
-        return 0;
-    if (n > room) {
-        float (*more)[4] = (float (*)[4])realloc(from, (size_t)n * sizeof *from);
-        if (!more)
-            return 0;
-        from = more;
-        room = n;
-    }
-    if (!nv2a_batch_positions(0, n, from))
-        return 0;
-    memset(f, 0, sizeof *f);
-    memcpy(f->matrix, b->regs + 0x0680 / 4, sizeof f->matrix);
-    memcpy(f->offset, b->constants[59], sizeof f->offset);
-    f->scale[0] = (float)b->target->aa_sx;
-    f->scale[1] = (float)b->target->aa_sy;
-    for (i = 0; i < n; i++)
-        if (s_verts[i].pos[3] != 0.0f)
-            memcpy(s_verts[i].pos, from[i], sizeof *from);
-    return 1;
-}
-
-static uint32_t stream_fixed(const Fixed *f)
-{
-    if (s_fixed.round != g.stream_round || memcmp(&s_fixed.is, f, sizeof *f) != 0) {
-        VkDeviceSize at;
-        uint8_t *map = stream(sizeof *f, 16, &at);
-
-        if (!map)
-            return UINT32_MAX;
-        memcpy(map, f, sizeof *f);
-        s_fixed.is = *f;
-        s_fixed.at = (uint32_t)(at / 4);
-        s_fixed.round = g.stream_round;
-    }
-    return s_fixed.at;
 }
 
 #define PROGRAM_BYTES   (NV2A_VSH_SLOTS * 16u)
@@ -5640,12 +5590,6 @@ static void fill_draw(GpuDraw *d, const Nv2aRawBatch *b)
         fill_stage(d, b, st, (d->stage_program >> (5 * st)) & 0x1F);
 }
 
-static int finite_pos(const Nv2aVshOutput *v)
-{
-    float s = v->pos[0] + v->pos[1] + v->pos[2] + v->pos[3];
-    return s - s == 0.0f;
-}
-
 /* A draw or a clear into a target the card cannot draw: not drawn, counted
  * (bind_target() has said why, once for each format). */
 static int refused(void)
@@ -5654,37 +5598,20 @@ static int refused(void)
     return 0;
 }
 
-/* The batch's vertices: run on the card (1 the title's program, 2 the fixed
- * function; `plan`), or transformed here into s_verts, with the fixed function's
- * placing on the card if it can (*fixed, `place`). -1: nothing to draw. */
-static int draw_vertices(const Nv2aRawBatch *b, Nv2aVkVertices *plan, Fixed *place,
-                         int *fixed)
+/* The batch's vertices, run on the card: 1 by the title's program, 2 by the
+ * fixed function (`plan`). -1: nothing to draw. */
+static int draw_vertices(const Nv2aRawBatch *b, Nv2aVkVertices *plan)
 {
-    uint32_t n = b->index_count, i;
     double from = draw_ms();
     int gpu = vertices_on_gpu(b, plan);
 
     s_stats.vertex_ms += draw_ms() - from;
-    *fixed = 0;
-    if (gpu < 0)
-        return -1;                      /* nothing to run: as on the CPU path */
-    if (gpu)
-        return gpu;
-    arrays_read(b);
-    from = draw_ms();
-    if (!nv2a_batch_transform(0, n, s_verts))
-        return -1;
-    s_stats.transform_ms += draw_ms() - from;
-    for (i = 0; i < n; i++)
-        if (!finite_pos(&s_verts[i]))   /* no image: clipped away */
-            memset(s_verts[i].pos, 0, sizeof s_verts[i].pos);
-    *fixed = fixed_on_gpu(b, place);
-    return 0;
+    return gpu;
 }
 
 /* The batch's primitives as indices into s_index: how many, of which topology,
  * and how front and back faces fill (wireframe quads as their outlines). */
-static uint32_t draw_primitives(const Nv2aRawBatch *b, int gpu, const Nv2aVkVertices *plan,
+static uint32_t draw_primitives(const Nv2aRawBatch *b, const Nv2aVkVertices *plan,
                                 uint32_t *topo, uint32_t fill[2])
 {
     const Nv2aRenderState *r = b->state;
@@ -5702,7 +5629,7 @@ static uint32_t draw_primitives(const Nv2aRawBatch *b, int gpu, const Nv2aVkVert
         *topo = TOPO_LINES;
         fill[0] = fill[1] = VK_POLYGON_MODE_FILL;
     }
-    if (gpu && !plan->gather)
+    if (!plan->gather)
         for (i = 0; i < indices; i++)
             s_index[i] = b->indices[s_index[i]] - plan->first;
     return indices;
@@ -5808,13 +5735,12 @@ static uint64_t output_key(const Nv2aRawBatch *b, uint32_t topo, int replace, Gp
 /* Room in the stream for the draw, then rendering open, counting pixels if
  * the title asks. Rendering must be open for the state, and submit() opens it
  * after its last chance to flush; so the state goes in between. */
-static void draw_open(const Nv2aRawBatch *b, int gpu, const Nv2aVkVertices *plan,
+static void draw_open(const Nv2aRawBatch *b, const Nv2aVkVertices *plan,
                       uint32_t indices, const uint32_t fill[2])
 {
     VkDeviceSize need = (VkDeviceSize)indices * 4 + 4 * sizeof(GpuDraw) + 4096
-        + (gpu ? plan->bytes + sizeof plan->header + PROGRAM_BYTES + CONSTANT_BYTES
-                 + (FIXED_MATRICES + FIXED_REST) * 4u + 32u
-               : (VkDeviceSize)b->index_count * sizeof(Nv2aVshOutput) + sizeof(Fixed));
+        + plan->bytes + sizeof plan->header + PROGRAM_BYTES + CONSTANT_BYTES
+        + (FIXED_MATRICES + FIXED_REST) * 4u + 32u;
 
     if (fill[0] != fill[1])
         need *= 2;
@@ -5829,29 +5755,21 @@ static void draw_open(const Nv2aRawBatch *b, int gpu, const Nv2aVkVertices *plan
         count_end();
 }
 
-/* The vertices into the stream: where they start, or UINT32_MAX for s_verts'
- * own (the CPU's, unplaced). 0: none could be. */
-static int draw_upload(const Nv2aRawBatch *b, int gpu, int fixed, Nv2aVkVertices *plan,
-                       const Fixed *place, int part, uint32_t *vertex)
+/* The vertices into the stream: where they start. 0: they could not be. */
+static int draw_upload(const Nv2aRawBatch *b, int gpu, Nv2aVkVertices *plan, int part,
+                       uint32_t *vertex)
 {
     double from;
 
-    *vertex = UINT32_MAX;
-    if (gpu) {
-        nv2a_perf_part(NV2A_PERF_VERTICES);
-        from = draw_ms();
-        *vertex = stream_vertices(b, plan, gpu == 2);
-        s_stats.vertex_ms += draw_ms() - from;
-        nv2a_perf_part(part);
-        if (*vertex == UINT32_MAX)
-            return 0;
-        if (gpu == 1)
-            s_stats.programs++;
-    } else if (fixed) {
-        *vertex = stream_fixed(place);
-        if (*vertex == UINT32_MAX)
-            return 0;
-    }
+    nv2a_perf_part(NV2A_PERF_VERTICES);
+    from = draw_ms();
+    *vertex = stream_vertices(b, plan, gpu == 2);
+    s_stats.vertex_ms += draw_ms() - from;
+    nv2a_perf_part(part);
+    if (*vertex == UINT32_MAX)
+        return 0;
+    if (gpu == 1)
+        s_stats.programs++;
     return 1;
 }
 
@@ -5862,10 +5780,9 @@ static int draw(const Nv2aRawBatch *b)
     VkRect2D scissor;
     uint32_t n = b->index_count, indices, topo, i, vertex, fill[2], sides;
     static Nv2aVkVertices plan;
-    Fixed place;
     DrawDepth z;
     uint64_t key;
-    int gpu, fixed, part;
+    int gpu, part;
 
     if (!bind_target(b->target))
         return refused();
@@ -5873,10 +5790,10 @@ static int draw(const Nv2aRawBatch *b)
     if (!scratch(n))
         return 0;
     part = nv2a_perf_part(NV2A_PERF_VERTICES);
-    gpu = draw_vertices(b, &plan, &place, &fixed);
+    gpu = draw_vertices(b, &plan);
     if (gpu < 0)
         return 1;
-    indices = draw_primitives(b, gpu, &plan, &topo, fill);
+    indices = draw_primitives(b, &plan, &topo, fill);
     nv2a_perf_part(part);
     clip_rect(b->target, b->regs, &scissor);
     s_stats.draws++;
@@ -5894,7 +5811,7 @@ static int draw(const Nv2aRawBatch *b)
         key |= KEY_FIXED;
     key |= depth_key(b, topo, fill, &z, &d);
     key = output_key(b, topo, z.replace, &d, key);
-    draw_open(b, gpu, &plan, indices, fill);
+    draw_open(b, &plan, indices, fill);
     batch_state(b);
     if (topo == TOPO_LINES || fill[0] == VK_POLYGON_MODE_LINE || fill[1] == VK_POLYGON_MODE_LINE) {
         vkCmdSetLineWidth(g.cmd, line_width(b));
@@ -5904,13 +5821,13 @@ static int draw(const Nv2aRawBatch *b)
         if (g.has_smooth_lines && (b->regs[0x0320 / 4] & 1) && !(b->regs[0x1D7C / 4] & 1))
             key |= KEY_SMOOTH;
     }
-    if (!draw_upload(b, gpu, fixed, &plan, &place, part, &vertex))
+    if (!draw_upload(b, gpu, &plan, part, &vertex))
         return 1;
     sides = fill[0] != fill[1] ? 2 : 1;             /* back faces after front ones */
     for (i = 0; i < sides; i++) {
         fill_state(b, fill[i], sides == 1 ? VK_CULL_MODE_NONE
                              : i ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_BACK_BIT);
-        if (!submit(&d, gpu ? 0 : n, vertex, indices, key | (uint64_t)fill[i] << KEY_FILL,
+        if (!submit(&d, 0, vertex, indices, key | (uint64_t)fill[i] << KEY_FILL,
                     &scissor))
             return 1;
     }
@@ -6061,13 +5978,20 @@ static void report(void)
         return;
     fprintf(stderr, "[NV2A-VK] refused draws and clears since the start: %u\n",
             s_stats.refused);
+    fprintf(stderr, "[NV2A-VK] batches not drawn since the start, vertices the card"
+            " cannot transform: %u program writes constants, %u no plan, %u outside"
+            " memory, %u no transform\n",
+            s_stats.dropped_by[NV2A_VK_DROPPED_CONSTANTS],
+            s_stats.dropped_by[NV2A_VK_DROPPED_PLAN],
+            s_stats.dropped_by[NV2A_VK_DROPPED_SPAN],
+            s_stats.dropped_by[NV2A_VK_DROPPED_NONE]);
     fprintf(stderr, "[NV2A-VK] a frame: %.0f draws (%.0f programs, %.0f specialized),"
             " %.0f vertices (%.0f KB),"
             " %.1f flushes, %.1f surfaces"
             " back (%.1f mid-frame), %.1f up, %.1f sampled (%.1f copies, %.1f rearranged),"
             " %.1f textures (%.0f KB, %.0f KB hashed), %.1f touched,"
             " %.1f reports (%.1f early);"
-            " ms: transform %.2f, vertex copy %.2f, textures %.2f, gpu wait %.2f"
+            " ms: vertex copy %.2f, textures %.2f, gpu wait %.2f"
             " (%.2f for an earlier frame), copying back %.2f; gpu %.2f\n",
             (s_stats.draws - was.draws) / n, (s_stats.programs - was.programs) / n,
             (s_stats.specialized_draws - was.specialized_draws) / n,
@@ -6083,7 +6007,6 @@ static void report(void)
             (double)(s_stats.hashed_bytes - was.hashed_bytes) / n / 1024.0,
             (s_stats.touches - was.touches) / n,
             (s_stats.reports - was.reports) / n, (s_stats.early - was.early) / n,
-            (s_stats.transform_ms - was.transform_ms) / n,
             (s_stats.vertex_ms - was.vertex_ms) / n,
             (s_stats.texture_ms - was.texture_ms) / n, (s_stats.wait_ms - was.wait_ms) / n,
             (s_stats.frame_wait_ms - was.frame_wait_ms) / n,
@@ -7373,7 +7296,6 @@ void nv2a_vk_init_from_env(void)
         nv2a_vk_settings_load();
 }
 
-void nv2a_vk_cpu_vertices(int on) { g.cpu_vertices = on; }
 void nv2a_vk_textures_via_ram(int on) { g.textures_via_ram = on; }
 void nv2a_vk_textures_written(void) { InterlockedIncrement(&s_textures_written); }
 

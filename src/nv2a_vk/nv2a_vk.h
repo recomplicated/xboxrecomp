@@ -19,9 +19,6 @@ int nv2a_vk_init(void);
  * pictures. */
 void nv2a_vk_init_from_env(void);
 
-/* Nonzero: vertex programs run on the CPU, to compare with. For tests. */
-void nv2a_vk_cpu_vertices(int on);
-
 /* Nonzero: what the GPU drew is sampled by way of guest memory, to compare with.
  * Slow. For tests. */
 void nv2a_vk_textures_via_ram(int on);
@@ -182,6 +179,16 @@ enum {
     NV2A_VK_REFUSALS
 };
 
+/* Why a batch was not drawn: the card cannot transform its vertices
+ * (Nv2aVkStats.dropped_by). */
+enum {
+    NV2A_VK_DROPPED_CONSTANTS,  /* the vertex program writes constants */
+    NV2A_VK_DROPPED_PLAN,       /* its attributes have no plan for the card */
+    NV2A_VK_DROPPED_SPAN,       /* a vertex range outside guest memory */
+    NV2A_VK_DROPPED_NONE,       /* no transform: positions are pixels */
+    NV2A_VK_DROPPED_REASONS
+};
+
 /* Slow calls the executor's thread makes (Nv2aVkStats.slow). */
 enum {
     NV2A_VK_SLOW_LOCK,          /* the queue, shared with the present */
@@ -194,6 +201,7 @@ enum {
 /* Their names, for lists. */
 const char *nv2a_vk_back_name(unsigned cause);
 const char *nv2a_vk_refusal_name(unsigned reason);
+const char *nv2a_vk_dropped_name(unsigned reason);
 
 /* Totals since the start, for tools. */
 typedef struct {
@@ -215,6 +223,7 @@ typedef struct {
     unsigned mid_frame;         /* of those, before a flip asked for it */
     unsigned back_by[NV2A_VK_BACK_CAUSES];      /* of readbacks, why */
     unsigned refused_by[NV2A_VK_REFUSALS];      /* times, why */
+    unsigned dropped_by[NV2A_VK_DROPPED_REASONS];       /* batches not drawn, why */
     unsigned surface_uploads, texture_uploads;
     unsigned sampled;           /* stages that sampled a drawn surface on the card */
     unsigned card_copies;       /* surfaces' pixels copied there as they are, */
@@ -225,7 +234,7 @@ typedef struct {
     unsigned long long texture_bytes, hashed_bytes;
     double wait_ms, readback_ms;
     /* Only timed with RECOMP_NV2A_VK_STATS: */
-    double transform_ms, texture_ms;
+    double texture_ms;
     double vertex_ms;           /* copying vertices, programs and constants */
     double gpu_ms;              /* busy, by its own clock; 0 if it has none */
     double frame_wait_ms;       /* of wait_ms, for the GPU to finish an earlier frame */

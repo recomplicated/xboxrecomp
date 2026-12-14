@@ -61,6 +61,18 @@ static void vulkan_stats(int repeat)
 
     nv2a_vk_stats(&st);
     printf("vulkan: refused draws and clears: %u\n", st.refused);
+    {
+        unsigned dropped = 0;
+
+        for (i = 0; i < NV2A_VK_DROPPED_REASONS; i++)
+            dropped += st.dropped_by[i];
+        printf("vulkan: batches not drawn, vertices the card cannot transform: %u\n",
+               dropped);
+        for (i = 0; i < NV2A_VK_DROPPED_REASONS; i++)
+            if (st.dropped_by[i])
+                printf("vulkan: not drawn, %s: %u\n", nv2a_vk_dropped_name((unsigned)i),
+                       st.dropped_by[i]);
+    }
     printf("vulkan: a pass: %.1f waits, %.1f surfaces back, %.1f touches\n",
            (double)st.flushes / repeat, (double)st.readbacks / repeat,
            (double)st.touches / repeat);

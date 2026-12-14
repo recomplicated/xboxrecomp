@@ -157,7 +157,8 @@ each is compiled before its first draw, to compare.
 4. **Cache and sync design review**, from what step 3 measured: renders to
    texture, target reads, CPU writes to surfaces. The
    [design](nv2a-vulkan-sync.md) proposes an order for steps 5 to 7.
-5. **GPU vertex stage,** the CPU transform kept as a fallback. Done.
+5. **GPU vertex stage,** the CPU transform kept as a fallback. Done; the
+   fallback was removed on 2026-12-14 (see step 5).
 6. **Texture and surface caches** with guest write tracking, and readback on
    demand.
 7. **Presentation and reports.** Readback cost measured against a no-copy
@@ -186,7 +187,7 @@ the target's format is said once.
   bytes, taken at most once a frame each.
 - **The vertices come from `nv2a_batch_transform()`,** multiplied back by w so
   that Vulkan clips and interpolates. Since step 5 only those without a vertex
-  program do.
+  program did, and since 2026-12-14 none do (see step 5).
 - **Pipelines** are keyed by topology, blending, colour mask, depth attachment
   and depth clamp; the rest is dynamic state or data.
 
@@ -239,6 +240,15 @@ divided there, they differed in a part of the pixels.
 On the CPU still, batch by batch: the rest of the fixed function, positions that
 are already pixels, programs that write constants, attributes outside guest
 memory.
+
+Since then `shaders/fixed.vert` runs the whole fixed function on the GPU, and
+since 2026-12-14 nothing is transformed on the CPU. A batch the card cannot
+transform (a program that writes constants, attributes with no plan for the
+card, a vertex range outside guest memory, no transform) is not drawn: it is
+counted by reason (`Nv2aVkStats.dropped_by`, `RECOMP_NV2A_VK_STATS`,
+`nv2a-replay --mode vulkan`) and the first of each reason is said once. On
+the 60 regression captures there were none before the fallback went.
+`batch.vert` now draws only the rectangle of a clear of some colour channels.
 
 Operations are `NV_vertex_program`'s and `NV_vertex_program1_1`'s. The
 instruction words, and what those documents do not say, are
