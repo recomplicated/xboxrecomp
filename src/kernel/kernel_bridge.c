@@ -1391,7 +1391,7 @@ static void bridge_NtAllocateVirtualMemory(void)
         fflush(stderr);
     }
 
-    /* RECOMP_EXT_VMA: a request for a specific address above the RAM mirrors
+    /* RECOMP_EXT_VMA: a request for a specific address above the arena
      * gets exactly that address, or a failure the caller can act on. The heap
      * path below never honours a base; it substitutes whatever its cursor is
      * at, which breaks any title that checks what it got against what it asked
@@ -1433,36 +1433,17 @@ static void bridge_NtAllocateVirtualMemory(void)
      * so MEM_COMMIT on an already-reserved region is a no-op.
      * Only allocate new memory when MEM_RESERVE is requested.
      */
-    /* An address above physical RAM is not free memory -- it aliases.
-     *
-     * The runtime maps 64 MB and then mirrors it at 64 MB intervals,
-     * because real Xbox RAM wraps on a 26-bit address bus. So a guest that
-     * sub-allocates past the top of RAM does not get fresh pages, it gets
-     * low memory that something else already owns, and the two quietly
-     * share storage. Half-Life 2 put a CUtlRBTree element array at
-     * 0x0CB80000, which aliases 0x00B80000; other regions it took land
-     * inside the live heap (0x05B80000 -> 0x01B80000).
-     *
-     * Real hardware wraps *physical* addresses while translating virtual
-     * ones, so this never happens there. Modelling every guest address as
-     * physical is the gap, and that is a bigger change than a bridge fix.
-     * Until then, say so: silent aliasing surfaces as corrupted data
-     * structures far from here, which is the worst way to find it.
-     */
-    if (base_hint >= (g_xbox_map_size ? g_xbox_map_size : g_xbox_total_ram)
-            && !xbox_mem2_arena_has(base_hint, 1)) {
+    /* A specific address above RAM and outside the arena (the extended VMA
+     * tracker took its own above) is not honoured: the heap path below hands
+     * out an address of its own. Say so, as a title that checks what it got
+     * against what it asked for goes wrong far from here. */
+    if (base_hint >= g_xbox_total_ram && !xbox_mem2_arena_has(base_hint, 1)) {
         static unsigned warned;
         if (warned++ < 8)
             fprintf(stderr,
-                    "  [KERNEL] WARNING: allocation at 0x%08X is above "
-                    "%u MB mapped; it aliases 0x%08X\n",
-                    base_hint,
-                    (unsigned)((g_xbox_map_size ? g_xbox_map_size
-                                                : g_xbox_total_ram)
-                               / (1024 * 1024)),
-                    (uint32_t)(base_hint % (g_xbox_map_size
-                                            ? g_xbox_map_size
-                                            : g_xbox_total_ram)));
+                    "  [KERNEL] WARNING: allocation at 0x%08X is above RAM and "
+                    "outside the arena; ignored, a heap address given\n",
+                    base_hint);
         fflush(stderr);
     }
 
@@ -1515,9 +1496,9 @@ static void bridge_NtAllocateVirtualMemory(void)
          * Clamping instead -- handing back a fraction of what was asked for --
          * is what broke Half-Life 2. It reserves 128 MB and then 200 MB, got
          * 32 MB and 12.5 MB, and then sub-allocated across the range it
-         * believed it owned. That walks past the top of RAM, where the mirrors
-         * alias low memory, so its containers quietly shared storage with the
-         * live heap. Granting the full range is both more honest and less
+         * believed it owned. That walked past the top of RAM, where the RAM
+         * mirrors then aliased low memory, so its containers quietly shared
+         * storage with the live heap. Granting the full range is both more honest and less
          * damaging. Returns 0 unless the title asked for a mapping larger than
          * RAM, so nothing changes for titles that did not. */
         xbox_va = xbox_ReserveAlloc(size, va_align);

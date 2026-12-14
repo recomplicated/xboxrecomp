@@ -15,9 +15,6 @@
 extern "C" {
 #endif
 
-/* RECOMP_MIRRORS=1: the RAM mirrors are wanted above the arena. */
-int xbox_mem2_mirrors_on(void);
-
 /* The arena: guest addresses from the end of RAM to g_xbox_arena_top, with
  * host storage of their own. The toolkit region, the main stack and the heap
  * are in [g_xbox_arena_base, g_xbox_heap_top); a second view of RAM from 0 to

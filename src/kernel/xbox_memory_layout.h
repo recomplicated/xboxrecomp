@@ -228,7 +228,6 @@ ptrdiff_t xbox_GetMemoryOffset(void);
 /* Bytes of guest address space mapped, for bounds-checking a guest pointer
  * that came out of guest memory rather than from this side. */
 size_t xbox_GetMappedSize(void);
-void xbox_ProtectMirrorsForDebug(void);
 
 /* Trapped hardware registers (APU, AC'97 bus master, USB OHCI). A title's
  * fault handler calls one of these first and resumes the thread when it
@@ -482,12 +481,13 @@ extern RECOMP_TLS uint32_t g_fs_base;
                              (uint32_t)(g_xbox_map_size ? g_xbox_map_size \
                                                         : g_xbox_total_ram))
 
-/** No static mirror/guard region. RAM mirror is handled via file mapping
- *  views that alias the same physical pages as the base 64 MB region. */
+/** No static mirror/guard region. */
 #define XBOX_MIRROR_SIZE    0
 #define XBOX_GUARD_SIZE     0
 
-/** Number of 64 MB mirror views to pre-map (covers 1.75 GB of address space). */
+/** The guest range above RAM the layout holds, in RAM-sized slices (1.75 GB
+ *  at 64 MB): where the RAM mirrors were mapped until memory model 2. The
+ *  console has none (kernel lab v8); the slices are held, never mapped. */
 #define XBOX_NUM_MIRRORS    28
 
 /* Tiled / write-combined aperture. The NV2A shows physical RAM again here, and

@@ -13,9 +13,10 @@
  *                        try_bases[] is unmappable, and the "let the OS
  *                        choose" sentinel is never reached because the loop
  *                        condition terminates on it
- *   3. mirrors           28 views at 64MB intervals must alias the same
- *                        physical pages: the 26-bit address bus means
- *                        0x04070000 reads what 0x00070000 holds
+ *   3. no mirrors        nothing above RAM aliases it (memory model 2; the
+ *                        console has no RAM mirrors in virtual space): the
+ *                        arena is storage of its own, and the range above
+ *                        it is held but not mapped
  *   4. teardown          shutdown must release every view, or a second init
  *                        in one process fails on addresses it already owns
  *
@@ -53,11 +54,11 @@ static void check(int ok, const char *what, const char *detail)
 /* Read one byte in a forked child.
  *
  * The obvious approaches both failed here. Catching SIGSEGV and recovering
- * with siglongjmp works until two unmapped mirrors fall next to each other,
+ * with siglongjmp works until two unmapped slices fall next to each other,
  * at which point the recovery itself dies. Asking mach_vm_region first reports
  * some of these addresses as mapped when reading them still faults. A child
  * process cannot be wrong about it: if the read faults, the child dies and the
- * parent sees the signal, and the 27 other mirrors still get checked.
+ * parent sees the signal, and the other slices still get checked.
  *
  * Returns 1 and sets *out when the read succeeds, 0 when it faults.
  */
@@ -142,8 +143,7 @@ int main(int argc, char **argv)
     printf("XBE %s: %zu bytes\n", path, n);
 
     long host_page = sysconf(_SC_PAGESIZE);
-    printf("host page size %ld, %d mirrors expected\n\n",
-           host_page, XBOX_NUM_MIRRORS);
+    printf("host page size %ld\n\n", host_page);
 
     /* 1. The model must come up at all. */
     BOOL ok = xbox_MemoryLayoutInit(xbe, n);
@@ -167,42 +167,35 @@ int main(int argc, char **argv)
     check((size % (size_t)host_page) == 0,
           "mapped size is a whole number of host pages", NULL);
 
-    /* 3. The wrap. Write through the base, read through each mirror: the
-     *    26-bit bus means every mirror is the same physical memory. */
+    /* 3. No wrap. Write through the base, then read the same offset in each
+     *    RAM-sized slice above RAM: the arena is storage of its own, so
+     *    nothing there holds the byte, and above the arena nothing is mapped.
+     *    The image's second view at the arena's top does show RAM again, by
+     *    design, and is left out. */
     unsigned char *p = (unsigned char *)base;
     const size_t probe = 0x70000;
-    fprintf(stderr, "[base=%p size=0x%zx probe=0x%zx addr=%p]\n",
-            base, size, probe, (void *)(p + probe));          /* the address the comment cites */
     if (probe < size) {
+        int aliased = 0, mapped_above = 0, checked = 0;
         p[probe] = 0x5A;
-        int aliased = 0, checked = 0, unmapped = 0;
         for (int m = 1; m <= XBOX_NUM_MIRRORS; m++) {
-            unsigned char *mp = p + (size_t)m * size + probe;
-            checked++;
-            /* Ask before touching. A mirror the layout could not place is not
-             * mapped at all, and dereferencing it would abort this test with a
-             * signal instead of reporting which mirrors are missing. */
+            uint64_t guest = (uint64_t)m * size + probe;
             unsigned char got = 0;
-            if (!read_byte_in_child(mp, &got)) { unmapped++; continue; }
-            if (got == 0x5A) aliased++;
+            if (guest >= g_xbox_image_phys && guest < g_xbox_arena_top)
+                continue;
+            checked++;
+            if (!read_byte_in_child(p + guest, &got))
+                continue;
+            if (got == 0x5A)
+                aliased++;
+            if (guest >= g_xbox_arena_top)
+                mapped_above++;
         }
         char detail[128];
-        snprintf(detail, sizeof detail,
-                 "%d of %d aliased, %d never mapped", aliased, checked, unmapped);
-        check(aliased == checked, "every mirror aliases the base page", detail);
-
-        /* And the other direction: a write through a mirror is visible at the
-         * base, which is what a title's out-of-range write actually does. */
-        unsigned char *m1 = p + size + probe;
-        unsigned char ignored = 0;
-        if (read_byte_in_child(m1, &ignored)) {
-            *m1 = 0xA5;
-            check(p[probe] == 0xA5, "a write through mirror 1 reaches the base",
-                  "mirror is a separate copy, not an alias");
-        } else {
-            check(0, "a write through mirror 1 reaches the base",
-                  "mirror 1 is not accessible");
-        }
+        snprintf(detail, sizeof detail, "%d of %d slices aliased", aliased, checked);
+        check(aliased == 0, "nothing above RAM aliases the base page", detail);
+        snprintf(detail, sizeof detail, "%d slices above 0x%08X mapped",
+                 mapped_above, g_xbox_arena_top);
+        check(mapped_above == 0, "above the arena nothing is mapped", detail);
     } else {
         check(0, "mapped region covers the 0x70000 probe", "region too small");
     }

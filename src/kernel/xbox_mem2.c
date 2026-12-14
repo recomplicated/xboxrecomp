@@ -21,9 +21,9 @@
  * the number, where a title following the window rule looks. So a number at
  * or above 64 MB is the guest address of the same value.
  *
- * Freed memory is always given back (as under RECOMP_HEAP_RECLAIM), the RAM
- * mirrors are off unless RECOMP_MIRRORS=1, and the contiguous window is
- * filled from the top unless RECOMP_CONTIG_TOP_DOWN=0. The hooks in the
+ * Freed memory is always given back (as under RECOMP_HEAP_RECLAIM), there are
+ * no RAM mirrors, and the contiguous window is filled from the top unless
+ * RECOMP_CONTIG_TOP_DOWN=0. The hooks in the
  * layout and device files are marked "mem2".
  *
  * docs/technical/memory-experiment.md has the background and the findings.
@@ -49,12 +49,6 @@ static void *g_image_window_view;    /* and at 0x80000000 + those */
 #define MEM2_PAGE   4096u
 #define MEM2_PAGES  (XBOX_CONTIG_SIZE / MEM2_PAGE)
 static uint8_t g_contig_ever[MEM2_PAGES];
-
-int xbox_mem2_mirrors_on(void)
-{
-    const char *e = getenv("RECOMP_MIRRORS");
-    return e && e[0] == '1';
-}
 
 int xbox_mem2_place(void *ram, size_t ram_size, void *mapping,
                     xbox_mem2_map_fn map_view, xbox_mem2_commit_fn commit_at)

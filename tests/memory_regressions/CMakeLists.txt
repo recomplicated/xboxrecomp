@@ -16,4 +16,3 @@ add_test(NAME memory_regressions_default COMMAND memory_regressions_test default
 add_test(NAME memory_regressions_bottom_up COMMAND memory_regressions_test bottom-up ${XBE})
 add_test(NAME memory_regressions_ext_vma COMMAND memory_regressions_test ext-vma ${XBE})
 add_test(NAME memory_regressions_ext_vma_128 COMMAND memory_regressions_test ext-vma-128 ${XBE})
-add_test(NAME memory_regressions_ext_vma_mirrors COMMAND memory_regressions_test ext-vma-mirrors ${XBE})

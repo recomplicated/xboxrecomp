@@ -70,23 +70,15 @@ void xbox_SetMapSize(size_t bytes)
     g_xbox_map_size = bytes;
 }
 
-/* File mapping handle for the Xbox memory region.
- * Using CreateFileMapping + MapViewOfFileEx allows mirror views to alias
- * the same physical pages as the base region, so writes to mirror addresses
- * (which wrap modulo 64 MB on real Xbox hardware) correctly modify the
- * underlying data. */
+/* File mapping handle for the Xbox memory region: a section, so RAM can be
+ * mapped a second time (the tiled aperture, the image's views in the
+ * arena). */
 static HANDLE g_mapping_handle = NULL;
 
-/* Mirror view pointers for cleanup */
-static void *g_mirror_views[XBOX_NUM_MIRRORS] = {0};
-
-/* The base view and its 28 mirrors occupy one contiguous span. Reserving that
- * span up front is what makes the mirrors placeable at all: each one sits at
- * base + N * 64 MB, and on a host that chose the base for us, those addresses
- * run through whatever the loader already owns. Placing them one at a time
- * means ~3 of 28 collide, and *which* three changes with ASLR. Claiming the
- * whole range first, then carving views out of ground we hold, removes the
- * question. */
+/* POSIX: RAM and the guest range above it, up to where the RAM mirrors once
+ * ended (XBOX_NUM_MIRRORS slices of the RAM size), reserved as one span. The
+ * arena and the RECOMP_EXT_VMA tracker are carved out of ground we hold,
+ * rather than placed at addresses the loader may already own. */
 static void *g_span_base = NULL;
 static size_t g_span_size = 0;
 /* POSIX, RECOMP_EXT_VMA only: the span holds the whole 4 GB guest window, and
@@ -2747,15 +2739,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
     g_memory_size = g_xbox_total_ram;
 
     /*
-     * Create a file mapping backed by the page file.
-     *
-     * Using file mapping instead of VirtualAlloc allows us to map the same
-     * physical pages at multiple virtual addresses via MapViewOfFileEx.
-     * This is critical for the Xbox RAM mirror: the Xbox memory controller
-     * uses a 26-bit address bus, so ALL addresses wrap modulo 64 MB.
-     * Code that writes to address 0x20000448 is really writing to 0x00000448.
-     * With file mapping views, we create aliased mappings at 64 MB intervals
-     * that all point to the same physical memory.
+     * Create a file mapping backed by the page file, so the same pages can be
+     * mapped at more than one address (MapViewOfFileEx): the tiled aperture
+     * and the image's views in the arena show RAM again.
      */
     g_mapping_handle = CreateFileMappingA(
         INVALID_HANDLE_VALUE,   /* page file backed */
@@ -3614,110 +3600,43 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
             XBOX_HEAP_BASE, XBOX_HEAP_TOP);
 
     /*
-     * Map mirror views of the 64 MB region.
-     *
-     * On retail Xbox, physical RAM wraps at 64 MB due to the 26-bit
-     * address bus. Address 0x04070000 reads the same data as 0x00070000.
-     * The RenderWare engine's memory walker crosses 64 MB and accesses
-     * mirrored data for an extended walk covering 256+ MB of virtual
-     * addresses. Game init code also writes large data structures past
-     * 64 MB that on real hardware wrap into physical RAM.
-     *
-     * We map additional views of the SAME file mapping section at 64 MB
-     * intervals. All views alias the same physical pages, so reads and
-     * writes at any mirror address correctly access the base data.
+     * Hold the guest range above the arena, up to where the old RAM mirrors
+     * ended, as no-access address space, so nothing else in the process is
+     * placed where a title's stray pointer would then find host memory. The
+     * console has no RAM mirrors in virtual address space: what lies above
+     * its RAM is ordinary virtual memory (kernel lab v8), which the arena
+     * models. Not needed when a span or the RECOMP_EXT_VMA tracker holds it.
+     * Slices that would overlap the tiled aperture, the contiguous window or
+     * the device apertures (a 128 MB map) are left to those.
      */
-    {
-        int mirrors_ok = 0;
-        /* The tiled aperture is a specific architectural alias -- physical RAM
-         * a second time at 0xF0000000, which is where titles render -- while
-         * these mirrors are a generic emulation of the address wrap. When the
-         * mapped size is large enough that a mirror would cover 0xF0000000,
-         * the mirror wins the address and the tiled mapping fails with
-         * ERROR_INVALID_ADDRESS; Half-Life 2 then faults on its first surface
-         * write. The specific alias is worth more than one wrap mirror, so
-         * skip any that would overlap it.
-         *
-         * Guest addresses, not host: mirror m covers guest
-         * (m + 1) * g_memory_size. */
+    if (!g_span_base && !getenv("RECOMP_EXT_VMA")) {
         uint64_t tiled_lo = XBOX_TILED_BASE;
         uint64_t tiled_hi = tiled_lo + xbox_TiledApertureSize();
 
         for (int m = 0; m < XBOX_NUM_MIRRORS; m++) {
-            uintptr_t mirror_base = (uintptr_t)g_memory_base +
-                                    (uintptr_t)(m + 1) * g_memory_size;
             uint64_t guest_lo = (uint64_t)(m + 1) * g_memory_size;
             uint64_t guest_hi = guest_lo + g_memory_size;
 
-            if (guest_lo < tiled_hi && tiled_lo < guest_hi) {
-                fprintf(stderr, "  Mirror %d: skipped, overlaps the tiled"
-                                " aperture at 0x%08X\n",
-                        m + 1, (unsigned)XBOX_TILED_BASE);
-                continue;
-            }
-            /* The same goes for the contiguous window and the device
-             * apertures, which are mapped above, before the mirrors. With
-             * 128 MB (devkit) the 16th mirror lands on 0x80000000 exactly. */
-            if (guest_lo < (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE
-                    && XBOX_CONTIG_BASE < guest_hi) {
-                fprintf(stderr, "  Mirror %d: skipped, overlaps the contiguous"
-                                " window at 0x%08X\n",
-                        m + 1, (unsigned)XBOX_CONTIG_BASE);
-                continue;
-            }
-            if (guest_lo < (uint64_t)XBOX_FLASH_BASE + XBOX_FLASH_SIZE
-                    && XBOX_NV2A_BASE < guest_hi) {
-                fprintf(stderr, "  Mirror %d: skipped, overlaps the device"
-                                " apertures at 0x%08X\n",
-                        m + 1, (unsigned)XBOX_NV2A_BASE);
-                continue;
-            }
-            /* mem2: the arena has the first slices, and the rest are off
-             * unless asked for */
             if (guest_lo < g_xbox_arena_top)
                 continue;
-            if (!xbox_mem2_mirrors_on()) {
-                if (!g_span_base && !getenv("RECOMP_EXT_VMA"))
-                    VirtualAlloc((LPVOID)mirror_base, g_memory_size,
-                                 MEM_RESERVE, PAGE_NOACCESS);
+            if ((guest_lo < tiled_hi && tiled_lo < guest_hi) ||
+                (guest_lo < (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE &&
+                 XBOX_CONTIG_BASE < guest_hi) ||
+                (guest_lo < (uint64_t)XBOX_FLASH_BASE + XBOX_FLASH_SIZE &&
+                 XBOX_NV2A_BASE < guest_hi))
                 continue;
-            }
-            /* Inside the reservation this hands back the slice we are about
-             * to use; outside it (no reservation) this is a no-op on an
-             * address we never held. When the span holds the whole window
-             * (RECOMP_EXT_VMA), layout_map_view releases the slice itself:
-             * freeing it here too would unmap it twice, and the second
-             * munmap could take out another thread's mapping in the gap. */
-            if (g_span_base && !g_span_whole_window)
-                VirtualFree((LPVOID)mirror_base, g_memory_size, MEM_RELEASE);
-            g_mirror_views[m] = layout_map_view(g_mapping_handle,
-                                                g_memory_size,
-                                                (LPVOID)mirror_base);
-            if (g_mirror_views[m]) {
-                mirrors_ok++;
-            } else {
-                fprintf(stderr, "  Mirror %d: FAILED at %p (error %lu)\n",
-                        m + 1, (void *)mirror_base, GetLastError());
-            }
+            VirtualAlloc((LPVOID)((uintptr_t)g_memory_base + (uintptr_t)guest_lo),
+                         g_memory_size, MEM_RESERVE, PAGE_NOACCESS);
         }
-        fprintf(stderr, "  RAM mirror: %d/%d views mapped (covers %d MB)\n",
-                mirrors_ok, XBOX_NUM_MIRRORS,
-                (int)((mirrors_ok + 1) * g_memory_size / (1024 * 1024)));
     }
 
-    /* Guest address space above the mirrors, for titles that ask for a specific
+    /* Guest address space above the arena, for titles that ask for a specific
      * high address. RECOMP_EXT_VMA; a no-op without it. Straight after the
-     * mirrors, while a fixed host address is still likely to be free. */
+     * hold above, while a fixed host address is still likely to be free. */
     {
-        uint64_t mirror_top = (uint64_t)g_memory_size * (1u + XBOX_NUM_MIRRORS);
-        uint64_t mirror_lo = g_memory_size;
-        uint64_t ext;
+        uint64_t lo = g_xbox_arena_top;
+        uint64_t ext = ext_vma_span(lo);
         size_t held = 0;
-
-        mirror_lo = g_xbox_arena_top;   /* mem2: the tracker starts above the arena */
-        if (!xbox_mem2_mirrors_on())
-            mirror_top = mirror_lo;
-        ext = ext_vma_span(mirror_top);
 
         /* The range is the title's, as on the console, where nothing else
          * lives in its address space. On Windows the 4 GB placeholder window
@@ -3727,7 +3646,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          * it and is released for guest_vmem's own fixed reservation. Nothing
          * happens here with the switch off. */
         if (ext) {
-            uintptr_t host = (uintptr_t)(mirror_top + (uint64_t)g_memory_offset);
+            uintptr_t host = (uintptr_t)(lo + (uint64_t)g_memory_offset);
 #if defined(_WIN32)
             if (win_in_window(host, (size_t)ext)) {
                 win_split_placeholder(host, (size_t)ext);
@@ -3744,7 +3663,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                 VirtualFree((LPVOID)host, (SIZE_T)ext, MEM_RELEASE);
 #endif
         }
-        guest_vmem_init(g_memory_offset, mirror_lo, mirror_top, held);
+        guest_vmem_init(g_memory_offset, lo, held);
     }
 
     /*
@@ -3847,35 +3766,6 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
     return TRUE;
 }
 
-/*
- * Make every RAM mirror read-only, for finding writes that reach low memory
- * through an alias.
- *
- * Xbox RAM is visible at 28 virtual addresses that alias the same pages, so a
- * store to 0x04000004 changes Xbox VA 4 without ever touching VA 4. Both a
- * page-protection watchpoint and a DR0 hardware watchpoint on VA 4 therefore
- * report nothing while the memory demonstrably changes -- which is exactly
- * what happened chasing Halo's fs:[4] corruption.
- *
- * Debug aid, not part of normal startup: a title that legitimately writes
- * through a mirror will fault here too, and the fault address names the alias
- * and the code.
- */
-void xbox_ProtectMirrorsForDebug(void)
-{
-    int n = 0;
-    for (int m = 0; m < XBOX_NUM_MIRRORS; m++) {
-        DWORD old;
-        if (g_mirror_views[m] &&
-            VirtualProtect(g_mirror_views[m], g_memory_size,
-                           PAGE_READONLY, &old)) {
-            n++;
-        }
-    }
-    fprintf(stderr, "  Mirrors: %d/%d made read-only (debug)\n",
-            n, XBOX_NUM_MIRRORS);
-}
-
 void xbox_MemoryLayoutShutdown(void)
 {
     if (g_kernel_memory) {
@@ -3899,13 +3789,6 @@ void xbox_MemoryLayoutShutdown(void)
         g_nv2a_memory = NULL;
     }
     xbox_mem2_shutdown();
-    /* Unmap mirror views first */
-    for (int m = 0; m < XBOX_NUM_MIRRORS; m++) {
-        if (g_mirror_views[m]) {
-            UnmapViewOfFile(g_mirror_views[m]);
-            g_mirror_views[m] = NULL;
-        }
-    }
     /* Unmap base view */
     if (g_memory_base) {
         UnmapViewOfFile(g_memory_base);
@@ -4906,40 +4789,11 @@ int xbox_PhysRamNamedAt(uint32_t pa)
     return named;
 }
 
-/* A heap page's physical number in the first RAM mirror.
- *
- * The record above cannot settle one case: a live heap block the title named
- * and a live window buffer on the same physical numbers. Whichever copy the
- * APU picks, one of the two plays the other's bytes. In Def Jam: Fight for NY
- * the music stream is a window buffer; a string table 21 KB larger (a
- * translation) moved a named heap page over its numbers, and the stream read
- * RAM for those pages: about 1,300 one-slice gaps a minute in the opening
- * scene, heard as crackling.
- *
- * So the heap is not given those numbers at all. A heap page below 64 MB is
- * named va + the RAM size, which is where the first mirror shows the same
- * bytes; the console's memory controller wraps such an address back onto the
- * page too. The window keeps every number below 64 MB to itself, and each
- * device reads the right copy without a guess: the APU and the OHCI wrap the
- * alias (mcpx_apu_phys, bus_resolve), and the NV2A executor, finding it above
- * the window's high-water mark, reads it as a guest address in the mirror. The
- * OHCI cannot read it there: its bounds check admits RAM only below the mapped
- * size, so without the wrap XAPI's pad report buffer (a heap block) got no
- * reports and Splinter Cell's pad was dead from the first menu. With no
- * first mirror (a map too large for one) or RECOMP_PHYS_RAM_ALIAS=0 the name
- * is the identity and the record above decides, as before. */
+/* A heap page's physical number in the first RAM mirror: there is no mirror,
+ * so no alias. Goes with its callers' classic paths. */
 uint32_t xbox_PhysRamAlias(void)
 {
-    static int alias = -1;
-    if (alias < 0) {
-        const char *e = getenv("RECOMP_PHYS_RAM_ALIAS");
-        alias = (e && e[0] == '0' && !e[1]) ? 0 : 1;
-        if (alias)
-            fprintf(stderr, "  Physical names: heap pages below 64 MB alias"
-                            " into the first RAM mirror\n");
-    }
-    return alias && g_mirror_views[0] && g_memory_size >= XBOX_CONTIG_SIZE &&
-           g_memory_size <= 2u * XBOX_CONTIG_SIZE ? (uint32_t)g_memory_size : 0;
+    return 0;
 }
 
 uint32_t xbox_PhysRamName(uint32_t va)

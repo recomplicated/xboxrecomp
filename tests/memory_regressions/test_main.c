@@ -46,8 +46,6 @@
  *                 above the arena gets it, can commit inside it and use the
  *                 memory, and is told the truth when it asks.
  *   ext-vma-128   The same switch on a 128 MB map.
- *   ext-vma-mirrors RECOMP_EXT_VMA=1 with RECOMP_MIRRORS=1: an address inside
- *                 the mirrors is refused.
  */
 #include "kernel.h"
 #include "xbox_memory_layout.h"
@@ -214,8 +212,7 @@ int main(int argc, char **argv)
     const char *mode = argc > 1 ? argv[1] : "default";
     const char *path = argc > 2 ? argv[2] : "tools/conformance/test.xbe";
     int ext128 = !strcmp(mode, "ext-vma-128");
-    int mirrors = !strcmp(mode, "ext-vma-mirrors");
-    int ext = ext128 || mirrors || !strcmp(mode, "ext-vma");
+    int ext = ext128 || !strcmp(mode, "ext-vma");
     int bottom = !strcmp(mode, "bottom-up");
     /* The reuse checks run where the heap's addresses are known. */
     int reclaim = !ext;
@@ -230,8 +227,6 @@ int main(int argc, char **argv)
         printf("unknown mode '%s'\n", mode);
         return 2;
     }
-    if (mirrors)
-        set_env("RECOMP_MIRRORS", "1");
     if (bottom)
         set_env("RECOMP_CONTIG_TOP_DOWN", "0");
     if (ext)
@@ -610,21 +605,12 @@ int main(int argc, char **argv)
             snprintf(d, sizeof d, "status 0x%08X", st);
             check(st == 0xC0000018u, "reserving it again is STATUS_CONFLICTING_ADDRESSES", d);
 
-            /* An address inside the mirrors would alias live memory. */
+            /* Where a RAM mirror used to be is ordinary address space. */
             base = 0x10000000u; size = 0x100000;
             st = nt_alloc_at(&base, &size, 0x2000);
             snprintf(d, sizeof d, "status 0x%08X, base 0x%08X", st, base);
-            if (!mirrors) {
-                /* With no mirror there it is ordinary address space. */
-                check(st == 0 && base == 0x10000000u,
-                      "where a mirror used to be, a reservation is granted", d);
-            } else {
-                check(st == 0xC0000018u, "an address inside the mirrors is refused", d);
-                st = nt_query(0x10000000u, mbi);
-                snprintf(d, sizeof d, "state 0x%X", mbi[4]);
-                check(st == 0 && mbi[4] == 0x2000,
-                      "query: the mirrors read as reserved, so a scanner moves on", d);
-            }
+            check(st == 0 && base == 0x10000000u,
+                  "where a mirror used to be, a reservation is granted", d);
 
             /* base = 0 still comes from the heap. */
             st = nt_alloc(0x10000, &base);

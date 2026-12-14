@@ -1,5 +1,5 @@
 #pragma once
-/* Page tracker for guest address space above the RAM mirrors.
+/* Page tracker for guest address space above the arena (memory model 2).
  *
  * The heap (xbox_HeapAlloc, xbox_ReserveAlloc) hands out addresses inside the
  * mapped range and never honours a caller-supplied base: it gives whatever its
@@ -8,16 +8,15 @@
  * real answer -- the address, or a failure status its own retry logic can act
  * on -- not a different address substituted in.
  *
- * This tracks state per 4 KiB page from the top of the RAM mirrors to the top
- * of user address space, backed by host memory reserved when the layout comes
+ * This tracks state per 4 KiB page from the top of the arena to the top of
+ * user address space, backed by host memory reserved when the layout comes
  * up and committed only where a title commits.
  *
  * Opt-in, RECOMP_EXT_VMA=1. Without it nothing here is initialised and every
  * function answers "not mine" (returns 0), so the bridge behaves as before.
  *
- * Everything below g_memory_size (RAM, or the mapped size when a title asked
- * for one) is not this file's business. What lies between there and the top of
- * the mirrors aliases low memory, and is refused or reported reserved.
+ * Everything below the arena's top (RAM and the arena) is not this file's
+ * business.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -26,21 +25,19 @@
  * Xbox user mode ends at 0x7FFEFFFF; the kernel and system reserve the rest. */
 #define GUEST_VMEM_TOP 0x7FFE0000u
 
-/* Called by xbox_MemoryLayoutInit once the mirrors are mapped. `offset` is
- * host address minus guest address; the mirrors occupy [mirror_lo, mirror_top).
- * Does nothing unless RECOMP_EXT_VMA is set, or when the mirrors already reach
- * the top of user space (a 128 MB map), where there is nothing above them to
- * track. `held`: bytes at the start of the range the caller already reserved
- * for the tracker (MEM_RESERVE), or 0 to have it reserve what the host has free.
- * Returns 1 when the tracker is live. */
-int guest_vmem_init(ptrdiff_t offset, uint64_t mirror_lo, uint64_t mirror_top, size_t held);
+/* Called by xbox_MemoryLayoutInit once the arena is placed. `offset` is host
+ * address minus guest address; the tracker starts at `lo`, the arena's top.
+ * Does nothing unless RECOMP_EXT_VMA is set. `held`: bytes at the start of the
+ * range the caller already reserved for the tracker (MEM_RESERVE), or 0 to have
+ * it reserve what the host has free. Returns 1 when the tracker is live. */
+int guest_vmem_init(ptrdiff_t offset, uint64_t lo, size_t held);
 void guest_vmem_shutdown(void);
 
 /* True once guest_vmem_init has succeeded. */
 int guest_vmem_active(void);
 
 /* Each returns 0 when the request is not the tracker's (it is not live, or the
- * address is below the mirrors' start), in which case the caller carries on
+ * address is below the arena's top), in which case the caller carries on
  * with its own path. Otherwise they return 1 with *status set. */
 int guest_vmem_allocate(uint32_t *base, uint32_t *size, uint32_t alloc_type,
                         uint32_t protect, uint32_t *status);

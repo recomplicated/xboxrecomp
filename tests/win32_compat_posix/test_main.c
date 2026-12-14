@@ -10,7 +10,7 @@
  *   1. refusal      a fixed request over a live mapping fails, and the bytes
  *                   that were there survive it
  *   2. aliasing     two views of one CreateFileMapping are the same memory,
- *                   which is what the 28 RAM mirror views are built on
+ *                   which is what the tiled aperture is built on
  *   3. no residue   a fixed view that fails after the range was claimed gives
  *                   the range back, so the same address can be mapped again
  *   4. release      UnmapViewOfFile and VirtualFree(MEM_RELEASE) free the
