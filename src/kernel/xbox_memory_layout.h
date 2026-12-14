@@ -171,8 +171,8 @@ void *xbox_GetMemoryBase(void);
  * Returns 0 if memory is mapped at original Xbox addresses (ideal case).
  */
 ptrdiff_t xbox_GetMemoryOffset(void);
-/* Bytes of guest address space mapped, for bounds-checking a guest pointer
- * that came out of guest memory rather than from this side. */
+/* Bytes mapped at guest 0 (RAM), 0 before the layout: for bounds-checking a
+ * guest pointer that came out of guest memory rather than from this side. */
 size_t xbox_GetMappedSize(void);
 
 /* Trapped hardware registers (APU, AC'97 bus master, USB OHCI). A title's
@@ -415,6 +415,9 @@ extern RECOMP_TLS uint32_t g_fs_base;
  * title writes a surface through the tiled address and reads it back through
  * the window. */
 #define XBOX_TILED_BASE     0xF0000000u
+/* As large as the window it shows: 64 MB, well below the NV2A registers at
+ * 0xFD000000. */
+#define XBOX_TILED_SIZE     XBOX_CONTIG_SIZE
 
 /**
  * Allocate from the Xbox heap. Returns an Xbox VA, or 0 on failure.

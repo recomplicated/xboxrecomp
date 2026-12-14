@@ -52,7 +52,6 @@
 #define SECTHDR_SIZE        56
 
 static void *g_memory_base = NULL;
-static size_t g_memory_size = 0;
 static ptrdiff_t g_memory_offset = 0;  /* actual_base - XBOX_BASE_ADDRESS */
 
 /* Actual mapped RAM for this run; see the header. Default retail 64 MB. */
@@ -379,36 +378,11 @@ static void *win_reserve_guest_window(HANDLE mapping, size_t ram_size)
     return NULL;
 }
 #endif /* _WIN32 */
-/* How much of the tiled aperture can exist.
- *
- * Two ceilings, both below the mapped RAM size once that is large:
- *
- *   - it starts at 0xF0000000 in a 32-bit guest address space, so it can
- *     never reach past 0x100000000; and
- *   - the NV2A register aperture sits at 0xFD000000, which is where the
- *     window really ends on hardware.
- *
- * Asking for the full RAM size overlapped both and MapViewOfFileEx failed
- * with ERROR_INVALID_ADDRESS -- a warning at startup and then a fault on the
- * title's first surface write, with nothing connecting the two. */
-/* How much guest address space is mapped.
- *
- * For anything that dereferences an address it read out of guest memory --
- * a descriptor pointer a device model follows, say. Those are attacker-ish
- * input in the only sense that matters here: the title can leave one
- * uninitialised, and 0xCCCCCCCC dereferenced is a crash in the runtime
- * rather than a fault the title would have taken. */
+/* Bytes of guest address space mapped at guest 0 (RAM), for bounds-checking
+ * a guest pointer that came out of guest memory. 0 before the layout. */
 size_t xbox_GetMappedSize(void)
 {
-    return g_memory_size;
-}
-
-static size_t xbox_TiledApertureSize(void)
-{
-    uint64_t end = XBOX_NV2A_BASE < 0x100000000ULL
-                 ? XBOX_NV2A_BASE : 0x100000000ULL;
-    size_t max = (size_t)(end - XBOX_TILED_BASE);
-    return g_memory_size < max ? g_memory_size : max;
+    return g_memory_base ? g_xbox_total_ram : 0;
 }
 
 static HANDLE g_nv2a_ack_thread = NULL;
@@ -1029,7 +1003,7 @@ static int fence_readable(uint32_t va, uint32_t bytes)
     if (g_memory_base == NULL || va < XBOX_FS_BASE)
         return 0;
     /* The contiguous window is mapped separately and sits far above the main
-     * range, so a size check against g_memory_size rejects it. The fence a
+     * range, so a size check against the RAM size rejects it. The fence a
      * title waits on is exactly the kind of block that lives there --
      * MmAllocateContiguousMemory is where a GPU-written semaphore comes
      * from -- so a chain ending in that window has to be followed, not
@@ -1039,7 +1013,7 @@ static int fence_readable(uint32_t va, uint32_t bytes)
         return g_contig_memory != NULL;
     if (xbox_mem2_arena_has(va, bytes))
         return 1;
-    return (size_t)va + bytes <= g_memory_size;
+    return (size_t)va + bytes <= g_xbox_total_ram;
 }
 
 static int s_nv2a_trace = 0;
@@ -1091,7 +1065,7 @@ static void framebuffer_probe_tick(void)
     if (last_ms && (now - last_ms) < 1000)
         return;
     last_ms = now;
-    if ((size_t)s_fb_va + s_fb_pitch * s_fb_height > g_memory_size)
+    if ((size_t)s_fb_va + s_fb_pitch * s_fb_height > g_xbox_total_ram)
         return;
     p = (const uint32_t *)((uintptr_t)s_fb_va + g_memory_offset);
     n = (s_fb_pitch * s_fb_height) / 4;
@@ -2081,7 +2055,7 @@ static unsigned  s_watchdog_secs;
 static int peek_readable(uint32_t va)
 {
     struct { const void *mapped; uint32_t base; uint64_t size; } win[] = {
-        { g_memory_base,   XBOX_BASE_ADDRESS, (uint64_t)g_memory_size },
+        { g_memory_base,   XBOX_BASE_ADDRESS, (uint64_t)g_xbox_total_ram },
         { g_memory_base,   g_xbox_arena_base,                 /* arena */
           (uint64_t)g_xbox_heap_top - g_xbox_arena_base },
         { g_contig_memory, XBOX_CONTIG_BASE,  XBOX_CONTIG_SIZE },
@@ -2730,7 +2704,6 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
     /* Map the full Xbox address space (covers all sections + stack + heap).
      * Size is runtime-configurable: retail 64 MB, devkit debug builds 128 MB. */
     /* RAM only: the arena above it is storage of its own (xbox_mem2.c). */
-    g_memory_size = g_xbox_total_ram;
 
     /*
      * Create a file mapping backed by the page file, so the same pages can be
@@ -2742,7 +2715,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         NULL,                   /* default security */
         PAGE_READWRITE,         /* read-write access */
         0,                      /* high DWORD of size */
-        (DWORD)g_memory_size,   /* low DWORD of size (64 MB) */
+        (DWORD)g_xbox_total_ram, /* low DWORD of size */
         NULL                    /* unnamed mapping */
     );
     if (!g_mapping_handle) {
@@ -2784,7 +2757,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          * size fails with ERROR_INVALID_PARAMETER. */
         if (getenv("RECOMP_WIN_PLACEHOLDER"))
             g_memory_base = win_reserve_guest_window(g_mapping_handle,
-                                                     g_memory_size);
+                                                     g_xbox_total_ram);
 #else
         /* Reserve base + mirrors as one range, and map the base at its head.
          * VirtualFree releases just the slice about to be used, so each view
@@ -2800,7 +2773,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          * above 4 GB, which is why Half-Life 2 (768 MB) never saw it. Doing
          * this on Windows needs placeholder reservations (VirtualAlloc2),
          * which is what RECOMP_WIN_PLACEHOLDER above does. */
-        g_span_size = g_memory_size * (size_t)(1 + XBOX_NUM_MIRRORS);
+        g_span_size = g_xbox_total_ram * (size_t)(1 + XBOX_NUM_MIRRORS);
         /* Stop below the contiguous window: at 128 MB the span would
          * otherwise run to 0xE8000000 and hold 0x80000000 against it. */
         if (g_span_size > XBOX_CONTIG_BASE)
@@ -2819,10 +2792,10 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         }
         g_span_base = VirtualAlloc(NULL, g_span_size, MEM_RESERVE, PAGE_NOACCESS);
         if (g_span_base) {
-            VirtualFree(g_span_base, g_memory_size, MEM_RELEASE);
+            VirtualFree(g_span_base, g_xbox_total_ram, MEM_RELEASE);
             g_memory_base = MapViewOfFileEx(g_mapping_handle,
                                             FILE_MAP_ALL_ACCESS, 0, 0,
-                                            g_memory_size, g_span_base);
+                                            g_xbox_total_ram, g_span_base);
             if (!g_memory_base) {
                 VirtualFree(g_span_base, g_span_size, MEM_RELEASE);
                 g_span_base = NULL;
@@ -2841,7 +2814,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                 g_mapping_handle,
                 FILE_MAP_ALL_ACCESS,
                 0, 0,           /* offset into mapping */
-                g_memory_size,  /* size */
+                g_xbox_total_ram,  /* size */
                 hint            /* desired base address */
             );
             if (g_memory_base) {
@@ -2858,7 +2831,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
 
     if (!g_memory_base) {
         fprintf(stderr, "xbox_MemoryLayoutInit: failed to map base view (%zu KB)\n",
-                g_memory_size / 1024);
+                g_xbox_total_ram / 1024);
         CloseHandle(g_mapping_handle);
         g_mapping_handle = NULL;
         return FALSE;
@@ -2936,10 +2909,10 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
 
     if (g_memory_offset == 0) {
         fprintf(stderr, "xbox_MemoryLayoutInit: mapped %zu KB at 0x%08X (original Xbox address)\n",
-                g_memory_size / 1024, XBOX_MAP_START);
+                g_xbox_total_ram / 1024, XBOX_MAP_START);
     } else {
         fprintf(stderr, "xbox_MemoryLayoutInit: mapped %zu KB at 0x%p (offset %+td from Xbox base)\n",
-                g_memory_size / 1024, g_memory_base, g_memory_offset);
+                g_xbox_total_ram / 1024, g_memory_base, g_memory_offset);
     }
 
     /*
@@ -3108,7 +3081,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      * sets g_xbox_image_hi, the end of the image's second view -- and before
      * anything below writes the scratch structures, the stack or the heap.
      */
-    if (!xbox_mem2_place(g_memory_base, g_memory_size, g_mapping_handle,
+    if (!xbox_mem2_place(g_memory_base, g_xbox_total_ram, g_mapping_handle,
                          (xbox_mem2_map_fn)layout_map_view, layout_commit_at))
         return FALSE;
     xbox_heap_reset_base();
@@ -3605,11 +3578,11 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      */
     if (!g_span_base && !getenv("RECOMP_EXT_VMA")) {
         uint64_t tiled_lo = XBOX_TILED_BASE;
-        uint64_t tiled_hi = tiled_lo + xbox_TiledApertureSize();
+        uint64_t tiled_hi = tiled_lo + XBOX_TILED_SIZE;
 
         for (int m = 0; m < XBOX_NUM_MIRRORS; m++) {
-            uint64_t guest_lo = (uint64_t)(m + 1) * g_memory_size;
-            uint64_t guest_hi = guest_lo + g_memory_size;
+            uint64_t guest_lo = (uint64_t)(m + 1) * g_xbox_total_ram;
+            uint64_t guest_hi = guest_lo + g_xbox_total_ram;
 
             if (guest_lo < g_xbox_arena_top)
                 continue;
@@ -3620,7 +3593,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                  XBOX_NV2A_BASE < guest_hi))
                 continue;
             VirtualAlloc((LPVOID)((uintptr_t)g_memory_base + (uintptr_t)guest_lo),
-                         g_memory_size, MEM_RESERVE, PAGE_NOACCESS);
+                         g_xbox_total_ram, MEM_RESERVE, PAGE_NOACCESS);
         }
     }
 
@@ -3675,7 +3648,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      */
     {
         uintptr_t tiled_native = XBOX_TILED_BASE + g_memory_offset;
-        size_t tiled_size = xbox_TiledApertureSize();
+        size_t tiled_size = XBOX_TILED_SIZE;
         /* A view of the CONTIGUOUS window, not of RAM.
          *
          * On hardware all three -- physical P, 0x80000000+P and 0xF0000000+P
@@ -3695,8 +3668,6 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          * texture at 0x81C63000, and the sampler read zeros: 1.8 billion black
          * pixels rasterised, perfectly, from an empty texture.
          */
-        if (tiled_size > XBOX_CONTIG_SIZE)
-            tiled_size = XBOX_CONTIG_SIZE;
         g_tiled_view = g_contig_mapping
             ? layout_map_view(g_contig_mapping, tiled_size,
                               (LPVOID)tiled_native)
@@ -3787,7 +3758,6 @@ void xbox_MemoryLayoutShutdown(void)
     if (g_memory_base) {
         UnmapViewOfFile(g_memory_base);
         g_memory_base = NULL;
-        g_memory_size = 0;
     }
     /* The apertures. Left mapped, a second init cannot place them: the first
      * run still owns 0x80000000, 0xFD000000, 0xFE800000, 0xFF000000 and the
@@ -3849,8 +3819,8 @@ void xbox_MemoryLayoutShutdown(void)
 
 BOOL xbox_IsXboxAddress(uintptr_t address)
 {
-    return (address >= XBOX_BASE_ADDRESS &&
-            address < XBOX_BASE_ADDRESS + g_memory_size)
+    return (g_memory_base && address >= XBOX_BASE_ADDRESS &&
+            address < XBOX_BASE_ADDRESS + g_xbox_total_ram)
         || xbox_mem2_arena_has((uint32_t)address, 1);
 }
 
@@ -4510,9 +4480,7 @@ int xbox_ContiguousViews(void **window, void **tiled, size_t *tiled_bytes,
     *tiled = g_tiled_view;
     *tiled_bytes = 0;
     if (g_tiled_view) {
-        *tiled_bytes = xbox_TiledApertureSize();
-        if (*tiled_bytes > XBOX_CONTIG_SIZE)
-            *tiled_bytes = XBOX_CONTIG_SIZE;
+        *tiled_bytes = XBOX_TILED_SIZE;
     }
     *bytes = XBOX_CONTIG_SIZE;
     return 1;
