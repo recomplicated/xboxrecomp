@@ -31,11 +31,6 @@ int nv2a_batch_positions(uint32_t first, uint32_t count, float (*out)[4]);
  * of it. Any thread. */
 void nv2a_batch_report(void *to, uint64_t time, uint32_t pixels);
 
-/* Decode a whole texture to 0xAARRGGBB, row-major, width*height entries.
- * Handles every format the software back end can sample (swizzled, linear,
- * DXT). Returns 0 if the format is not supported. Executor's thread. */
-int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out);
-
 /* The executor's controls. */
 /* Where BACK_END_WRITE_SEMAPHORE_RELEASE (0x1D70) values land: the guest VA
  * of the semaphore the title reads GPU progress from (for XDK D3D, the

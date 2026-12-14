@@ -244,7 +244,7 @@ end). The [design](nv2a-backend-interface.md) says why. A back end gets:
 
 What it may ask of the toolkit is in `nv2a_backend_services.h`: among it
 `nv2a_batch_transform()`, which runs a batch's vertices through the title's
-program or the fixed function on the CPU, and `nv2a_backend_decode_texture`.
+program or the fixed function on the CPU.
 
 Every call but `memory_freed` comes from the executor's thread, one at a time.
 

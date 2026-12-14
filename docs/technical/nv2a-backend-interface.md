@@ -162,7 +162,7 @@ What a back end may ask of the toolkit, in `nv2a_backend_services.h`. No
 |---|---|
 | Guest memory: base, "is this range mapped", the page guard | `xbox_GetMemoryOffset`, `extern xbox_GuestMapped`, `guest_guard.h` |
 | CPU transform of a batch's vertices, positions before transform | `nv2a_batch_transform`, `nv2a_batch_positions` |
-| Texture decode, swizzle | `nv2a_backend_decode_texture`, `src/d3d/d3d8_swizzle.h` |
+| Swizzle | `src/d3d/d3d8_swizzle.h` |
 | Writing a visibility report | `nv2a_batch_report` |
 | A register's current value | `xbox_Nv2aRegPtr` |
 | Capture, performance counters, host time | `nv2a_capture.h`, `nv2a_perf.h`, `platform/host_time.h` |
@@ -372,7 +372,7 @@ dropped and counted (`Nv2aVkStats.dropped_by`), and the CPU path of a
 Vulkan draw, `nv2a_vk_cpu_vertices()` and `batch.vert`'s fixed-function
 placing are gone. The two services stay: the back-end tests' fixture and
 `nv2a-replay --mode transform` use them, and the Vulkan renderer no longer
-does.
+does. `nv2a_backend_decode_texture`, a service nothing called, is gone too.
 
 ## Not in this work
 

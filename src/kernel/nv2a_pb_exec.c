@@ -1062,36 +1062,6 @@ static void current_target(Nv2aTarget *t)
     t->aa_sy           = s_gpu.aa_sy > 1.5f ? 2 : 1;
 }
 
-static int sample_texture(uint32_t u, uint32_t v, uint32_t *argb);
-
-int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out)
-{
-    Texture saved = s_gpu.texs[0];
-    uint32_t x, y;
-    int ok = 1;
-
-    s_gpu.texs[0].offset = tex->offset;
-    s_gpu.texs[0].width  = tex->width;
-    s_gpu.texs[0].height = tex->height;
-    s_gpu.texs[0].pitch  = tex->pitch;
-    s_gpu.texs[0].color  = tex->color;
-    s_gpu.texs[0].addr_u = 3;
-    s_gpu.texs[0].addr_v = 3;
-    s_gpu.texs[0].palette = 0;          /* ponytail: no palettised formats */
-    s_gpu.texs[0].levels = 1;
-    s_gpu.texs[0].filter = 0;
-    s_gpu.texs[0].cube   = 0;
-    s_gpu.texs[0].valid  = 1;
-    for (y = 0; y < tex->height && ok; y++)
-        for (x = 0; x < tex->width; x++)
-            if (!sample_texture(x, y, &argb_out[(size_t)y * tex->width + x])) {
-                ok = 0;
-                break;
-            }
-    s_gpu.texs[0] = saved;
-    return ok;
-}
-
 /* Swizzled colour surfaces (SURFACE_FORMAT type 2, log2 width/height in bits
  * 16-19/24-27): render-to-texture. The pixel at (x, y) lives at the same
  * Morton offset a swizzled texture of that size uses, so the texture sampler
