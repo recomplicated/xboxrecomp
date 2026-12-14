@@ -368,7 +368,6 @@ int main(int argc, char **argv)
     }
     if (o.bmp || o.raw || o.expect || s_frames || watch_on())
         nv2a_pb_exec_set_capture(&s_hooks);
-    nv2a_pb_exec_on_flip(replay_on_flip);
     nv2a_perf_phase(NV2A_PERF_WORK);    /* RECOMP_PERF_LOG: there is no title */
     for (i = 0; i < o.repeat; i++) {
         double ms;

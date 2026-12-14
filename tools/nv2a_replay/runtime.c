@@ -132,9 +132,9 @@ static void shown_is(const HostFrame *f)
         g_shown_pitch = f->pitch;
     }
 }
-void xbox_HostFrameDone(const HostFrame *f) { shown_is(f); }
+/* Once per flip: the frames played so far. */
+void xbox_HostFrameDone(const HostFrame *f) { g_flips++; shown_is(f); }
 void xbox_HostFrameDrawing(const HostFrame *f) { shown_is(f); }
-void replay_on_flip(void) { g_flips++; }
 
 /* ---- time --------------------------------------------------------------- */
 

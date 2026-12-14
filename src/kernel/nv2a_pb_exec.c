@@ -4999,10 +4999,6 @@ static void tex_stage_method(uint32_t method, uint32_t param)
         record_tex_reg(method, param);
 }
 
-/* Called at each FLIP_STALL, for a tool that counts frames. */
-static void (*s_on_flip)(void);
-void nv2a_pb_exec_on_flip(void (*fn)(void)) { s_on_flip = fn; }
-
 /* RECOMP_FLIP_INTERVAL, the settings menu, or the title's own code while it
  * runs: every swap asks for this many vblanks, whatever the title pushed (0:
  * as asked; above 3 is ignored). It is written into the swap's software
@@ -5679,8 +5675,6 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         if (s_ftrace == 2)
             fprintf(stderr, "[FTRACE] FLIP_STALL presenting %08X (color now %08X)%c",
                     s_gpu.drawn_offset, s_gpu.color_offset, 10);
-        if (s_on_flip)
-            s_on_flip();
         {
         uint32_t done = s_gpu.drawn_offset ? s_gpu.drawn_offset : s_gpu.color_offset;
         uint32_t done_pitch = s_gpu.drawn_offset ? s_gpu.drawn_pitch : s_gpu.pitch;

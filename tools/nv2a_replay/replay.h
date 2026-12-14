@@ -20,8 +20,6 @@
 extern uint8_t *g_mem;                  /* 4 GB of guest addresses */
 extern uint32_t g_shown_va, g_shown_pitch;      /* the last flip's surface */
 extern uint32_t g_flips;
-void replay_on_flip(void);
-void nv2a_pb_exec_on_flip(void (*fn)(void));
 extern int g_vulkan;                    /* --mode vulkan */
 
 int replay_memory_init(void);
