@@ -22,15 +22,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <windows.h>
 
-#include "kernel.h"
-#include "guest_guard.h"
-#include "xbox_memory_layout.h"
-#include "nv2a_backend_batch.h"
-#include "nv2a_capture.h"
-#include "nv2a_perf.h"
-#include "platform/host_time.h"
-#include "../d3d/d3d8_swizzle.h"
+#include "nv2a_backend_services.h"
 #include "nv2a_vk.h"
 #include "nv2a_vk_api.h"
 #include "nv2a_vk_pipeline_cache.h"
@@ -40,7 +34,6 @@
 #include "nv2a_vk_vtx.h"
 #include "nv2a_vk_spirv.h"
 
-extern int xbox_GuestMapped(uint32_t va, uint32_t bytes);
 
 #define SLOTS_2D   8192u
 #define SLOTS_3D   512u
@@ -350,8 +343,8 @@ static void slow_end(int kind, double from)
 
 static uint8_t *guest(uint32_t va)
 {
-    if (g.window && va - XBOX_CONTIG_BASE < XBOX_CONTIG_SIZE)
-        return g.window + (va - XBOX_CONTIG_BASE);
+    if (g.window && va - GUEST_WINDOW_BASE < GUEST_WINDOW_SIZE)
+        return g.window + (va - GUEST_WINDOW_BASE);
     return (uint8_t *)xbox_GetMemoryOffset() + va;
 }
 
@@ -1074,11 +1067,7 @@ static uint64_t zeta_memory(const Zeta *z)
 /* And that may be written: not the title's image, nor a stack. */
 static int guest_writable(uint32_t va, uint64_t bytes)
 {
-    if (!guest_span_ok(va, bytes))
-        return 0;
-    if (g_xbox_image_hi && va < g_xbox_image_hi && va + bytes > g_xbox_image_lo)
-        return 0;
-    return !(va < XBOX_HEAP_BASE && va + bytes > XBOX_STACK_BASE);
+    return guest_span_ok(va, bytes) && nv2a_guest_writable(va, bytes);
 }
 
 /* ---- colour surfaces ---------------------------------------------------- */
@@ -1202,10 +1191,10 @@ static int overlaps(const Surface *s, uint32_t va, uint64_t bytes)
  * each flip. */
 static int tracked(const Surface *s)
 {
-    uint32_t at = s->va - XBOX_CONTIG_BASE;
+    uint32_t at = s->va - GUEST_WINDOW_BASE;
 
-    return g.mode == NV2A_VK_COPYBACK_TOUCH && at < XBOX_CONTIG_SIZE
-        && s->bytes <= XBOX_CONTIG_SIZE - at;
+    return g.mode == NV2A_VK_COPYBACK_TOUCH && at < GUEST_WINDOW_SIZE
+        && s->bytes <= GUEST_WINDOW_SIZE - at;
 }
 
 /* A page has the strictest guard of the surfaces on it. */
@@ -4981,9 +4970,9 @@ static const uint8_t *vertices_memory(const Nv2aVkVertices *v)
     uint32_t i;
 
     for (i = 0; i < v->ranges; i++)
-        if (!g.window || v->range[i].from - XBOX_CONTIG_BASE >= XBOX_CONTIG_SIZE)
+        if (!g.window || v->range[i].from - GUEST_WINDOW_BASE >= GUEST_WINDOW_SIZE)
             return (const uint8_t *)xbox_GetMemoryOffset();
-    return g.window - XBOX_CONTIG_BASE;
+    return g.window - GUEST_WINDOW_BASE;
 }
 
 /* fixed.vert's word 6 of the header: the attributes nv2a_pb_exec.c's
@@ -6474,7 +6463,7 @@ static void touched(const GuestTouch *t)
     freed_surfaces();
     touch_list(t);
     s_stats.touches++;
-    if (t->bytes == XBOX_CONTIG_SIZE) {         /* opened unasked: nothing is known */
+    if (t->bytes == GUEST_WINDOW_SIZE) {        /* opened unasked: nothing is known */
         uint32_t i;
         for (i = 0; i < MAX_SURFACES; i++)
             s_surfaces[i].seen = 0;

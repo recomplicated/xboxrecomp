@@ -237,6 +237,35 @@ Stages A, B and F do not depend on the others. C comes before D and E.
   refused-draw count. It must be 0 everywhere, or the stage is not done.
 - The lab title's result lines, unchanged.
 
+## As built
+
+Branch `one-backend`, from `integration^` 417fc91b. Each stage's checks:
+`tools/fork/test-all.py` at its last commit, the 60 regression captures on
+Vulkan with a replay built from it (`run-suite.ps1 -Replay`, against the
+references, never retaken), and all 60 captures drawn by the software back
+end (`nv2a-replay --mode draw --expect`) against pictures taken from
+417fc91b before stage A.
+
+**A.** `gpu_present.c`, `gpu_present.h` and `RECOMP_D3D_PRESENT` are gone;
+the window paints with GDI alone and sleeps 16 ms a pass, as it did whenever
+D3D11 was not up. `xbox_video` no longer links `d3d11`, `dxgi`, `dxguid`
+or `d3dcompiler`: only `gpu_present.c` used them.
+
+**B.** `src/kernel/nv2a_backend_services.h`. Beside what section 3 lists it
+has `nv2a_guest_writable()`, the executor's own rule for where a surface
+may be written (mapped, not the image, not a stack), which the renderer
+had a copy of, and the window's bounds as `GUEST_WINDOW_BASE` and
+`GUEST_WINDOW_SIZE` in `guest_guard.h` (checked against `XBOX_CONTIG_*`
+where `kernel.h` is at hand). `nv2a_vk.c`, `nv2a_vk_tex.c`, `nv2a_vk_tex.h`
+and `nv2a_vk_vtx.h` include it and no other toolkit header. Not done, as
+section 3 leaves them to the host: the presenter (`nv2a_vk_present.c`,
+`nv2a_vk_settings.c`) still includes `kernel.h` for `xbox_DisplayIsWide`
+and `xbox_SetVideoWidescreen`, the display palette's
+`nv2a_mmio_hook.h` and the exit hook; the menu's `.cpp` files still
+declare the input, audio and rumble calls themselves, with the stand-ins
+the replay tool links. The window functions are marked in
+`video_player.h` as the host's present service.
+
 ## Not in this work
 
 - Making Vulkan the default drawing path, or removing `RECOMP_NV2A_VK`.

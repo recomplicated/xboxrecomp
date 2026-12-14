@@ -67,6 +67,11 @@ int  xbox_FramebufferDumpBmp(const char *path);
  * UTF-16 title (40 chars max); the stats come from each flip. */
 void xbox_FramebufferWindowSetTitle(const uint16_t *name, int max_chars);
 void xbox_FramebufferWindowFrameStats(uint32_t draws);
+
+/* The host's present service: what a renderer that presents into the window
+ * itself (the Vulkan renderer's presenter) may use of it, from here to
+ * xbox_FramebufferWindowFullscreen. The host owns the window, its input, the
+ * movie overlay and fullscreen; the renderer takes the handle and presents. */
 /* For a host renderer presenting to the window itself: the HWND (NULL until
  * the window exists), and a switch that stops the window drawing guest
  * memory; it still pumps messages and updates the title bar. The toolkit's own

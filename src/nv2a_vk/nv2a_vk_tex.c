@@ -11,7 +11,7 @@
 #include <emmintrin.h>
 #endif
 #include "nv2a_vk_tex.h"
-#include "../d3d/d3d8_swizzle.h"
+#include "nv2a_backend_services.h"
 
 /* How one texel is read; the memory order is a separate question. */
 typedef enum {

@@ -10,7 +10,7 @@
 #include "nv2a_vk_present.h"
 #include "nv2a_vk_settings.h"
 #include "nv2a_capture.h"
-#include "nv2a_backend.h"
+#include "nv2a_backend_services.h"
 #if defined(_WIN32) && defined(XBOXRECOMP_IMGUI)
 #include "nv2a_vk_panel.h"
 #endif

@@ -12,6 +12,10 @@
 #include "nv2a_vk.h"
 #include "nv2a_vk_api.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Whether there is any on this host; without it only tools draw. */
 int nv2a_vk_present_possible(void);
 /* What it needs of the instance and the device, *n of them. */
@@ -73,5 +77,9 @@ Nv2aVkAspect nv2a_vk_present_aspect(Nv2aVkAspect asked, int wide);
  * `rows` as above; an image of fewer ends early, one of more is cut. */
 void nv2a_vk_present_fit(uint32_t win_w, uint32_t win_h, Nv2aVkAspect aspect, uint32_t h,
                          uint32_t rows, VkOffset3D to[2], uint32_t *from_h);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

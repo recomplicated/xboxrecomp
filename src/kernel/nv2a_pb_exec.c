@@ -46,6 +46,7 @@
 #include "nv2a_combiner.h"
 #include "nv2a_backend.h"
 #include "nv2a_backend_batch.h"
+#include "nv2a_backend_services.h"
 #include "nv2a_capture.h"
 #if defined(_WIN32)
 #include <windows.h>
@@ -95,6 +96,11 @@ static int surface_hits_image(uint32_t base, uint32_t bytes)
     if (!g_xbox_image_hi)
         return 0;
     return base < g_xbox_image_hi && base + bytes > g_xbox_image_lo;
+}
+
+int nv2a_guest_writable(uint32_t va, uint64_t bytes)
+{
+    return bytes <= 0xFFFFFFFFu && !surface_hits_image(va, (uint32_t)bytes);
 }
 
 /* Where a DMA-object offset actually lives.

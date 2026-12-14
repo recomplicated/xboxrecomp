@@ -20,6 +20,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* The window: guest addresses GUEST_WINDOW_BASE + P for the bytes of RAM. */
+#define GUEST_WINDOW_BASE 0x80000000u
+#define GUEST_WINDOW_SIZE (64u * 1024u * 1024u)
+
 typedef enum { GUEST_OPEN = 0, GUEST_READ_ONLY, GUEST_CLOSED } GuestGuard;
 
 typedef struct {

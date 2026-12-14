@@ -7,6 +7,9 @@
 #include "kernel.h"             /* XBOX_CONTIG_BASE / XBOX_CONTIG_SIZE */
 #include "xbox_memory_layout.h"
 
+typedef char window_matches_contig[GUEST_WINDOW_BASE == XBOX_CONTIG_BASE
+                                    && GUEST_WINDOW_SIZE == XBOX_CONTIG_SIZE ? 1 : -1];
+
 #define PAGE       4096u
 #define PAGES      (XBOX_CONTIG_SIZE / PAGE)
 #define SLOTS      32

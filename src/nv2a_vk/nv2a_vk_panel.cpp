@@ -10,6 +10,7 @@
 #include "nv2a_vk_panel.h"
 #include "nv2a_vk_menu.h"
 #include "nv2a_vk_audio.h"
+#include "nv2a_vk_present.h"
 #include "../kernel/nv2a_perf.h"
 #include "imgui.h"
 #include "backends/imgui_impl_vulkan.h"
@@ -20,9 +21,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-
-extern "C" void nv2a_vk_present_lock(int always);
-extern "C" void nv2a_vk_present_unlock(int always);
 
 namespace {
 
