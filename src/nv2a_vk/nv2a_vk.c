@@ -4962,21 +4962,6 @@ static const uint8_t *vertices_memory(const Nv2aVkVertices *v)
     return g.window - XBOX_CONTIG_BASE;
 }
 
-/* How the batch's vertices get transformed: 1 on the GPU, 0 on the CPU, -1 not
- * at all. */
-/* RECOMP_NV2A_VK_FIXED=0: fixed-function vertices on the CPU, as before
- * fixed.vert, to compare with. */
-static int fixed_shader_on(void)
-{
-    static int on = -1;
-
-    if (on < 0) {
-        const char *e = getenv("RECOMP_NV2A_VK_FIXED");
-        on = !(e && e[0] == '0');
-    }
-    return on;
-}
-
 /* fixed.vert's word 6 of the header: the attributes nv2a_pb_exec.c's
  * color_attr() and texcoord_attr() pick, RECOMP_FFP_FLIP_NORMALS, and whether
  * attribute 2 has a size (lit_color() asks). */
@@ -5016,9 +5001,8 @@ static int vertices_on_gpu(const Nv2aRawBatch *b, Nv2aVkVertices *v)
         uint32_t misc = fixed_misc(b);
 
         how = 2;
-        if (!fixed_shader_on()
-            || !nv2a_vk_vertices_plan(b, 0x1E3Fu | 1u << (misc & 0xFFu)
-                                         | 1u << (misc >> 8 & 0xFFu), v))
+        if (!nv2a_vk_vertices_plan(b, 0x1E3Fu | 1u << (misc & 0xFFu)
+                                      | 1u << (misc >> 8 & 0xFFu), v))
             return 0;
         v->header[6] = misc;
     } else if (b->transform != NV2A_TRANSFORM_PROGRAM) {
