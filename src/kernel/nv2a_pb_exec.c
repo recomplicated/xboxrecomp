@@ -866,6 +866,9 @@ static void dump_surface_bmp(void)
 static void raster_triangle(const float a[2], const float b[2],
                             const float c[2], uint32_t argb,
                             const float uv[3][2]);
+/* The rasteriser's own depth and stencil buffers, cleared with the surface. */
+static void zbuf_clear(void);
+static void stencil_clear(void);
 
 /* The surface rectangle in real pixels.
  *
@@ -1150,17 +1153,41 @@ static void show_cleared_surface(void)
     xbox_HostFrameDrawing(&f);
 }
 
-/* A back end other than the software one cleared: as for a clear drawn here,
- * the surface counts as drawn into, so a frame that only clears and is
- * written by the title still flips it. */
-static void clear_taken(uint32_t flags)
+/* After a clear, whichever back end did it. */
+static void clear_done(uint32_t flags)
 {
     s_gpu.clears++;
-    if (flags & NV097_CLEAR_COLOR_MASK) {
-        if (((s_gpu.format >> 8) & 0xF) != 2)
-            note_drawn();
-        show_cleared_surface();
+    /* Progress markers, interleaved with everything else in the log. The
+     * summary says drawing stopped; only a marker next to the surrounding
+     * activity says what the title was doing when it stopped. */
+    if ((s_gpu.clears % 100) == 0)
+        fprintf(stderr, "  [GPU] clear #%u\n", s_gpu.clears);
+    if (!(flags & NV097_CLEAR_COLOR_MASK) || !s_gpu.color_offset
+            || !s_gpu.pitch || !s_gpu.clip_h || !surface_bpp())
+        return;
+    /* Distinct clear colours actually used. "Cleared to black" and "the clear
+     * never ran" look identical in the framebuffer, and only one of them is a
+     * bug -- so record what was asked for, not just how often. */
+    {
+        static uint32_t seen[8];
+        static int n;
+        int i;
+        for (i = 0; i < n; i++)
+            if (seen[i] == s_gpu.clear_color) break;
+        if (i == n && n < 8) {
+            seen[n++] = s_gpu.clear_color;
+            fprintf(stderr, "  [GPU] clear colour 0x%08X -> surface 0x%08X"
+                            " (%ubpp)\n",
+                    s_gpu.clear_color, s_gpu.color_offset, surface_bpp());
+        }
     }
+    /* A colour clear makes this the drawn surface: a frame that only clears
+     * and CPU-blits (a Bink video) otherwise flips a stale buffer. Swizzled
+     * targets are textures and stay out. */
+    surface_swizzle_update();
+    if (!s_swz_on)
+        note_drawn();
+    show_cleared_surface();
 }
 
 /* CLEAR_SURFACE, to the back end. */
@@ -1186,8 +1213,7 @@ static void backend_clear(uint32_t flags)
     part = nv2a_perf_part(NV2A_PERF_DRAWS);
     be->clear(&target, &rs, &c);
     nv2a_perf_part(part);
-    if (be != &s_soft)
-        clear_taken(flags);
+    clear_done(flags);
 }
 
 /* The software back end's clear, from the executor's state. */
@@ -1200,6 +1226,10 @@ static void soft_clear(const Nv2aTarget *t, const Nv2aRenderState *rs_in,
     uint32_t y, x;
 
     (void)t; (void)rs_in;
+    if (param & 0x01)                      /* Z */
+        zbuf_clear();
+    if (param & 0x02)                      /* stencil */
+        stencil_clear();
     if (!(param & NV097_CLEAR_COLOR_MASK))
         return;                            /* depth/stencil only */
     if (!s_gpu.color_offset || !s_gpu.pitch || !s_gpu.clip_h || bpp == 0)
@@ -1256,33 +1286,6 @@ static void soft_clear(const Nv2aTarget *t, const Nv2aRenderState *rs_in,
                 p[x] = v;
         }
     }
-    /* A colour clear makes this the drawn surface: a frame that only clears
-     * and CPU-blits (a Bink video) otherwise flips a stale buffer. Swizzled
-     * targets are textures and stay out. */
-    if (!s_swz_on)
-        note_drawn();
-    s_gpu.clears++;
-    /* Progress markers, interleaved with everything else in the log. The
-     * summary says drawing stopped; only a marker next to the surrounding
-     * activity says what the title was doing when it stopped. */
-    if ((s_gpu.clears % 100) == 0)
-        fprintf(stderr, "  [GPU] clear #%u\n", s_gpu.clears);
-    /* Distinct clear colours actually used. "Cleared to black" and "the clear
-     * never ran" look identical in the framebuffer, and only one of them is a
-     * bug -- so record what was asked for, not just how often. */
-    {
-        static uint32_t seen[8];
-        static int n;
-        int i;
-        for (i = 0; i < n; i++)
-            if (seen[i] == s_gpu.clear_color) break;
-        if (i == n && n < 8) {
-            seen[n++] = s_gpu.clear_color;
-            fprintf(stderr, "  [GPU] clear colour 0x%08X -> surface 0x%08X"
-                            " (%ubpp)\n",
-                    s_gpu.clear_color, s_gpu.color_offset, surface_bpp());
-        }
-    }
 
     /* Prove the pixel path end to end, independent of whether the title has
      * given us any geometry yet.
@@ -1317,8 +1320,6 @@ static void soft_clear(const Nv2aTarget *t, const Nv2aRenderState *rs_in,
                     s_gpu.color_offset, surface_bpp());
         }
     }
-
-    show_cleared_surface();
 }
 
 
@@ -5543,10 +5544,6 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             s_capture->clear(&target);
         }
         backend_clear(param);
-        if (param & 0x01)                         /* Z */
-            zbuf_clear();
-        if (param & 0x02)                         /* stencil */
-            stencil_clear();
         break;
 
     case NV097_SET_BEGIN_END:
