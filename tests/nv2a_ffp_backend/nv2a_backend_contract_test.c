@@ -42,7 +42,7 @@ void xbox_HostFrameDrawing(const HostFrame *f) { (void)f; }
 /* A frame the host shows from guest memory, as its window would. */
 void xbox_HostFrameDone(const HostFrame *f)
 {
-    if (!f->va || f->shown)
+    if (!f->va)
         return;
     CHECK(f->va == COLOR_AT);
     CHECK(f->pitch == 64);
@@ -168,9 +168,8 @@ int main(void)
     draw_triangle();
     method(0x0130, 0);
 
-    /* Each call once, in the title's order; the flip before the window's
-     * copy, which the back end left to guest memory (flip() returned 0). No
-     * sync without a reader. */
+    /* Each call once, in the title's order; the flip before the frame is
+     * handed to the host. No sync without a reader. */
     CHECK(s_order_count == 4);
     CHECK(s_order[0] == ORDER_CLEAR && s_order[1] == ORDER_DRAW);
     CHECK(s_order[2] == ORDER_FLIP && s_order[3] == ORDER_PRESENT);

@@ -17,8 +17,8 @@
  * with RECOMP_HEADLESS=1, no display, or SDL video failing, the guest runs
  * on the calling thread exactly as before.
  *
- * Frames come from the flip (xbox_HostFrameDone with a frame not shown, on
- * the executor's thread). The flip copies the finished surface into a free
+ * Frames come from the flip (xbox_HostFrameDone, on the executor's thread;
+ * no host renderer presents on these hosts). The flip copies the finished surface into a free
  * slot of three and publishes it with an index swap under a mutex held for a
  * few instructions, so the executor never waits for the window and the
  * window never reads guest memory the rasteriser may be writing. The surface
@@ -226,8 +226,7 @@ void xbox_HostFrameDone(const HostFrame *f)
     if (!f->va)
         return;
     fb_take(f);
-    if (!f->shown)
-        fb_present(f->va, f->pitch);
+    fb_present(f->va, f->pitch);
 }
 
 /* The window is opened by xbox_HostWindowMain, on the main thread. */

@@ -33,7 +33,7 @@
 
 /* Goes up with every change to the structures below (the batch back end's
  * table, which this one replaced, ended at 5). */
-#define NV2A_BACKEND_VERSION 6u
+#define NV2A_BACKEND_VERSION 7u
 
 /* A texture as the title programmed it. */
 typedef struct {
@@ -200,10 +200,11 @@ typedef struct Nv2aBackend {
     /* A 2D copy: the back end's surfaces may be newer than guest memory. */
     void (*blit)(const Nv2aBlit *b);
 
-    /* The frame is done. Nonzero: the back end shows the picture itself and
-     * guest memory may lack it. 0: guest memory has it, and the window takes
-     * its copy there. Returns without waiting for the vblank. */
-    int  (*flip)(const Nv2aPresent *p);
+    /* The frame is done: a back end with a window of its own shows it there.
+     * Nothing comes back: who draws the window is settled when the back end
+     * starts, and a reader of the pixels asks with sync(). Returns without
+     * waiting for the vblank. */
+    void (*flip)(const Nv2aPresent *p);
 
     /* Guest memory must hold what was drawn in [va, va + bytes) before this
      * returns. `cause` says who is about to read it (NV2A_SYNC_*). */

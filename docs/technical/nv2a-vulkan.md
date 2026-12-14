@@ -301,9 +301,7 @@ Sections 3, 5 and 6 of the [design](nv2a-vulkan-sync.md), without `touch`
   `RECOMP_NV2A_VK_FRAMES_IN_FLIGHT=1` or 3 to compare. The flip submits and goes
   on, waiting only when the GPU is as many frames behind.
 - **The picture** is not copied to the host: the flip records a copy on the
-  card for [the window](#the-window), and the back end's `flip` tells the
-  executor so; a back end whose `flip` returns 0 leaves the picture to the
-  host's window, from guest memory (`xbox_HostFrameDone`).
+  card for [the window](#the-window), which only this back end draws.
 - **What reads guest memory itself gets it, with a wait:** textures the card
   cannot make, palettes, vertex arrays in a drawn surface, frame dumps. A capture (`RECOMP_FRAME_CAPTURE`) does not
   ask: what it saves of drawn surfaces is stale with `never` and zero with
@@ -632,10 +630,11 @@ tools and the tests draw without a window.
   A picture no surface holds is uploaded from guest memory. With `never` and
   `touch` the flip goes on ([6b](#step-6b-as-built)); with `always` it copies
   everything drawn back to guest memory and waits for the GPU.
-- **To the executor** the flip says the window has the picture
-  (`flip` returns nonzero), and guest memory may lack it. With
-  `always` and no Vulkan window (tools, tests, one closed) it says 0, and the
-  toolkit's window takes guest memory's.
+- **Only Vulkan shows pictures.** The flip answers nothing: the window is
+  this back end's from its start, so the host's window never draws a frame
+  from guest memory, in any copy-back mode, before the swap chain is ready
+  too. Tools and tests have no window; they ask for the pixels with
+  `nv2a_vk_store()` (`sync`), or read the card (`nv2a-replay --full`).
 - **A thread** waits for the vblank the flip will be held until (`Nv2aPresent`'s
   `due`), then copies the image into the window's swap chain, in its aspect ratio
   and centred, and presents it. Flips are not evenly spaced, as the executor
@@ -657,16 +656,18 @@ tools and the tests draw without a window.
   once, torn.
   `immediate` or `0`: all at once. What the driver lacks becomes `fifo`, or
   `mailbox` for `immediate`.
-- **Until the first flip** the window draws guest memory, with GDI
-  (`xbox_FramebufferWindowSetExternal(2)`). If Vulkan cannot use it, then or
-  later, that is said and the process ends. A window closed with
+- **Until the swap chain is ready** the window shows nothing: the presenter
+  claims it when it starts, before any frame
+  (`xbox_FramebufferWindowSetExternal(3)`), and the host's window then draws
+  none of the title's memory. If Vulkan cannot use it, then or later, that is
+  said and the process ends. A window closed with
   `RECOMP_CLOSE_KEEPS_RUNNING=1` only ends the pictures.
 - **The performance panel** ([below](#the-panel)) is drawn over the picture by the
   same thread. It is drawn again twice a second when no
   picture comes, and at once when F10 changes it.
 - **The video overlay** (PVIDEO): while there is one, the picture is copied to
   host memory at 640x480, the window's code draws the overlay over it, and that is
-  shown (`SetExternal(3)`). The thread looks for its frames every 8 ms, so it
+  shown (bit 1 of `SetExternal(3)`). The thread looks for its frames every 8 ms, so it
   needs none of the title's pictures. It costs the thread a wait for the GPU and
   the executor nothing. A 5:6:5 picture's colour key may be off by one.
   Tested with a made-up overlay only.

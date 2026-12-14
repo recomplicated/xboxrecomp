@@ -63,12 +63,12 @@ typedef struct {
                            * else 1; 0 keeps the last */
     uint32_t format;      /* the NV2A surface colour format; 0 keeps the last */
     uint32_t draws;       /* draws in the frame, for the title bar */
-    int      shown;       /* the renderer has put it on screen itself */
 } HostFrame;
 
-/* Once per flip: the frame the title has finished. Not shown, the host's
- * window (RECOMP_FB_WINDOW) shows it from guest memory; shown, the host only
- * notes where it is. */
+/* Once per flip: the frame the title has finished. The host's window
+ * (RECOMP_FB_WINDOW) shows it from guest memory, unless a host renderer owns
+ * the window (xbox_FramebufferWindowSetExternal): then it only notes where
+ * it is. */
 void xbox_HostFrameDone(const HostFrame *f);
 /* A surface the title draws into (a clear used it, or a display mode was
  * set): the window shows it as it is written until the first frame is done,

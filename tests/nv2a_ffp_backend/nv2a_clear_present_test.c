@@ -31,7 +31,7 @@ void xbox_HostFrameDrawing(const HostFrame *f) { (void)f; s_windows++; }
 /* A frame the host shows from guest memory, as its window would. */
 void xbox_HostFrameDone(const HostFrame *f)
 {
-    if (!f->va || f->shown)
+    if (!f->va)
         return;
     s_present_count++;
     s_presented_va = f->va;

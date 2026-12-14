@@ -60,7 +60,6 @@ typedef struct Nv2aBackendFixture {
     int clears;
     int syncs;
     int flips;
-    int flip_answer;                    /* what flip() returns: 1 shown */
     Nv2aTarget target;
     Nv2aRenderState rs;
     uint32_t prim;

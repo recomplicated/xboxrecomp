@@ -84,9 +84,11 @@ int xbox_ContiguousViews(void **window, void **tiled, size_t *tiled_bytes,
     return s_spare != NULL;
 }
 static unsigned s_windowed;                      /* from guest memory */
+static int s_external = -1;
+/* As fb_present.c: the host's window takes a frame unless a renderer owns it. */
 void xbox_HostFrameDone(const HostFrame *f)
 {
-    if (f->va && !f->shown)
+    if (f->va && !(s_external & 1))
         s_windowed++;
 }
 void xbox_HostFrameDrawing(const HostFrame *f) { (void)f; }
@@ -105,7 +107,6 @@ int xbox_FramebufferWindowFullscreen(int on)
 }
 void xbox_HostSleepNs(uint64_t ns) { (void)ns; Sleep(1); }
 static void *s_window;
-static int s_external = -1;
 void *xbox_FramebufferWindowHandle(void) { return s_window; }
 void xbox_FramebufferWindowSetExternal(int on) { s_external = on; }
 /* As fb_present.c: at once when the window is open, else when it opens. */
@@ -3612,7 +3613,7 @@ static void test_window_claimed(void)
     main_surface();
     clear(0xFF102030u);
     flip();
-    CHECK(s_external == 3);
+    CHECK(s_external == 3 && s_windowed == 0);
 #endif
 }
 
@@ -3854,7 +3855,7 @@ static void test_late_picture(void)
     nv2a_vk_copyback(NV2A_VK_COPYBACK_NEVER);
     nv2a_vk_wait();
     mark();
-    windowed = s_windowed;              /* with ALWAYS and no window, it has them */
+    windowed = s_windowed;              /* none: the window is ours from the start */
     for (i = 1; i <= 20; i++) {
         rect(0, 0, 8, 8, 0xFF000000u | i);
         flip();

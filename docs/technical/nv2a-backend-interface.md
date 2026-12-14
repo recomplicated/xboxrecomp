@@ -93,9 +93,8 @@ typedef struct Nv2aBackend {
                   const Nv2aRawClear *c);
     void (*blit)(const Nv2aBlit *b);
 
-    /* The frame is done. Nonzero: the back end shows the picture itself and
-     * guest memory may lack it. */
-    int  (*flip)(const Nv2aPresent *p);
+    /* The frame is done; a back end with a window of its own shows it. */
+    void (*flip)(const Nv2aPresent *p);
 
     /* Guest memory must hold what was drawn in [va, va + bytes) before this
      * returns. `cause` says who is about to read it (NV2A_SYNC_*). */
@@ -120,9 +119,10 @@ int nv2a_backend_register(const Nv2aBackend *backend);
   change: today a refused batch is drawn by the CPU rasteriser. The
   measurements say it does not happen; the count and the log line are how
   we find out if it ever does.
-- **`flip` is `set_present` and `Nv2aBackend.flip` in one.** A back end
-  that returns 0 has put the picture in guest memory, and the window takes
-  it from there.
+- **`flip` is `set_present` and `Nv2aBackend.flip` in one.** It returns
+  nothing (since the window rule in section 5): who draws the window is
+  settled when the back end starts, and a reader of the pixels asks with
+  `sync`.
 - **`sync` is `present_sync` with a range and a cause.** A frame dump, a
   capture, a 2D copy the back end does not take, and the title's own reads
   all ask the same way.
@@ -199,16 +199,23 @@ No behaviour changes here. `RECOMP_NV2A_VK_COPYBACK` stays as it is.
           uint32_t aa_sy;       /* 1 or 2; 0 keeps the last */
           uint32_t format;      /* the surface's colour format; 0 keeps the last */
           uint32_t draws;       /* in this frame, for the title bar */
-          int      shown;       /* the back end has put it on screen itself */
       } HostFrame;
       void xbox_HostFrameDone(const HostFrame *f);     /* once per flip */
       void xbox_HostFrameDrawing(const HostFrame *f);  /* a surface drawn into */
 
   The flip calls `xbox_HostFrameDone` once, right after the back end's
-  `flip()`, with `shown` from its return. `shown` 0: the host's window
-  shows the frame from guest memory; 1: the host only notes where it is.
-  No back end calls the window for this, and the software back end has no
-  window code: its `flip` is absent, so the frame is not shown by it.
+  `flip()`. The host's window shows the frame from guest memory unless a
+  back end owns the window; then the host only notes where it is. No back
+  end calls the window for this, and the software back end has no window
+  code: its `flip` is absent, so its frames are the host window's.
+- **Playing on Vulkan, only Vulkan shows pictures** (the user, 2026-12-14).
+  The Vulkan presenter claims the window when it starts, at the back end's
+  init and before any frame (`xbox_FramebufferWindowSetExternal(3)`); from
+  then the host's window takes no frame at a flip and draws nothing of
+  guest memory, in every copy-back mode. Until the swap chain is ready the
+  window shows nothing; one that cannot be made stops the process ("cannot
+  show the pictures"). Tools have no window: they ask for the pixels with
+  `sync` (`nv2a-replay`: `nv2a_vk_store()` before it reads the picture).
   `xbox_HostFrameDrawing` keeps the window's start where it was in time:
   at a clear (the executor passes the surface only before the first flip,
   so a clear-only intro is shown as it is written) and at `AvSetDisplayMode`.
@@ -349,8 +356,9 @@ surface only before the first flip) and `AvSetDisplayMode` in
 there). `nv2a-replay` takes the shown surface from the same two calls. The
 tests that stood in for the window take the two calls instead
 (`NV2A_STUBS_OWN_HOST_FRAME` replaces `_OWN_START` and `_OWN_PRESENT`); new
-checks: the present-sync test sees a frame its back end showed reach the
-host as `shown` and not be copied, and the `fb_present` test shows an
+checks: the dump-sync test sees a frame its back end showed reach the
+host as `shown` and not be copied (gone with `shown`, below), and the
+`fb_present` test shows an
 X1R5G5B5 picture from the format the call carries. Not done: the SDL window
 was syntax-checked with gcc only (no SDL on this machine), not built or run;
 no game has run with stage F.
@@ -374,6 +382,23 @@ Vulkan draw, `nv2a_vk_cpu_vertices()` and `batch.vert`'s fixed-function
 placing are gone. The two services stay: the back-end tests' fixture and
 `nv2a-replay --mode transform` use them, and the Vulkan renderer no longer
 does. `nv2a_backend_decode_texture`, a service nothing called, is gone too.
+
+**Only Vulkan shows pictures on Vulkan** (two steps). Until then, with
+copy-back always and the swap chain not yet made (the first few hundred ms),
+the Vulkan flip said "not shown" and the host's window drew that frame from
+guest memory; and before the presenter's first picture the window drew the
+title's memory with GDI in every mode. First, the presenter claims the
+window when it starts, not at its first picture, and the host takes no
+frame while a renderer owns the window. Then the flip's answer went:
+`Nv2aBackend.flip` returns nothing (`NV2A_BACKEND_VERSION` 7) and
+`HostFrame` has no `shown`; the host's own rule decides, by who owns the
+window. Nothing that reads a Vulkan frame relied on the answer:
+`nv2a-replay` stores before it reads the picture, and the Vulkan tests read
+with copy-back always or after `nv2a_vk_store()`. Tests: the Vulkan back end
+owns the window from init through a flip with copy-back always and no swap
+chain, and hands the host nothing to draw; the `fb_present` test takes no
+frame while a renderer owns the window. The software back end's frames are
+the host window's, as before.
 
 ## Not in this work
 

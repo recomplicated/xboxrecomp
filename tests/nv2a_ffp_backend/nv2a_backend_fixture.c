@@ -138,20 +138,19 @@ static void fixture_draw(const Nv2aRawBatch *b)
     notify(fixture, event);
 }
 
-static int fixture_flip(const Nv2aPresent *p)
+static void fixture_flip(const Nv2aPresent *p)
 {
     Nv2aBackendFixture *fixture = s_active;
     Nv2aBackendFixtureEvent *event;
 
     if (!fixture)
-        return 0;
+        return;
     check_thread(fixture);
     fixture->flips++;
     event = new_event(fixture, NV2A_BACKEND_FIXTURE_FLIP);
     if (event)
         event->present = *p;
     notify(fixture, event);
-    return fixture->flip_answer;
 }
 
 static void fixture_sync(uint32_t va, uint64_t bytes, int cause)
@@ -189,13 +188,11 @@ void nv2a_backend_fixture_reset(Nv2aBackendFixture *fixture)
     Nv2aBackend backend = fixture->backend;
     Nv2aBackendFixtureObserver observer = fixture->observer;
     void *observer_opaque = fixture->observer_opaque;
-    int flip_answer = fixture->flip_answer;
 
     memset(fixture, 0, sizeof(*fixture));
     fixture->backend = backend;
     fixture->observer = observer;
     fixture->observer_opaque = observer_opaque;
-    fixture->flip_answer = flip_answer;
 }
 
 void nv2a_backend_fixture_set_observer(

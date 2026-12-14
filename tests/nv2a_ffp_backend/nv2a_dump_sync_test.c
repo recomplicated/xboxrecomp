@@ -43,16 +43,13 @@ static void event(unsigned value)
 
 void xbox_HostFrameDrawing(const HostFrame *f) { (void)f; }
 
-/* A frame the host shows from guest memory, as its window would; one the
- * back end showed itself is only counted. */
-static unsigned s_shown_by_backend;
+/* A frame handed to the host, which shows it from guest memory unless a
+ * renderer owns its window. */
 void xbox_HostFrameDone(const HostFrame *f)
 {
     uint32_t va = f->va;
 
-    if (va && f->shown)
-        s_shown_by_backend++;
-    if (!va || f->shown)
+    if (!va)
         return;
     event(EVENT_PRESENT);
     CHECK(s_present_count < sizeof s_presented / sizeof s_presented[0]);
@@ -200,10 +197,9 @@ int main(int argc, char **argv)
     CHECK(s_event_count == 1 && s_events[0] == EVENT_PRESENT);
     CHECK(s_present_count == 1 && s_presented[0] == OLD_PIXEL);
 
-    /* A back end that leaves the picture to guest memory writes it there in
-     * flip(), before the window's copy; the dump asks for its range. */
+    /* A back end that writes the picture to guest memory in flip() does so
+     * before the frame is handed to the host; the dump asks for its range. */
     CHECK(nv2a_backend_register(nv2a_backend_fixture_bind(&s_backend)));
-    s_backend.flip_answer = 0;
     reset_events();
     write_pixel(OLD_PIXEL);
     s_flip_writes = 1;
@@ -215,25 +211,13 @@ int main(int argc, char **argv)
     CHECK(s_flipped.va == FB_ADDR && s_flipped.pitch == 4 && s_flipped.aa_sy == 1);
     CHECK(s_sync_cause == NV2A_SYNC_DUMP && s_sync_va == FB_ADDR && s_sync_bytes >= 4);
 
-    /* One that shows the picture itself: no window copy, and the dump still
-     * reads guest memory once sync() has stored it. */
-    method(0x0210, FB_ADDR);
-    s_backend.flip_answer = 1;
-    reset_events();
-    write_pixel(OLD_PIXEL);
-    flip_and_check_dump(argv[1], 2, NEW_PIXEL);
-    CHECK(s_event_count == 2 && s_events[0] == EVENT_FLIP && s_events[1] == EVENT_SYNC);
-    CHECK(s_present_count == 0 && s_shown_by_backend == 1);
-    CHECK(s_flipped.va == FB_ADDR && s_flipped.pitch == 4);
-
     /* Without sync() the dump reads what guest memory holds. */
     nv2a_backend_fixture_init(&s_backend, 0, 0);
     nv2a_backend_fixture_set_observer(&s_backend, observe_backend, NULL);
     CHECK(nv2a_backend_register(nv2a_backend_fixture_bind(&s_backend)));
-    s_backend.flip_answer = 0;
     reset_events();
     write_pixel(OLD_PIXEL);
-    flip_and_check_dump(argv[1], 3, OLD_PIXEL);
+    flip_and_check_dump(argv[1], 2, OLD_PIXEL);
     CHECK(s_event_count == 2 && s_events[0] == EVENT_FLIP && s_events[1] == EVENT_PRESENT);
     CHECK(s_present_count == 1 && s_presented[0] == OLD_PIXEL);
 
@@ -241,14 +225,13 @@ int main(int argc, char **argv)
     CHECK(nv2a_backend_register(NULL));
     reset_events();
     write_pixel(OLD_PIXEL);
-    flip_and_check_dump(argv[1], 4, OLD_PIXEL);
+    flip_and_check_dump(argv[1], 3, OLD_PIXEL);
     CHECK(s_event_count == 1 && s_events[0] == EVENT_PRESENT);
     CHECK(s_present_count == 1 && s_presented[0] == OLD_PIXEL);
     CHECK(s_backend.flips == 0 && s_backend.syncs == 0);
     CHECK(s_backend.thread_mismatches == 0 && s_backend.dropped_events == 0);
-    CHECK(s_shown_by_backend == 1);
 
     if (!s_fail)
-        puts("NV2A present synchronization: ok");
+        puts("NV2A sync before a frame dump: ok");
     return s_fail;
 }

@@ -5284,8 +5284,8 @@ static int blit_method(uint32_t cls, uint32_t method, uint32_t param)
 }
 
 /* FLIP_STALL: the frame the title has finished, to the back end and then the
- * host. The host is told whether the back end showed it; if not, it copies
- * it from guest memory now.
+ * host. Unless a back end owns the window, the host copies it from guest
+ * memory now.
  *
  * The buffer the title has finished is the one the last batch drew into,
  * which is what drawn_offset holds and why it exists: by the flip,
@@ -5298,7 +5298,6 @@ static void flip_hand_over(void)
     uint32_t done = s_gpu.drawn_offset ? s_gpu.drawn_offset : s_gpu.color_offset;
     uint32_t pitch = s_gpu.drawn_offset ? s_gpu.drawn_pitch : s_gpu.pitch;
     uint32_t va = 0;
-    int shown = 0;          /* the back end hands the picture over itself */
     HostFrame f;
 
     if (s_gpu.pitch && done)
@@ -5310,7 +5309,7 @@ static void flip_hand_over(void)
         p.va = va;
         p.pitch = pitch;
         p.aa_sy = surface_aa_sy();
-        shown = s_be->flip(&p);
+        s_be->flip(&p);
     }
     memset(&f, 0, sizeof f);
     if (va) {
@@ -5320,7 +5319,6 @@ static void flip_hand_over(void)
         f.format = s_gpu.drawn_offset ? s_gpu.drawn_format : s_gpu.format & 0xF;
     }
     f.draws = s_gpu.draws - draws_at_flip;
-    f.shown = shown;
     draws_at_flip = s_gpu.draws;
     xbox_HostFrameDone(&f);
 }

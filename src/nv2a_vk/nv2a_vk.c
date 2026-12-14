@@ -6122,10 +6122,9 @@ static int picture_copy(uint32_t va, uint32_t pitch, uint32_t aa_sy, uint32_t *s
     return picture;
 }
 
-/* A flip to the window. Nonzero: the
- * window has it, or no one; guest memory may lack it. 0: guest memory has it,
- * for the toolkit's window. */
-static int present_picture(const Nv2aPresent *p)
+/* A flip to the window, once the swap chain is there; never to guest memory
+ * for the host's window. With copy-back always, guest memory has it too. */
+static void present_picture(const Nv2aPresent *p)
 {
     uint32_t scale = 1;
     int picture = picture_copy(p->va, p->pitch, p->aa_sy, &scale);
@@ -6143,7 +6142,6 @@ static int present_picture(const Nv2aPresent *p)
     else if (picture >= 0)
         nv2a_vk_present_show(picture, g.submits, 480 * p->aa_sy * scale,
                              nv2a_perf_frame_open());
-    return g.mode != NV2A_VK_COPYBACK_ALWAYS || nv2a_vk_present_on();
 }
 
 /* What was drawn where no page can be guarded. */
@@ -6329,15 +6327,14 @@ static void aspect_named(const char *name)
     fprintf(stderr, "[NV2A-VK] no aspect ratio %s: auto, 4:3, 16:9 or stretch\n", name);
 }
 
-static int present(const Nv2aPresent *p)
+static void present(const Nv2aPresent *p)
 {
     uint32_t scale, samples;
-    int shown;
 
     freed_surfaces();
     if (g.mode == NV2A_VK_COPYBACK_TOUCH)
         store_untracked();
-    shown = present_picture(p);
+    present_picture(p);
     g.surf = NULL;                      /* look at guest memory again */
     g.frame++;
     textures_trim();
@@ -6346,7 +6343,6 @@ static int present(const Nv2aPresent *p)
     if ((g.scale != scale || g.samples != samples) && !g.lost)
         rescale(scale, samples);
     report();
-    return shown;
 }
 
 /* ---- the title looks (RECOMP_NV2A_VK_COPYBACK=touch) -------------------- */
@@ -6745,14 +6741,11 @@ static void vk_idle(void)
     leave();
 }
 
-static int vk_present(const Nv2aPresent *p)
+static void vk_present(const Nv2aPresent *p)
 {
-    int shown;
-
     enter();
-    shown = present(p);
+    present(p);
     leave();
-    return shown;
 }
 
 void nv2a_vk_store(void)

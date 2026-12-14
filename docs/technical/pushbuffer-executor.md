@@ -235,8 +235,9 @@ end). The [design](nv2a-backend-interface.md) says why. A back end gets:
   the combiners, the render target and the state in the NV2A's own enum
   values, and the raw method registers for anything else. Points and lines too
   when the table sets `NV2A_BACKEND_CAP_SMALL_BATCHES`;
-- each clear (`clear`), 2D copy (`blit`) and flip (`flip`, which returns
-  nonzero when the back end showed the picture itself);
+- each clear (`clear`), 2D copy (`blit`) and flip (`flip`; a back end with
+  a window of its own owns it from its start, and the host's window then
+  draws none of the title's memory);
 - `sync` when something outside it is about to read a range of guest memory,
   and `memory_freed` when the title frees memory;
 - visibility tests (`report_clear`, `report`), answered later from any thread
@@ -248,9 +249,9 @@ program or the fixed function on the CPU.
 
 Every call but `memory_freed` comes from the executor's thread, one at a time.
 
-After each flip the executor tells the host the finished frame and whether
-the back end showed it (`xbox_HostFrameDone` in `src/video/video_player.h`);
-the host's window shows it from guest memory when not. A clear tells it the
+After each flip the executor tells the host the finished frame
+(`xbox_HostFrameDone` in `src/video/video_player.h`); the host's window shows
+it from guest memory unless a back end owns the window. A clear tells it the
 surface being drawn (`xbox_HostFrameDrawing`), which opens the window and,
 before the first flip, is what it shows. Neither the executor nor a back end
 calls the window otherwise.
