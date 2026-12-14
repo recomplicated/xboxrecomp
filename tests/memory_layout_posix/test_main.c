@@ -287,18 +287,17 @@ int main(int argc, char **argv)
     }
 
     /*
-     * 6. The toolkit region follows the image.
+     * 6. The toolkit region is at the foot of the arena, above the image.
      *
      * The kernel data exports, the fake TLS, the main stack and the heap
-     * used to sit at fixed VAs from 0x00700000. A title whose .data/BSS ran
-     * past that had its globals under the stack and the heap. A small image
-     * keeps the old addresses; a large one (the synthetic section is grown
-     * to end at 0x009B68C0, as BSS) moves all of it above the image.
+     * are in the arena above RAM, whatever the image's size: a small image
+     * and a large one (the synthetic section is grown to end at 0x009B68C0,
+     * as BSS) both have all of it above the image.
      */
     {
         BOOL small = xbox_MemoryLayoutInit(xbe, n);
-        check(small && g_xbox_region_base == XBOX_REGION_MIN,
-              "a small image keeps the region at 0x00700000", NULL);
+        check(small && g_xbox_region_base == g_xbox_arena_base,
+              "a small image has the region at the arena's foot", NULL);
         if (small) xbox_MemoryLayoutShutdown();
 
         unsigned char *big = malloc(n);
