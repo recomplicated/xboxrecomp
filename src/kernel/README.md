@@ -81,7 +81,7 @@ void xbox_MemoryLayoutShutdown(void);
 // Query
 void     *xbox_GetMemoryBase(void);    // Native pointer to Xbox VA 0
 ptrdiff_t xbox_GetMemoryOffset(void);  // g_xbox_mem_offset value
-BOOL      xbox_IsXboxAddress(uintptr_t address);
+int       xbox_GuestMapped(uint32_t va, uint32_t bytes); // RAM, arena or window
 
 // Heap (in the arena; freed blocks are reused)
 uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);

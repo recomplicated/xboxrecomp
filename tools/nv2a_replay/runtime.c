@@ -101,7 +101,7 @@ int xbox_ContiguousViews(void **window, void **tiled, size_t *tiled_bytes,
 }
 /* Every DMA offset means what it meant when the frame was captured. */
 int xbox_mem2_phys_to_guest(uint32_t pa, uint32_t *va) { return capture_resolve(pa, va); }
-int xbox_mem2_arena_has(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; return 1; }
+int xbox_GuestMapped(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; return 1; }
 
 /* ---- the register file as far as the capture saved it (the object table);
  * none before its first REGS record, as in captures that have none -------- */

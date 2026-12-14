@@ -156,7 +156,7 @@ int main(int argc, char **argv)
     }
 
     void  *base = xbox_GetMemoryBase();
-    size_t size = xbox_GetMappedSize();
+    size_t size = g_xbox_total_ram;
     check(base != NULL, "base pointer is non-NULL", NULL);
     check(size > 0, "mapped size is non-zero", NULL);
 

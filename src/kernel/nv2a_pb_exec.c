@@ -551,20 +551,13 @@ static void note_unhandled(uint32_t method, uint32_t param)
     }
 }
 
-/* Is [addr, addr + bytes) inside memory the guest owns? That is ordinary RAM
- * from 0, and the contiguous window at XBOX_CONTIG_BASE. The index of a vertex
- * comes from the title's pushbuffer, 32 bits of it, so after a desync it can
- * be anything; this is the one place every vertex read passes through. */
+/* Is [addr, addr + bytes) inside memory the guest owns (xbox_GuestMapped)?
+ * The index of a vertex comes from the title's pushbuffer, 32 bits of it, so
+ * after a desync it can be anything; this is the one place every vertex read
+ * passes through. */
 static int guest_span_ok(uint64_t addr, uint32_t bytes)
 {
-    uint64_t end = addr + bytes;
-
-    if (end <= (uint64_t)XBOX_CONTIG_SIZE)
-        return 1;
-    if (addr <= 0xFFFFFFFFu && xbox_mem2_arena_has((uint32_t)addr, bytes))
-        return 1;
-    return addr >= XBOX_CONTIG_BASE
-        && end <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE;
+    return addr <= 0xFFFFFFFFu && xbox_GuestMapped((uint32_t)addr, bytes);
 }
 
 /* Bytes one element of attribute `a` occupies, as fetch_attr reads it. */

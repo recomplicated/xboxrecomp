@@ -91,15 +91,9 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va);
  */
 static int bridge_va_mapped(uint32_t va, uint32_t bytes)
 {
-    uint64_t end = (uint64_t)va + bytes;
-    uint64_t mapped = g_xbox_total_ram;
-
     if (va < 0x1000)            /* page zero is deliberately unmapped */
         return 0;
-    if (end <= mapped || xbox_mem2_arena_has(va, bytes))
-        return 1;
-    return va >= XBOX_CONTIG_BASE
-        && end <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE;
+    return xbox_GuestMapped(va, bytes);
 }
 
 /* STATUS_ACCESS_VIOLATION is what NT answers for a user buffer it cannot
@@ -1994,8 +1988,7 @@ static void bridge_HalReturnToFirmware(void)
         fprintf(stderr, "  [KERNEL] exit requested, guest esp=0x%08X:\n", g_esp);
         for (i = 0; i < 200; i++) {
             uint32_t a = g_esp + i * 4;
-            if (a < 0x00010000u
-                    || (a >= 0x04000000u && !xbox_mem2_arena_has(a, 4))) break;
+            if (a < 0x00010000u || !xbox_GuestMapped(a, 4)) break;
             fprintf(stderr, "    GS %08X %08X\n", a,
                     *(const uint32_t *)(mem + a));
         }
@@ -5448,9 +5441,7 @@ static RECOMP_TLS uint32_t s_cxx_cur_obj, s_cxx_cur_ti;
 
 static int cxx_guest_ok(uint32_t va, uint32_t len)
 {
-    if (xbox_mem2_arena_has(va, len))   /* a guest stack is in the arena */
-        return 1;
-    return va >= 0x00010000u && va + len < (uint32_t)g_xbox_total_ram;
+    return va >= 0x00010000u && xbox_GuestMapped(va, len);
 }
 
 /* FuncInfo of a C++ frame handler stub, or 0. */
@@ -7995,9 +7986,8 @@ static int ke_event_header(uint32_t guest_va, int *type)
 
     if (guest_va < 0x10000u || (guest_va & 3u))
         return 0;
-    if (guest_va >= 0x04000000u && (guest_va < 0x80000000u || guest_va >= 0x84000000u)
-            && !xbox_mem2_arena_has(guest_va, 16))
-        return 0;                                  /* RAM, the window or the arena */
+    if (!xbox_GuestMapped(guest_va, 16))
+        return 0;
     hdr = BRIDGE_MEM32(guest_va);
     if (((hdr & 0xFFu) != 0 && (hdr & 0xFFu) != 1) || ((hdr >> 16) & 0xFFu) != 4)
         return 0;

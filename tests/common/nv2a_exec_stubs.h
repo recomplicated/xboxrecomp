@@ -27,7 +27,13 @@ uint32_t g_xbox_stack_base, g_xbox_stack_size;
 #ifndef NV2A_STUBS_OWN_PHYS
 int xbox_mem2_phys_to_guest(uint32_t pa, uint32_t *va) { (void)pa; (void)va; return 0; }
 #endif
-int xbox_mem2_arena_has(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; return 0; }
+/* Guest memory: 64 MB from 0 and the contiguous window. */
+int xbox_GuestMapped(uint32_t va, uint32_t bytes)
+{
+    uint64_t end = (uint64_t)va + bytes;
+    return end <= 0x04000000u
+        || (va >= 0x80000000u && end <= 0x80000000u + 0x04000000u);
+}
 
 void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
 void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }

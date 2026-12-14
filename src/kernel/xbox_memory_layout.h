@@ -157,7 +157,12 @@ void xbox_MemoryLayoutShutdown(void);
 /**
  * Check if an address falls within the Xbox memory map.
  */
-BOOL xbox_IsXboxAddress(uintptr_t address);
+/* 1 when [va, va + bytes) is in RAM, the arena or the contiguous window. By
+ * address alone: tests that map guest memory themselves, without the layout,
+ * get RAM and the window. The one bound check for a guest pointer that came
+ * out of guest memory; callers add their own floor (page zero, the low
+ * 64 KB) where they need one. */
+int xbox_GuestMapped(uint32_t va, uint32_t bytes);
 
 /**
  * Get the base pointer for direct memory access.
@@ -171,9 +176,6 @@ void *xbox_GetMemoryBase(void);
  * Returns 0 if memory is mapped at original Xbox addresses (ideal case).
  */
 ptrdiff_t xbox_GetMemoryOffset(void);
-/* Bytes mapped at guest 0 (RAM), 0 before the layout: for bounds-checking a
- * guest pointer that came out of guest memory rather than from this side. */
-size_t xbox_GetMappedSize(void);
 
 /* Trapped hardware registers (APU, AC'97 bus master, USB OHCI). A title's
  * fault handler calls one of these first and resumes the thread when it

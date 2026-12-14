@@ -451,32 +451,12 @@ static int ohci_pad_for(uint32_t ed0)
  * which is a crash the title itself would never have had. A device model
  * following a pointer a title left lying around has to check it first.
  */
-/* The contiguous (physical-mirror) window. Mapped separately from main RAM
- * and far above it, so a size check against the mapped RAM size rejects it. */
-#define OHCI_CONTIG_BASE 0x80000000u
-#define OHCI_CONTIG_SIZE (64u * 1024u * 1024u)
-
+/* Descriptors live where a driver puts DMA memory, and on Xbox that is
+ * MmAllocateContiguousMemory: the contiguous window counts, as RAM and the
+ * arena do. */
 static int guest_ok(uint32_t va, uint32_t bytes)
 {
-    size_t mapped = xbox_GetMappedSize();
-
-    if (va == 0 || mapped == 0)
-        return 0;
-    if (xbox_mem2_arena_has(va, bytes))
-        return 1;
-    /* Descriptors live where a driver puts DMA memory, and on Xbox that is
-     * MmAllocateContiguousMemory -- the contiguous window, not low RAM. The
-     * bound below reads as "is this in RAM", which is not the question: the
-     * window is mapped too, at the same offset, and is exactly where the Xbox
-     * USB stack builds its endpoint and transfer descriptors. Rejecting it
-     * made every rd32 return 0 and every wr32 a no-op, so the walker looked at
-     * an empty list and the driver waited forever for a done queue that could
-     * not be written. DDS9's first control transfer sits at 0x80408940. */
-    if (va >= OHCI_CONTIG_BASE
-            && (uint64_t)va + bytes <= (uint64_t)OHCI_CONTIG_BASE
-                                     + OHCI_CONTIG_SIZE)
-        return 1;
-    return (uint64_t)va + bytes <= (uint64_t)mapped;
+    return va != 0 && xbox_GuestMapped(va, bytes);
 }
 
 /* A host controller is a bus master: every pointer the driver hands it --

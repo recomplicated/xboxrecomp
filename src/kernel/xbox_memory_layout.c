@@ -381,12 +381,6 @@ static void *win_reserve_guest_window(HANDLE mapping, size_t ram_size)
     return NULL;
 }
 #endif /* _WIN32 */
-/* Bytes of guest address space mapped at guest 0 (RAM), for bounds-checking
- * a guest pointer that came out of guest memory. 0 before the layout. */
-size_t xbox_GetMappedSize(void)
-{
-    return g_memory_base ? g_xbox_total_ram : 0;
-}
 
 static HANDLE g_nv2a_ack_thread = NULL;
 static volatile LONG g_nv2a_ack_stop = 0;
@@ -1005,18 +999,9 @@ static int fence_readable(uint32_t va, uint32_t bytes)
      * dev + get_ptr_off through as 0x34 and faulted on the very first tick. */
     if (g_memory_base == NULL || va < XBOX_FS_BASE)
         return 0;
-    /* The contiguous window is mapped separately and sits far above the main
-     * range, so a size check against the RAM size rejects it. The fence a
-     * title waits on is exactly the kind of block that lives there --
-     * MmAllocateContiguousMemory is where a GPU-written semaphore comes
-     * from -- so a chain ending in that window has to be followed, not
-     * discarded. */
-    if (va >= XBOX_CONTIG_BASE
-            && (uint64_t)va + bytes <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)
-        return g_contig_memory != NULL;
-    if (xbox_mem2_arena_has(va, bytes))
-        return 1;
-    return (size_t)va + bytes <= g_xbox_total_ram;
+    /* The window counts: a GPU-written semaphore comes from
+     * MmAllocateContiguousMemory, so a chain ending there is followed. */
+    return xbox_GuestMapped(va, bytes);
 }
 
 static int s_nv2a_trace = 0;
@@ -1068,6 +1053,8 @@ static void framebuffer_probe_tick(void)
     if (last_ms && (now - last_ms) < 1000)
         return;
     last_ms = now;
+    /* RAM only: a framebuffer in the window would be hashed every second on
+     * this thread, and the GPU renderer never writes it there anyway. */
     if ((size_t)s_fb_va + s_fb_pitch * s_fb_height > g_xbox_total_ram)
         return;
     p = (const uint32_t *)((uintptr_t)s_fb_va + g_memory_offset);
@@ -2058,16 +2045,14 @@ static unsigned  s_watchdog_secs;
 static int peek_readable(uint32_t va)
 {
     struct { const void *mapped; uint32_t base; uint64_t size; } win[] = {
-        { g_memory_base,   XBOX_BASE_ADDRESS, (uint64_t)g_xbox_total_ram },
-        { g_memory_base,   g_xbox_arena_base,                 /* arena */
-          (uint64_t)g_xbox_heap_top - g_xbox_arena_base },
-        { g_contig_memory, XBOX_CONTIG_BASE,  XBOX_CONTIG_SIZE },
         { g_nv2a_memory,   XBOX_NV2A_BASE,    XBOX_NV2A_SIZE },
         { g_mcpx_memory,   XBOX_MCPX_BASE,    XBOX_MCPX_SIZE },
         { g_flash_memory,  XBOX_FLASH_BASE,   XBOX_FLASH_SIZE },
     };
     size_t i;
 
+    if (va >= XBOX_BASE_ADDRESS && xbox_GuestMapped(va, 4))
+        return 1;
     for (i = 0; i < sizeof(win) / sizeof(win[0]); i++) {
         if (!win[i].mapped || !win[i].size)
             continue;
@@ -3817,11 +3802,14 @@ void xbox_MemoryLayoutShutdown(void)
     fprintf(stderr, "xbox_MemoryLayoutShutdown: released\n");
 }
 
-BOOL xbox_IsXboxAddress(uintptr_t address)
+int xbox_GuestMapped(uint32_t va, uint32_t bytes)
 {
-    return (g_memory_base && address >= XBOX_BASE_ADDRESS &&
-            address < XBOX_BASE_ADDRESS + g_xbox_total_ram)
-        || xbox_mem2_arena_has((uint32_t)address, 1);
+    uint64_t end = (uint64_t)va + bytes;
+
+    if (end <= g_xbox_total_ram || xbox_mem2_arena_has(va, bytes))
+        return 1;
+    return va >= XBOX_CONTIG_BASE
+        && end <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE;
 }
 
 void *xbox_GetMemoryBase(void)

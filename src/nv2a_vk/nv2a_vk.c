@@ -40,7 +40,7 @@
 #include "nv2a_vk_vtx.h"
 #include "nv2a_vk_spirv.h"
 
-extern int xbox_mem2_arena_has(uint32_t va, uint32_t bytes);
+extern int xbox_GuestMapped(uint32_t va, uint32_t bytes);
 
 #define SLOTS_2D   8192u
 #define SLOTS_3D   512u
@@ -1044,15 +1044,9 @@ static void to_layout(Image *img, VkImageAspectFlags aspect, VkImageLayout *now,
 /* Memory the guest owns (the executor's guest_span_ok). */
 static int guest_span_ok(uint64_t va, uint64_t bytes)
 {
-    uint64_t end = va + bytes;
-
     if (!va || !bytes || bytes > 0x10000000u)
         return 0;
-    if (end <= (uint64_t)XBOX_CONTIG_SIZE)
-        return 1;
-    if (va <= 0xFFFFFFFFu && xbox_mem2_arena_has((uint32_t)va, (uint32_t)bytes))
-        return 1;
-    return va >= XBOX_CONTIG_BASE && end <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE;
+    return va <= 0xFFFFFFFFu && xbox_GuestMapped((uint32_t)va, (uint32_t)bytes);
 }
 
 static uint64_t zeta_bytes(const Zeta *z)
