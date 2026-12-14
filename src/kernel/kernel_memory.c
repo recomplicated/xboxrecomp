@@ -174,10 +174,7 @@ ULONG_PTR __stdcall xbox_MmGetPhysicalAddress(PVOID BaseAddress)
      * with bit 31 set, and the corruption surfaces as wrong geometry with
      * nothing naming this function.
      */
-    uint32_t pa;
-
-    xbox_mem2_guest_to_phys((uint32_t)(uintptr_t)BaseAddress, &pa);
-    return (ULONG_PTR)pa;
+    return (ULONG_PTR)xbox_mem2_guest_to_phys((uint32_t)(uintptr_t)BaseAddress);
 }
 
 VOID __stdcall xbox_MmPersistContiguousMemory(PVOID BaseAddress, ULONG NumberOfBytes, BOOLEAN Persist)

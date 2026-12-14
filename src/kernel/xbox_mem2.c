@@ -132,19 +132,17 @@ int xbox_mem2_arena_has(uint32_t va, uint32_t bytes)
         && (uint64_t)va + bytes <= g_xbox_arena_top;
 }
 
-int xbox_mem2_guest_to_phys(uint32_t va, uint32_t *pa)
+uint32_t xbox_mem2_guest_to_phys(uint32_t va)
 {
     if (va >= XBOX_CONTIG_BASE
             && (uint64_t)va < (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)
-        *pa = va - XBOX_CONTIG_BASE;
+        return va - XBOX_CONTIG_BASE;
     /* RAM up to the end of the image; page zero holds nothing, so a null
      * pointer stays 0. */
-    else if (g_xbox_image_phys && va >= 0x1000
+    if (g_xbox_image_phys && va >= 0x1000
             && va < g_xbox_arena_top - g_xbox_image_phys)
-        *pa = g_xbox_image_phys + va;
-    else
-        *pa = va;
-    return 1;
+        return g_xbox_image_phys + va;
+    return va;
 }
 
 int xbox_mem2_phys_to_guest(uint32_t pa, uint32_t *va)

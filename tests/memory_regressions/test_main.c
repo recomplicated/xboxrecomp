@@ -268,8 +268,8 @@ int main(int argc, char **argv)
               xbox_mem2_arena_has(XBOX_STACK_TOP, 16) &&
               !xbox_mem2_arena_has(g_xbox_arena_top, 4) && !xbox_mem2_arena_has(0, 4),
               "the arena holds them; above it and page zero are not in it", NULL);
-        check(xbox_mem2_guest_to_phys(scratch, &pa) && pa == scratch &&
-              xbox_mem2_phys_to_guest(pa, &va) && va == scratch,
+        pa = xbox_mem2_guest_to_phys(scratch);
+        check(pa == scratch && xbox_mem2_phys_to_guest(pa, &va) && va == scratch,
               "a heap address is its own physical number, both ways", NULL);
     }
 
