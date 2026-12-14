@@ -1117,6 +1117,12 @@ static void surface_swizzle_update(void)
                            &s_swz_mx, &s_swz_my);
 }
 
+/* Rows of the surface per displayed row: 2 with 2x2 anti-aliasing, else 1. */
+static uint32_t surface_aa_sy(void)
+{
+    return s_gpu.aa_sy > 1.5f ? 2 : 1;
+}
+
 /* A surface was cleared: the host shows it until the title flips. */
 static void show_cleared_surface(void)
 {
@@ -1134,7 +1140,7 @@ static void show_cleared_surface(void)
     if (s_gpu.flips == 0) {
         f.va = dma_resolve(s_gpu.color_offset);
         f.pitch = s_gpu.pitch;
-        f.aa_sy = s_gpu.aa_sy > 1.5f ? 2 : 1;
+        f.aa_sy = surface_aa_sy();
         f.format = s_gpu.format & 0xF;
     }
 
@@ -5307,6 +5313,71 @@ static int blit_method(uint32_t cls, uint32_t method, uint32_t param)
     return 0;
 }
 
+/* FLIP_STALL: the frame the title has finished, to the back end and then the
+ * host. The host is told whether the back end showed it; if not, it copies
+ * it from guest memory now.
+ *
+ * The buffer the title has finished is the one the last batch drew into,
+ * which is what drawn_offset holds and why it exists: by the flip,
+ * color_offset has already moved to the next buffer. Copying here, rather
+ * than letting the window read guest memory on its own clock, is what stops
+ * it showing a surface the rasteriser is still writing. */
+static void flip_hand_over(void)
+{
+    static uint32_t draws_at_flip;
+    uint32_t done = s_gpu.drawn_offset ? s_gpu.drawn_offset : s_gpu.color_offset;
+    uint32_t pitch = s_gpu.drawn_offset ? s_gpu.drawn_pitch : s_gpu.pitch;
+    uint32_t va = 0;
+    int shown = 0;          /* the back end hands the picture over itself */
+    HostFrame f;
+
+    if (s_gpu.pitch && done)
+        va = dma_resolve(done);
+    if (s_be->flip) {
+        Nv2aPresent p;
+
+        memset(&p, 0, sizeof p);
+        p.va = va;
+        p.pitch = pitch;
+        p.aa_sy = surface_aa_sy();
+        shown = s_be->flip(&p);
+    }
+    memset(&f, 0, sizeof f);
+    if (va) {
+        f.va = va;
+        f.pitch = pitch;
+        f.aa_sy = surface_aa_sy();
+        f.format = s_gpu.drawn_offset ? s_gpu.drawn_format : s_gpu.format & 0xF;
+    }
+    f.draws = s_gpu.draws - draws_at_flip;
+    f.shown = shown;
+    draws_at_flip = s_gpu.draws;
+    xbox_HostFrameDone(&f);
+}
+
+/* RECOMP_FB_DUMP_FLIPS: dump every presented frame, not one per report -- a
+ * consecutive sequence, which is what a headless recording (frames ->
+ * ffmpeg) needs. "1" dumps from boot; any other value names a file, and
+ * frames are dumped while it exists, so a capture can start mid-game without
+ * writing gigabytes of menus first. */
+static void flip_dump(void)
+{
+    static const char *spec = (const char *)-1;
+
+    if (spec == (const char *)-1)
+        spec = getenv("RECOMP_FB_DUMP_FLIPS");
+    if (spec) {
+        int on = strcmp(spec, "1") == 0;
+        if (!on) {
+            FILE *f = fopen(spec, "rb");
+            if (f) { fclose(f); on = 1; }
+        }
+        s_flip_dumping = on;
+        if (on)
+            dump_surface_bmp();
+    }
+}
+
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 {
     if (s_capture)
@@ -5675,71 +5746,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         if (s_ftrace == 2)
             fprintf(stderr, "[FTRACE] FLIP_STALL presenting %08X (color now %08X)%c",
                     s_gpu.drawn_offset, s_gpu.color_offset, 10);
-        {
-        uint32_t done = s_gpu.drawn_offset ? s_gpu.drawn_offset : s_gpu.color_offset;
-        uint32_t done_pitch = s_gpu.drawn_offset ? s_gpu.drawn_pitch : s_gpu.pitch;
-        uint32_t aa_sy = s_gpu.aa_sy > 1.5f ? 2 : 1;
-        int shown = 0;          /* the back end hands the picture over itself */
-
-        if (!s_gpu.pitch)
-            done = 0;
-        if (s_be->flip) {
-            Nv2aPresent p;
-
-            memset(&p, 0, sizeof p);
-            p.va = done ? dma_resolve(done) : 0;
-            p.pitch = done_pitch;
-            p.aa_sy = aa_sy;
-            shown = s_be->flip(&p);
-        }
-        /* Tell the host the frame just finished, and whether the back end
-         * showed it; if not, the host copies it from guest memory now.
-         *
-         * The buffer the title has finished is the one the last batch drew
-         * into, which is what drawn_offset holds and why it exists: by the
-         * flip, color_offset has already moved to the next buffer. Copying
-         * here, rather than letting the window read guest memory on its own
-         * clock, is what stops it showing a surface the rasteriser is still
-         * writing. */
-        {
-            static uint32_t draws_at_flip;
-            HostFrame f;
-
-            memset(&f, 0, sizeof f);
-            if (done) {
-                f.va = dma_resolve(done);
-                f.pitch = done_pitch;
-                f.aa_sy = aa_sy;
-                f.format = s_gpu.drawn_offset ? s_gpu.drawn_format
-                                              : s_gpu.format & 0xF;
-            }
-            f.draws = s_gpu.draws - draws_at_flip;
-            f.shown = shown;
-            draws_at_flip = s_gpu.draws;
-            xbox_HostFrameDone(&f);
-        }
-        }
-        {
-            /* RECOMP_FB_DUMP_FLIPS: dump every presented frame, not one per
-             * report -- a consecutive sequence, which is what a headless
-             * recording (frames -> ffmpeg) needs. "1" dumps from boot; any
-             * other value names a file, and frames are dumped while it
-             * exists, so a capture can start mid-game without writing
-             * gigabytes of menus first. */
-            static const char *spec = (const char *)-1;
-            if (spec == (const char *)-1)
-                spec = getenv("RECOMP_FB_DUMP_FLIPS");
-            if (spec) {
-                int on = strcmp(spec, "1") == 0;
-                if (!on) {
-                    FILE *f = fopen(spec, "rb");
-                    if (f) { fclose(f); on = 1; }
-                }
-                s_flip_dumping = on;
-                if (on)
-                    dump_surface_bmp();
-            }
-        }
+        flip_hand_over();
+        flip_dump();
         s_gpu.drawn_stale = 1;
         nv2a_perf_frame();
 

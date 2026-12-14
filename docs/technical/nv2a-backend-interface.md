@@ -307,7 +307,8 @@ stack; it calls `shutdown` of the one it replaces. The software back end is
 the code that was there, still reading the executor's state. The executor
 does a cleared or drawn surface's bookkeeping (the shown surface, the clear
 count) for any other table the way the software back end does it for
-itself. The flip calls `flip`; a frame dump calls `sync(va, bytes,
+itself (for clears, one function for every back end since the tidy-up after
+F). The flip calls `flip`; a frame dump calls `sync(va, bytes,
 NV2A_SYNC_DUMP)` with the dumped range, where the Vulkan renderer used to
 store all of guest memory. Until D the old registrations went through a
 compatibility table in the executor; until E a Vulkan refusal called the
@@ -328,10 +329,10 @@ the target's format once. The count is a line of its own in
 `RECOMP_NV2A_VK_STATS`'s report ("refused draws and clears since the
 start") and in `nv2a-replay --mode vulkan`'s statistics, where it is 0 on
 all 60 captures. `nv2a_backend_software()`
-and the CPU-batch copy-back cause went with it. Not done: the executor's
-own depth and stencil buffers (`zbuf_clear`, `stencil_clear`) still note
-clears whatever back end draws; they cost a flag each and are section 2's
-later work.
+and the CPU-batch copy-back cause went with it. The executor's own depth
+and stencil buffers (`zbuf_clear`, `stencil_clear`) still noted clears
+whatever back end drew; the tidy-up after F moved them into the software
+clear.
 
 **F.** Built as section 5 now says (the user's decision of 2026-12-14:
 `flip` returning 0 keeps meaning "the host shows guest memory", told to the
@@ -352,6 +353,16 @@ host as `shown` and not be copied, and the `fb_present` test shows an
 X1R5G5B5 picture from the format the call carries. Not done: the SDL window
 was syntax-checked with gcc only (no SDL on this machine), not built or run;
 no game has run with stage F.
+
+**After F, a tidy-up** (four commits, no interface change):
+`clear_done()` does a clear's bookkeeping (the count, the log lines, the
+drawn surface, the host told) after whichever back end cleared, and
+`soft_clear()` only writes pixels; every clear is counted now, depth-only
+ones too. The CPU depth and stencil clears are the software clear's.
+`nv2a_pb_exec_on_flip()` is gone: its one user, `nv2a-replay`, counts flips
+in `xbox_HostFrameDone`. The flip's hand-over to the back end and the host
+is `flip_hand_over()`, the flip dump `flip_dump()`. Checked as a stage: the
+three checks passed on the last of the four commits only.
 
 ## Not in this work
 
