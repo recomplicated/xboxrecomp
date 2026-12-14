@@ -21,10 +21,9 @@
  * the number, where a title following the window rule looks. So a number at
  * or above 64 MB is the guest address of the same value.
  *
- * Freed memory is always given back (as under RECOMP_HEAP_RECLAIM), there are
- * no RAM mirrors, and the contiguous window is filled from the top, as the
- * console's kernel fills it. The hooks in the
- * layout and device files are marked "mem2".
+ * Freed memory is always given back, there are no RAM mirrors, and the
+ * contiguous window is filled from the top, as the console's kernel fills it.
+ * The hooks in the layout and device files are marked "mem2".
  *
  * docs/technical/memory-experiment.md has the background and the findings.
  */

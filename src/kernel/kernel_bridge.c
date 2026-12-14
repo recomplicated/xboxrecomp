@@ -1657,7 +1657,8 @@ static void bridge_NtQueryVirtualMemory(void)
     g_eax = 0;                                          /* STATUS_SUCCESS */
 }
 
-/* NtFreeVirtualMemory without RECOMP_HEAP_RECLAIM, answered in guest terms.
+/* NtFreeVirtualMemory for memory that is not a live heap block, answered in
+ * guest terms.
  *
  * Both pointer arguments are guest addresses of guest values: *BaseAddress is
  * a 32-bit guest VA and *FreeSize a 32-bit byte count. Handing
@@ -1675,9 +1676,8 @@ static void bridge_NtQueryVirtualMemory(void)
  *   MEM_DECOMMIT  the pages stay mapped; they are zeroed, which is what the
  *                 title sees on hardware when it commits them again (a
  *                 recommit is a no-op in the allocate bridge).
- *   MEM_RELEASE   the heap block goes back to xbox_HeapFree (reused only
- *                 under RECOMP_HEAP_RECLAIM). A reservation above RAM comes
- *                 from a bump allocator and is not reused.
+ *   MEM_RELEASE   a heap block goes back to xbox_HeapFree. A reservation
+ *                 above RAM comes from a bump allocator and is not reused.
  *
  * NT rounds the range out to whole pages and writes the rounded base and
  * size back, and so does this. */
@@ -1807,10 +1807,10 @@ static void bridge_NtFreeVirtualMemory(void)
 
     /* Memory NtAllocateVirtualMemory took from the guest heap. The call below
      * reads the 32-bit guest slots as host pointers and hands them to
-     * VirtualFree, which fails, so none of it ever came back. Under
-     * RECOMP_HEAP_RECLAIM a release returns the block to the heap and a
-     * decommit zeroes the pages it names, since heap memory stays committed. */
-    if (xbox_HeapReclaimEnabled() && base_ptr && size_ptr) {
+     * VirtualFree, which fails, so none of it ever came back. A release
+     * returns the block to the heap and a decommit zeroes the pages it
+     * names, since heap memory stays committed. */
+    if (base_ptr && size_ptr) {
         uint32_t vm_base = BRIDGE_MEM32(base_ptr);
         uint32_t left = xbox_HeapBlockSize(vm_base);
 

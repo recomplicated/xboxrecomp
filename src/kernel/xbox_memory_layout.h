@@ -166,7 +166,7 @@ uint32_t xbox_ContiguousAllocEx(uint32_t size, uint32_t alignment,
                                 uint32_t phys_lo, uint32_t phys_hi);
 /* Record a block the caller placed itself, so it is not handed out again. */
 void xbox_ContiguousClaim(uint32_t va, uint32_t size);
-/* Release a block (RECOMP_HEAP_RECLAIM only); 0 if va is not in the window. */
+/* Release a block; 0 if va is not in the window. */
 int xbox_ContiguousFree(uint32_t va);
 /* Bytes from va to the end of its block, 0 if va is not allocated. */
 uint32_t xbox_ContiguousBlockSize(uint32_t va);
@@ -524,13 +524,6 @@ void xbox_HeapNoteCommit(uint32_t va, uint32_t size, int commit);
  * the translated address describes the whole guest mapping.
  */
 uint32_t xbox_HeapBlockSize(uint32_t xbox_va);
-
-/**
- * True when RECOMP_HEAP_RECLAIM is set: freed heap blocks are split rather than
- * handed over whole, and NtFreeVirtualMemory returns heap memory to the heap.
- * Off by default; it changes which address later allocations get.
- */
-int xbox_HeapReclaimEnabled(void);
 
 /**
  * Get the file mapping handle for the Xbox memory region.

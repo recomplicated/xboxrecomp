@@ -150,8 +150,7 @@ static void test_virtual_memory(void)
     uint32_t pbase = g_scratch, psize = g_scratch + 4, base, next, st, i;
     int intact = 1, zeroed = 1;
 
-    printf("NtFreeVirtualMemory (%s)\n", xbox_HeapReclaimEnabled()
-           ? "RECOMP_HEAP_RECLAIM" : "default");
+    printf("NtFreeVirtualMemory\n");
     G32(pbase) = 0;
     G32(psize) = 0x10000;
     st = CALL(ORD_NTALLOC, pbase, 0, psize, 0x3000 /* RESERVE|COMMIT */, 4);
@@ -197,14 +196,9 @@ static void test_virtual_memory(void)
     snprintf(d, sizeof d, "status 0x%08X", st);
     check(st == 0xC000009Fu, "MEM_RELEASE inside a block: FREE_VM_NOT_AT_BASE", d);
 
-    /* Release: size must be 0; the whole block goes back to the heap. The
-     * RECOMP_HEAP_RECLAIM path (upstream's) takes a nonzero size as 0. */
+    /* Release: the whole block goes back to the heap (a nonzero size is
+     * taken as 0). */
     G32(pbase) = base;
-    G32(psize) = 0x1000;
-    if (!xbox_HeapReclaimEnabled()) {
-        st = CALL(ORD_NTFREE, pbase, psize, 0x8000);
-        check(st != 0, "MEM_RELEASE with a nonzero size is refused", NULL);
-    }
     G32(psize) = 0;
     st = CALL(ORD_NTFREE, pbase, psize, 0x8000 /* MEM_RELEASE */);
     snprintf(d, sizeof d, "status 0x%08X size 0x%X", st, G32(psize));

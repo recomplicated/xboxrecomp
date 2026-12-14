@@ -3944,22 +3944,6 @@ static int g_heap_block_count = 0;
  * the main one), and the table above is shared state. */
 static SRWLOCK g_heap_lock = SRWLOCK_INIT;
 
-/* RECOMP_HEAP_RECLAIM: give memory back properly.
- *
- * Reuse below hands a whole freed block to whatever asks next, however small,
- * and freeing skips over the empty slots that merging leaves behind, so a
- * title that allocates and frees a lot drains the heap far faster than it
- * uses it. Fixing that changes which address every later allocation gets, in
- * every title that ever frees, so it is off unless asked for. Read once: the
- * heap is hit constantly and the answer does not change. */
-int xbox_HeapReclaimEnabled(void)
-{
-    static int on = -1;
-    if (on < 0)
-        on = 1;                    /* mem2 always gives memory back */
-    return on;
-}
-
 /* Bytes in live blocks. Changed under g_heap_lock. */
 static uint32_t g_heap_live_bytes;
 
@@ -4236,12 +4220,10 @@ void xbox_FreeThreadStack(uint32_t stack_top)
  * it is free. XBOX_GPU_INSTANCE_DEFAULT stays carved off the top for the
  * GPU-instance bridge.
  *
- * Freed blocks are reused only under RECOMP_HEAP_RECLAIM, as before: without
- * it MmFreeContiguousMemory releases nothing and the arena fills in address
- * order. Contiguous blocks are also every texture and vertex buffer a D3D
- * title creates, and those come and go with the scene; a title that frees and
- * reallocates them as each texture pack loads runs the 64 MB window out
- * without the switch.
+ * Freed blocks are reused. Contiguous blocks are every texture and vertex
+ * buffer a D3D title creates, and those come and go with the scene; a title
+ * that frees and reallocates them as each texture pack loads ran the 64 MB
+ * window out when MmFreeContiguousMemory released nothing.
  *
  * Locked: textures are created from loader threads as well as the main one. */
 #define CONTIG_PAGE       4096u
@@ -4511,8 +4493,7 @@ void xbox_ContiguousClaim(uint32_t va, uint32_t size)
     mem_peak_check();
 }
 
-/* Release a block (RECOMP_HEAP_RECLAIM only). Returns 1 if va is in the
- * window, 0 if this arena never handed it out -- the caller decides whether
+/* Release a block. Returns 1 if va is in the window, 0 if this arena never handed it out -- the caller decides whether
  * that is someone else's. */
 int xbox_ContiguousFree(uint32_t va)
 {
@@ -4522,10 +4503,6 @@ int xbox_ContiguousFree(uint32_t va)
     if (va < XBOX_CONTIG_BASE
             || (uint64_t)va >= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)
         return 0;
-    /* Ours, but kept: without RECOMP_HEAP_RECLAIM contiguous memory is never
-     * reused, and 1 stops the caller handing it to the general heap. */
-    if (!xbox_HeapReclaimEnabled())
-        return 1;
     first = (va - XBOX_CONTIG_BASE) / CONTIG_PAGE;
 
     contig_lock();
@@ -4819,45 +4796,13 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
      * 48 MB in 4,726 allocations, and its second D3D CreateDevice then failed
      * with E_OUTOFMEMORY -- which the title reports by clearing
      * global_d3d_device, so the rasterizer asserts and startup stops. */
-    if (xbox_HeapReclaimEnabled()) {
-        /* Take only what the request needs; see xbox_HeapReclaimEnabled(). */
-        size = (size + 15) & ~15u;
-        result = heap_carve_free(size, alignment);
-        if (result)
-            return result;
-    } else {
-        for (int i = 0; i < g_heap_block_count; i++) {
-            if (!g_heap_blocks[i].free || g_heap_blocks[i].size < size) {
-                continue;
-            }
-            if (g_heap_blocks[i].addr & (alignment - 1)) {
-                continue;   /* wrong alignment for this request */
-            }
-            /* A freed block far bigger than the request is split, not handed
-             * out whole. Kung Fu Chaos frees a level's 6.8 MB buffers when it
-             * leaves a match load with B; the next small requests each took one
-             * of them whole (15 MB of slack in reused blocks), and reloading
-             * the menu then found no room for its own 6.8 MB buffer: malloc
-             * returned 0, the asset stayed empty and the game crashed. Small
-             * slack keeps the old behaviour, so most reuse is unchanged.
-             * RECOMP_HEAP_SPLIT=0 hands blocks out whole again. */
-            static int split = -1;
-            if (split < 0) {
-                const char *e = getenv("RECOMP_HEAP_SPLIT");
-                split = !(e && e[0] == '0');
-            }
-            if (split && g_heap_blocks[i].size - size >= 0x10000u) {
-                result = heap_carve_block(i, (size + 15) & ~15u, alignment);
-                if (result)
-                    return result;
-            }
-            g_heap_blocks[i].free = 0; g_heap_blocks[i].named = 0;
-            result = g_heap_blocks[i].addr;
-            g_heap_live_bytes += g_heap_blocks[i].size;
-            memset((void *)((uintptr_t)result + g_memory_offset), 0, size);
-            return result;
-        }
-    }
+    /* Take only what the request needs: handing a whole freed block to
+     * whatever asked next, however small, drained the heap far faster than
+     * titles used it. */
+    size = (size + 15) & ~15u;
+    result = heap_carve_free(size, alignment);
+    if (result)
+        return result;
 
     /* Align the next pointer */
     if (!g_heap_next) xbox_heap_reset_base();
@@ -4989,18 +4934,16 @@ void xbox_HeapFree(uint32_t xbox_va)
         /* Coalesce with neighbours. Blocks are recorded in bump order, so
          * index order is address order and adjacency is a simple end==start
          * test. Keeps large contiguous requests satisfiable after a lot of
-         * small churn. Under RECOMP_HEAP_RECLAIM the neighbour search steps
-         * over the empty slots (size 0) earlier merges leave behind; without
-         * that, one merge stops every later one dead.
+         * small churn. The neighbour search steps over the empty slots
+         * (size 0) earlier merges leave behind; without that, one merge
+         * stops every later one dead.
          *
          * An emptied slot keeps its address: heap_block_at binary-searches
          * the table by address. */
         {
             int n = i + 1, p = i - 1, m = i;
-            if (xbox_HeapReclaimEnabled()) {
-                while (n < g_heap_block_count && g_heap_blocks[n].size == 0) n++;
-                while (p >= 0 && g_heap_blocks[p].size == 0) p--;
-            }
+            while (n < g_heap_block_count && g_heap_blocks[n].size == 0) n++;
+            while (p >= 0 && g_heap_blocks[p].size == 0) p--;
             if (n < g_heap_block_count && g_heap_blocks[n].free &&
                 g_heap_blocks[i].addr + g_heap_blocks[i].size == g_heap_blocks[n].addr) {
                 g_heap_blocks[i].size += g_heap_blocks[n].size;
