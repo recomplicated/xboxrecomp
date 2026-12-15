@@ -315,7 +315,8 @@ Wreckless did exactly this and reached its main loop with no renderer set up.
 - NV2A register space has no semantics by default and nothing raises a GPU
   interrupt, so a D3D callback driven by one (swap, fence, notifier) never
   fires. `RECOMP_NV2A_TRACE=1` shows whether `DMA_PUT` moves at all;
-  `RECOMP_PB_EXEC=1` actually consumes the pushbuffer.
+  `RECOMP_PB_EXEC=1` (with `RECOMP_NV2A_VK=1` or `0`) actually consumes the
+  pushbuffer.
 - `RECOMP_WATCHDOG_SECS=N` dumps registers, PUT/GET and the guest stack when
   the title stops making progress -- it names the wait.
 - `RECOMP_WAIT_LOG=1` prints one `[WAIT]` line to stderr for each

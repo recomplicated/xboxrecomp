@@ -76,7 +76,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 
 | Variable | Default | What it does | Where |
 |---|---|---|---|
-| `RECOMP_PB_EXEC` | off | Executes the title's pushbuffer. | `nv2a_pb_scan.c`, `xbox_memory_layout.c` |
+| `RECOMP_PB_EXEC` | off | Executes the title's pushbuffer. Needs `RECOMP_NV2A_VK` to say who draws. | `nv2a_pb_scan.c`, `xbox_memory_layout.c` |
 | `RECOMP_PB_SCAN` | off | Read-only survey of the pushbuffer; ranks what is not implemented. | `nv2a_pb_scan.c`, `xbox_memory_layout.c` |
 | `RECOMP_NV2A_TRACE` | off | Shows whether `DMA_PUT` moves at all. | `xbox_memory_layout.c` |
 | `RECOMP_PB_REPORT_MS=N` | 10000 | Milliseconds between `[GPU]` reports (minimum 100). | `xbox_memory_layout.c` |
@@ -107,7 +107,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_TEX_DUMP_EVERY=N` | 0 | Dumps every Nth texture bind instead. | `nv2a_pb_exec.c` |
 | `RECOMP_FB_DUMP=<prefix>` | off | Writes the draw surface as a BMP at each report. | `nv2a_pb_exec.c`, `fb_present.c` |
 | `RECOMP_FB_DUMP_FLIPS` | off | `1` dumps every flip; any other value names a file whose existence turns dumping on. | `nv2a_pb_exec.c` |
-| `RECOMP_NV2A_VK=1` | off | Draws on Vulkan instead of the CPU rasteriser, in a build with `XBOXRECOMP_NV2A_VK` ([design](../technical/nv2a-vulkan.md)). Needs `RECOMP_PB_EXEC=1`. Windows. | `nv2a_vk.c` |
+| `RECOMP_NV2A_VK` | none | Who draws: `1` Vulkan, `0` the CPU rasteriser. With `RECOMP_PB_EXEC` set and this not, the process ends at start with a line that says so. Vulkan takes a build with `XBOXRECOMP_NV2A_VK` ([design](../technical/nv2a-vulkan.md)). Needs `RECOMP_PB_EXEC=1`. If Vulkan cannot start, the process ends with one `[NV2A-VK]` line that says why. Windows. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_STATS=1` | off | With the above: what a frame took, every 60 flips. Times every draw, which costs about 0.2 ms a frame of 1,300. Also lists why surfaces went to guest memory and why overlapping ones were not combined on the card, the draws and clears refused (into a target the card cannot draw: not drawn) since the start, the batches not drawn since the start because the card cannot transform their vertices, by reason, and the 2D copies done on the card and in guest memory since the start (why, for those over drawn surfaces: said once each). | `nv2a_vk.c` |
 | `RECOMP_NV2A_REPORT_QUIET_US=<us>` | 25 | With the above: a visibility answer the title asked for goes to the card once the pushbuffer has had nothing new for this long (the title is probably waiting for it), not each time the walk catches up. `0`: each time, as before ([why](../technical/nv2a-vulkan-submits.md)). | `nv2a_pb_exec.c` |
 | `RECOMP_NV2A_SUBMIT_AGE_US=<us>` | 2000 | With the above: what is recorded goes to the card once it is this old, so the card starts early and no answer waits much longer. `0`: only at the flip and for answers. | `nv2a_vk.c` |

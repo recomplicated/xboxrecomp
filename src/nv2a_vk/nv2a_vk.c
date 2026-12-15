@@ -7334,12 +7334,13 @@ static const Nv2aBackend s_table = {
     vk_report_clear, vk_report, vk_idle, vk_poll
 };
 
-int nv2a_vk_init(void)
+/* NULL, or why this host cannot. */
+static const char *start(void)
 {
     const char *failed = NULL, *e;
 
     if (g.frame)
-        return 1;
+        return NULL;
     (void)nv2a_vk_pipeline_cache_path();    /* before there are threads */
     if (!nv2a_vk_api_load())                failed = "no Vulkan loader";
     else if (!create_instance())            failed = "no Vulkan instance";
@@ -7349,10 +7350,8 @@ int nv2a_vk_init(void)
     else if (!create_stream())              failed = "no memory for vertices";
     else if (!create_descriptors())         failed = "no descriptors";
     else if (!create_shaders())             failed = "no shaders";
-    if (failed) {
-        fprintf(stderr, "[NV2A-VK] not used: %s\n", failed);
-        return 0;
-    }
+    if (failed)
+        return failed;
     nv2a_backend_register(&s_table);
     g.frame = 1;
     cache_open();
@@ -7409,19 +7408,33 @@ int nv2a_vk_init(void)
     else if (nv2a_capture_on())                 /* it saves guest memory as it is */
         nv2a_vk_capture_copyback(1);
     fprintf(stderr, "[NV2A-VK] drawing on %s\n", g.props.deviceName);
-    return 1;
+    return NULL;
+}
+
+int nv2a_vk_init(void)
+{
+    const char *why = start();
+
+    if (why)
+        fprintf(stderr, "[NV2A-VK] not used: %s\n", why);
+    return !why;
 }
 
 void nv2a_vk_init_from_env(void)
 {
-    const char *e = getenv("RECOMP_NV2A_VK");
+    const char *e = getenv("RECOMP_NV2A_VK"), *why;
 
     if (!e || strcmp(e, "0") == 0)
         return;
-    if (!nv2a_vk_present_possible())
-        fprintf(stderr, "[NV2A-VK] not used: no window output on this host\n");
-    else if (nv2a_vk_init())
-        nv2a_vk_settings_load();
+    why = nv2a_vk_present_possible() ? start() : "no window output on this host";
+    if (why) {
+        fprintf(stderr, "[NV2A-VK] RECOMP_NV2A_VK asks for Vulkan, which cannot start"
+                " (%s): ending. RECOMP_NV2A_VK=0 draws on the CPU.\n", why);
+        fflush(stdout);
+        fflush(stderr);
+        _Exit(1);
+    }
+    nv2a_vk_settings_load();
 }
 
 void nv2a_vk_textures_via_ram(int on) { g.textures_via_ram = on; }

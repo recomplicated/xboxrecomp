@@ -281,7 +281,7 @@ implementation, not as tested behaviour of the code here:
 | Variable | Does |
 |---|---|
 | `RECOMP_PB_SCAN` | read-only survey of the pushbuffer; ranks what is not implemented |
-| `RECOMP_PB_EXEC` | execute it |
+| `RECOMP_PB_EXEC` | execute it; `RECOMP_NV2A_VK` must say who draws (`1` Vulkan, `0` the CPU) |
 | `RECOMP_PB_EXEC_VERBOSE` | per-batch trace |
 | `RECOMP_FFP_TRACE` | composite matrix and sample vertices of the first fixed-function batches |
 | `RECOMP_TEX_BILINEAR` | the CPU rasteriser blends the four nearest texels of every textured pixel instead of taking the nearest one, whatever `SET_TEXTURE_FILTER` asked for. All three sampling paths: pixel-position batches, the perspective path and the register-combiner stages. Off by default: nearest texel. No mip levels, so a minified texture is not blurred by level. A GPU back end has its own filtering and is not affected |

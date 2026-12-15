@@ -12,11 +12,11 @@ extern "C" {
 #endif
 
 /* Bring Vulkan up and register with the executor. Call before the title
- * submits work. 0: this host cannot (said on stderr); the CPU draws. */
+ * submits work. 0: this host cannot (said on stderr); nothing has changed. */
 int nv2a_vk_init(void);
 
-/* The same, when RECOMP_NV2A_VK=1 asks for it and the host can show the
- * pictures. */
+/* The same, when RECOMP_NV2A_VK asks for it; the process ends if the host
+ * cannot, or cannot show the pictures. */
 void nv2a_vk_init_from_env(void);
 
 /* Nonzero: what the GPU drew is sampled by way of guest memory, to compare with.

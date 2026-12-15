@@ -6595,6 +6595,17 @@ static int present_main(void)
 }
 #endif
 
+/* Asked for and not there: the process ends inside the call (CMakeLists.txt
+ * hides the drivers and looks for the line it leaves). */
+static int no_vulkan_main(void)
+{
+    if (!memory_init())
+        return 2;
+    nv2a_vk_init_from_env();
+    puts("still running");
+    return 0;
+}
+
 /* The pipelines' file: whole and this card's, or nothing. */
 static void test_cache_file(void)
 {
@@ -6714,6 +6725,8 @@ int main(int argc, char **argv)
     if (argc > 1 && strcmp(argv[1], "present") == 0)
         return present_main();
 #endif
+    if (argc > 1 && strcmp(argv[1], "no-vulkan") == 0)
+        return no_vulkan_main();
     if (argc > 1)
         s_only = argv[1];
     {

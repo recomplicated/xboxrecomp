@@ -171,7 +171,8 @@ each is compiled before its first draw, to compare.
 `src/nv2a_vk`, off by default. Build with `-DXBOXRECOMP_NV2A_VK=ON` (and
 `XBOXRECOMP_VULKAN_INCLUDE`, the Vulkan headers); run with
 `RECOMP_PB_EXEC=1 RECOMP_NV2A_VK=1`. It needs a Vulkan 1.3 device with
-descriptor indexing; without one the CPU rasteriser draws.
+descriptor indexing; without one the process ends with one line that says
+why. `RECOMP_NV2A_VK=0` asks for the CPU rasteriser.
 A draw or a clear into a target the card cannot draw is not drawn at all:
 it is counted (`RECOMP_NV2A_VK_STATS`, and `nv2a-replay --mode vulkan`) and
 the target's format is said once.

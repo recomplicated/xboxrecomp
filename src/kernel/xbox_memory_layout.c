@@ -3744,11 +3744,32 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
     if (g_win_window_size)
         win_settle_placeholders();
 #endif
+    /* The title's drawing is executed and nobody said who draws it. */
+    if (getenv("RECOMP_PB_EXEC") && !getenv("RECOMP_NV2A_VK")) {
+        fprintf(stderr, "[NV2A] RECOMP_PB_EXEC is set and RECOMP_NV2A_VK is not:"
+                " ending. RECOMP_NV2A_VK=1 draws on Vulkan, 0 on the CPU.\n");
+        fflush(stdout);
+        fflush(stderr);
+        _Exit(1);
+    }
 #if defined(XBOXRECOMP_NV2A_VK)
     /* Last: the GPU driver allocates host memory as it comes up, and any of
      * it could land on a guest range not yet mapped (Fable's extended VMA at
      * 0x10000000 under memory model 2). */
     nv2a_vk_init_from_env();
+#else
+    {
+        const char *vk = getenv("RECOMP_NV2A_VK");
+
+        if (vk && strcmp(vk, "0") != 0) {
+            fprintf(stderr, "[NV2A-VK] RECOMP_NV2A_VK asks for Vulkan, which this build"
+                    " does not have (XBOXRECOMP_NV2A_VK): ending."
+                    " RECOMP_NV2A_VK=0 draws on the CPU.\n");
+            fflush(stdout);
+            fflush(stderr);
+            _Exit(1);
+        }
+    }
 #endif
     xbox_WatchInit();
     fprintf(stderr, "xbox_MemoryLayoutInit: complete\n");

@@ -50,6 +50,12 @@ if(XBOXRECOMP_NV2A_VK)
         set_tests_properties(nv2a-vk-shader-compile.${t} PROPERTIES ENVIRONMENT
             "RECOMP_NV2A_VK_SHADER_COMPILE=sync;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/shader-compile.${t}.cache")
     endforeach()
+    # RECOMP_NV2A_VK=1 where no driver is found: one line, and the process ends.
+    add_test(NAME nv2a-vk-asked-but-absent COMMAND nv2a-vk-draw-test no-vulkan)
+    set_tests_properties(nv2a-vk-asked-but-absent PROPERTIES TIMEOUT ${limit}
+        PASS_REGULAR_EXPRESSION "asks for Vulkan, which cannot start [^\n]*: ending"
+        FAIL_REGULAR_EXPRESSION "still running"
+        ENVIRONMENT "RECOMP_NV2A_VK=1;VK_DRIVER_FILES=none.json;VK_ICD_FILENAMES=none.json")
     if(WIN32)                           # opens a window, off the screen
         add_test(NAME nv2a-vk-present COMMAND nv2a-vk-draw-test present)
         set_tests_properties(nv2a-vk-present PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit})

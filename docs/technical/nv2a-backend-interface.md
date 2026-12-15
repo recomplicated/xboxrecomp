@@ -235,7 +235,7 @@ No behaviour changes here. `RECOMP_NV2A_VK_COPYBACK` stays as it is.
 | Switch | Fate |
 |---|---|
 | `RECOMP_D3D_PRESENT` | Removed (stage A) |
-| `RECOMP_NV2A_VK` | Stays: it now means "register the Vulkan back end". Whether Vulkan becomes the default, with the software back end asked for by name, is the user's decision and not part of this work. |
+| `RECOMP_NV2A_VK` | Stays: `1` Vulkan, `0` software, and a title that draws must have one of them (see [As built](#as-built)). |
 | `RECOMP_PB_EXEC`, `RECOMP_FB_WINDOW` | Unchanged |
 | `RECOMP_NV2A_VK_COPYBACK` and the renderer's settings | Unchanged |
 
@@ -409,6 +409,14 @@ and no longer takes NULL: `nv2a_backend_software()` names the software back
 end. Every batch is handed over, points and lines too; the software one
 draws neither. Registration itself stays, for the tests' own tables,
 `nv2a-replay --mode transform` and the software/Vulkan comparison.
+
+**Vulkan asked for is Vulkan or nothing.** With `RECOMP_NV2A_VK` set and no
+Vulkan to be had (no driver, no device that will do, no window output, a
+build without the renderer) the process ends at start with one line that
+says why; it used to go on with the software back end. `RECOMP_NV2A_VK=0`
+asks for that one. With `RECOMP_PB_EXEC` set and `RECOMP_NV2A_VK` not, the
+process ends too: there is no default. `nv2a_vk_init()`, which the tests and `nv2a-replay` call,
+still returns 0 and changes nothing.
 
 ## Not in this work
 
