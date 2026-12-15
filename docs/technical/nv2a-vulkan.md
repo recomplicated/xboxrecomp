@@ -689,6 +689,15 @@ tools and the tests draw without a window.
   executables; in one, set when the console's setting is on). Movies are
   stretched to it as on the console. `RECOMP_PRESENT_FILTER=point` scales the
   picture to the window without filtering.
+- **Edge smoothing** (`RECOMP_PRESENT_SMOOTHING=fxaa|smaa`, off by default;
+  `nv2a_vk_smooth.c`): FXAA 3.11, one compute pass, or SMAA 1x, three, over the
+  finished picture at the size it was drawn, after the display palette and before it
+  is fitted to the window. Text and menus are in that picture and are smoothed too;
+  the video overlay is not. It works with any scale and antialiasing, and
+  needs no shaders but its own one or three, made at its first picture. It has only the
+  finished pixels: what is thinner than one still breaks up and shimmers, which MSAA
+  mends. SMAA leaves text closer to what it was than FXAA does. At 1280x960 on an RTX
+  3080: FXAA 0.04 ms, SMAA 0.09 ms; on an RX 480, 0.09 and 0.29.
 - **Its queue** is the card's second graphics queue, so the executor never waits
   for the display; with one queue, a lock.
 - **Vsync** is `RECOMP_PRESENT_VSYNC`. `fifo`, the default: each at a

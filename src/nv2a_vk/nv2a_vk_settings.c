@@ -102,6 +102,7 @@ static const char *const kAniso[] = { "title", "2", "4", "8", "16", NULL };
 static const char *const kAspect[] = { "auto", "4:3", "16:9", "stretch", NULL };
 static const char *const kOff[]   = { "off", "on", NULL };
 static const char *const kFilter[] = { "point", "linear", NULL };
+static const char *const kSmooth[] = { "off", "fxaa", "smaa", NULL };
 static const char *const kVsync[] = { "mailbox", "fifo", "adaptive", "immediate", NULL };
 static const char *const kPanel[] = { "off", "line", "graph", "full", NULL };
 static const char *const kInterval[] = { "0", "1", "2", "3", NULL };
@@ -131,7 +132,9 @@ static const struct {
     { "flip_interval", { "RECOMP_FLIP_INTERVAL" }, kInterval, interval_is, interval_set },
     { "exact_depth", { "RECOMP_NV2A_VK_EXACT_DEPTH" }, kOff, exact_depth_is,
       exact_depth_set },
-    { "sharp_2d", { "RECOMP_NV2A_VK_SHARP_2D" }, kOff, sharp_2d_is, sharp_2d_set } };
+    { "sharp_2d", { "RECOMP_NV2A_VK_SHARP_2D" }, kOff, sharp_2d_is, sharp_2d_set },
+    { "edge_smoothing", { "RECOMP_PRESENT_SMOOTHING" }, kSmooth, nv2a_vk_present_smooth_is,
+      nv2a_vk_present_smooth } };
 
 static SRWLOCK s_lock = SRWLOCK_INIT;
 static char s_path[1024];

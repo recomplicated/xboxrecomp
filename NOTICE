@@ -54,6 +54,26 @@ LGPL-2.1-or-later — extracted from xemu
   satisfies that.
 
 
+MIT and BSD — edge smoothing shaders
+------------------------------------
+
+  src/nv2a_vk/smaa/     SMAA.hlsl, AreaTex.h and SearchTex.h, unchanged, from
+                        https://github.com/iryoku/smaa at 71c806a838bd
+                        (c) 2013 Jorge Jimenez, Jose I. Echevarria,
+                        Belen Masia, Fernando Navarro, Diego Gutierrez
+                        MIT; its authors do not ask for the notice in
+                        binary distributions
+  src/nv2a_vk/fxaa/     FXAA3_11.glsl, NVIDIA FXAA 3.11 as trimmed by
+                        https://github.com/CesiumGS/cesium at 9e71c714f51a,
+                        changed as the file says
+                        (c) 2014-2015 NVIDIA Corporation
+                        BSD 3-clause: a binary distribution has to carry
+                        the notice too
+
+  Each file has its licence at its top. Their compiled form is in
+  src/nv2a_vk/nv2a_vk_present_spirv.h.
+
+
 Derived algorithms — credited, independently implemented
 --------------------------------------------------------
 

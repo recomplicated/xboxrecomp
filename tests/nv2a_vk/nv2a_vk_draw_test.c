@@ -20,6 +20,7 @@
 #include "nv2a_vk_pipeline_cache.h"
 #include "nv2a_vk_present.h"
 #include "nv2a_vk_settings.h"
+#include "nv2a_vk_smooth.h"
 #include "../d3d/d3d8_swizzle.h"
 #if defined(_WIN32)
 #include <windows.h>
@@ -5676,6 +5677,9 @@ static void test_settings(void)
     CHECK(nv2a_vk_samples_is() == 8 && !nv2a_vk_shade_samples_is());
     nv2a_vk_shade_samples(1);
     CHECK(set_to(NV2A_VK_SET_AA, "ssaa8"));
+    nv2a_vk_setting_choose(NV2A_VK_SET_SMOOTH, 2);
+    CHECK(nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_SMAA && set_to(NV2A_VK_SET_SMOOTH, "smaa"));
+    nv2a_vk_setting_choose(NV2A_VK_SET_SMOOTH, 0);
     nv2a_vk_setting_choose(NV2A_VK_SET_AA, 0);
     CHECK(nv2a_vk_samples_is() == 1 && !nv2a_vk_shade_samples_is() && set_to(NV2A_VK_SET_AA, "off"));
 
@@ -6176,14 +6180,17 @@ static void test_menu(void)
     press(VK_RETURN);
     CHECK(nv2a_vk_scale_is() == 2);
 
-    /* With the mouse, fullscreen's box and nothing beside it, the aspect's
-     * row, then the Advanced tab's performance panel. */
+    /* With the mouse, fullscreen's box and nothing beside it, the edge
+     * smoothing's row and the aspect's, then the Advanced tab's performance panel. */
     CHECK(s_full == 0);
-    click(220, 290);
+    click(220, 322);
     CHECK(s_full == 0);
-    click(41, 290);
+    click(41, 322);
     CHECK(s_full == 1);
-    pick_next(253);
+    pick_next(189);
+    CHECK(nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_FXAA);
+    nv2a_vk_present_smooth(NV2A_VK_SMOOTH_OFF);
+    pick_next(285);
     CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_4_3 && nv2a_vk_scale_is() == 2);
     click(108, 91);
     pick_next(253);
@@ -6193,16 +6200,16 @@ static void test_menu(void)
 
     /* What a setting is for, by itself after a while: the aspect's, over the
      * window's background below its row. */
-    CHECK(unlike(300, 268, 430, 272, 500, 270) == 0);
-    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(50, 253));
+    CHECK(unlike(300, 300, 430, 304, 500, 302) == 0);
+    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(50, 285));
     for (i = 0; i < 20; i++) {
         Sleep(30);
         clear(0xFF665544u);
         flip();
     }
     nv2a_vk_wait();
-    WAIT_FOR(unlike(300, 268, 430, 272, 500, 270) > 400);
-    CHECK(unlike(300, 268, 430, 272, 500, 270) > 400);
+    WAIT_FOR(unlike(300, 300, 430, 304, 500, 302) > 400);
+    CHECK(unlike(300, 300, 430, 304, 500, 302) > 400);
 
     CHECK(s_on_input(WM_KEYDOWN, VK_ESCAPE, 0) && s_input_overlay == 0);
     CHECK(!s_on_input(WM_KEYDOWN, VK_ESCAPE, 0));
@@ -6332,6 +6339,59 @@ static void test_palette(void)
     nv2a_vk_wait();
     CHECK(at(80 + 100, 100) == 0x806040);
     s_palette_written = 0;
+}
+
+/* A line two columns a row less than upright, white on black, so a staircase:
+ * how many pixels of a part of it in the window are neither. 640x480, so pixels
+ * are the picture's; the aspect's bars are 80 wide. */
+static unsigned greys(void)
+{
+    unsigned n = 0;
+    int x, y;
+
+    nv2a_vk_wait();
+    for (y = 150; y < 300; y++)
+        for (x = 200; x < 400; x++) {
+            uint32_t c = at(80 + x, y) & 255;
+
+            n += c > 16 && c < 239;
+        }
+    return n;
+}
+
+/* Edge smoothing (nv2a_vk_smooth.c): greys along a staircase, flat parts as they
+ * were, and asked for at any time, the same picture again. */
+static void test_smooth(void)
+{
+    static const int order[] = { NV2A_VK_SMOOTH_FXAA, NV2A_VK_SMOOTH_SMAA, NV2A_VK_SMOOTH_OFF };
+    unsigned i, n, t, found;
+
+    s_wide = 0;
+    surface(BIG_AT, 640, 480, 2560, 0x0128);
+    clear(0xFF000000u);
+    for (i = 0; i < 120; i++)                   /* a step of one each four rows */
+        rect(240.0f + i, i * 4.0f, 640, i * 4.0f + 4, 0xFFFFFFFFu);
+    flip();
+    CHECK(greys() == 0);
+    for (i = 0; i < 3; i++) {
+        n = s_seen_count;
+        nv2a_vk_present_smooth(order[i]);
+        for (t = 0; t < 400 && s_seen_count == n; t++)
+            Sleep(5);
+        CHECK(s_seen_count > n);
+        found = greys();
+        CHECK(order[i] == NV2A_VK_SMOOTH_OFF ? found == 0 : found >= 100 && found < 600);
+        CHECK(at(80 + 200, 200) == 0 && at(80 + 390, 200) == 0xFFFFFF);
+    }
+    /* Through a display palette first, which makes both colours one: no edge. */
+    memset(s_palette, 0x40, sizeof s_palette);
+    s_palette_written = 256;
+    nv2a_vk_present_smooth(NV2A_VK_SMOOTH_SMAA);
+    flip();
+    nv2a_vk_wait();
+    CHECK(at(80 + 290, 200) == 0x404040 && at(80 + 291, 202) == 0x404040);
+    s_palette_written = 0;
+    nv2a_vk_present_smooth(NV2A_VK_SMOOTH_OFF);
 }
 
 /* The video overlay, over the picture, or over nothing. 640x480, so pixels are
@@ -6560,6 +6620,7 @@ static void test_present(void)
 
     test_overlay();
     test_palette();
+    test_smooth();
     test_aspect();
 
     /* The same picture again when the window's size changes. */

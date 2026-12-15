@@ -114,7 +114,14 @@ const Text kText[NV2A_VK_SETTINGS] = {
       "At a scale of 2 or more, text, icons and menus drawn one texel to a game pixel look "
       "as at 1x, only larger: sharp, without the faint lines a smoothed edge takes in from "
       "what lies next to it in the game's picture (another letter, another icon).",
-      { "Off", "On" } } };
+      { "Off", "On" } },
+    { "Edge smoothing",
+      "Of the finished picture, text and menus too, before it is fitted to the window; with "
+      "any antialiasing or none. It only sees the pixels: much cheaper than MSAA, but thin "
+      "lines still break up and shimmer.\n"
+      "FXAA: the cheapest, and softens textures and text a little.\n"
+      "SMAA: finds the shape of each edge, and leaves the rest sharper.",
+      { "Off", "FXAA", "SMAA" } } };
 
 const char *label(int which, int value)
 {
@@ -328,6 +335,7 @@ void window(void)
                     choice(NV2A_VK_SET_AA);
                     if (alpha_test_aa_used())
                         choice(NV2A_VK_SET_ALPHA_TEST_AA);
+                    choice(NV2A_VK_SET_SMOOTH);
                     choice(NV2A_VK_SET_ANISO);
                     choice(NV2A_VK_SET_VSYNC);
                     choice(NV2A_VK_SET_ASPECT);

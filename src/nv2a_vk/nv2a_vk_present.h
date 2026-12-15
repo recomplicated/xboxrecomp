@@ -60,11 +60,14 @@ void nv2a_vk_present_watch(void (*fn)(const uint32_t *px, uint32_t w, uint32_t h
                            unsigned every);
 
 /* RECOMP_PRESENT_VSYNC: 0 mailbox, 1 fifo (the default), 2 adaptive, 3 immediate. And
- * RECOMP_PRESENT_FILTER: 0 linear, 1 point. Any thread, any time. */
+ * RECOMP_PRESENT_FILTER: 0 linear, 1 point. And RECOMP_PRESENT_SMOOTHING, of the
+ * finished picture's edges: NV2A_VK_SMOOTH_*. Any thread, any time. */
 void nv2a_vk_present_vsync(int mode);
 int  nv2a_vk_present_vsync_is(void);
 void nv2a_vk_present_filter(int filter);
 int  nv2a_vk_present_filter_is(void);
+void nv2a_vk_present_smooth(int how);
+int  nv2a_vk_present_smooth_is(void);
 
 /* What RECOMP_PRESENT_VSYNC asks for, of a window's modes. */
 VkPresentModeKHR nv2a_vk_present_mode(const char *asked, const VkPresentModeKHR *modes,

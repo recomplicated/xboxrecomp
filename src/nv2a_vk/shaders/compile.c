@@ -29,13 +29,24 @@ static char *read_file(const char *dir, const char *name)
     return s;
 }
 
+/* The next #include line: one that starts with it. */
+static char *include_at(char *s, const char *tag)
+{
+    char *at;
+
+    for (at = s; (at = strstr(at, tag)) != NULL; at++)
+        if (at == s || at[-1] == '\n')
+            return at;
+    return NULL;
+}
+
 /* A source with its #include lines replaced by the files they name. */
 static char *source(const char *dir, const char *name)
 {
     static const char tag[] = "#include \"";
     char *s = read_file(dir, name), *at;
 
-    while ((at = strstr(s, tag)) != NULL) {
+    while ((at = include_at(s, tag)) != NULL) {
         char *file = at + sizeof tag - 1, *end = strchr(file, '"'), *inc, *out;
 
         if (!end) {
@@ -164,5 +175,10 @@ int main(int argc, char **argv)
     fprintf(out, "/* Generated from shaders/ by nv2a-vk-compile "
                  "(shaders/CMakeLists.txt): do not edit. */\n");
     one(out, argv[1], "palette.comp", "nv2a_vk_palette_comp_spv", GLSLANG_STAGE_COMPUTE, "");
+    one(out, argv[1], "fxaa.comp", "nv2a_vk_fxaa_comp_spv", GLSLANG_STAGE_COMPUTE, "");
+    one(out, argv[1], "smaa_edges.comp", "nv2a_vk_smaa_edges_comp_spv", GLSLANG_STAGE_COMPUTE, "");
+    one(out, argv[1], "smaa_weights.comp", "nv2a_vk_smaa_weights_comp_spv",
+        GLSLANG_STAGE_COMPUTE, "");
+    one(out, argv[1], "smaa_blend.comp", "nv2a_vk_smaa_blend_comp_spv", GLSLANG_STAGE_COMPUTE, "");
     return fclose(out) != 0;
 }

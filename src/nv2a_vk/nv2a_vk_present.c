@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 
 #include "nv2a_vk_present.h"
+#include "nv2a_vk_smooth.h"
 #include "nv2a_vk_settings.h"
 #include "nv2a_capture.h"
 
@@ -56,7 +57,7 @@ int nv2a_vk_present_fill(uint32_t w, uint32_t h)
 }
 
 /* As asked for; -1: the environment has not been looked at. */
-static volatile int s_vsync = -1, s_filter = -1;
+static volatile int s_vsync = -1, s_filter = -1, s_smooth = -1;
 
 static const char *const s_vsyncs[4] = { "mailbox", "fifo", "adaptive", "immediate" };
 
@@ -90,6 +91,28 @@ int nv2a_vk_present_filter_is(void)
         s_filter = e && (*e == 'p' || *e == 'P');
     }
     return s_filter;
+}
+
+static const char *const s_smooths[NV2A_VK_SMOOTHS] = { "off", "fxaa", "smaa" };
+
+void nv2a_vk_present_smooth(int how)
+{
+    if (how >= 0 && how < NV2A_VK_SMOOTHS)
+        s_smooth = how;
+}
+
+int nv2a_vk_present_smooth_is(void)
+{
+    if (s_smooth < 0) {
+        const char *e = getenv("RECOMP_PRESENT_SMOOTHING");
+        int i, how = NV2A_VK_SMOOTH_OFF;
+
+        for (i = 0; e && i < NV2A_VK_SMOOTHS; i++)
+            if (strcmp(e, s_smooths[i]) == 0)
+                how = i;
+        s_smooth = how;
+    }
+    return s_smooth;
 }
 
 #if defined(_WIN32)
@@ -941,7 +964,8 @@ static int palette_target(uint32_t w, uint32_t h)
         vkDestroyImageView(p.dev, p.pal_view, NULL);
     p.pal_view = VK_NULL_HANDLE;
     if (!image_make(&p.pal_out, VK_FORMAT_R8G8B8A8_UNORM, w, h,
-                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
+                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                    | VK_IMAGE_USAGE_SAMPLED_BIT))
         return 0;
     vi.image = p.pal_out.image;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -1037,7 +1061,19 @@ static void palette_record(Slot *s, const Picture *pic)
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, stored, rd);
 }
 
-static void record(Slot *s, const Picture *pic, uint32_t image, int panel, Read *read, int pal)
+/* For this picture, or what the palette makes of it; not for the video overlay,
+ * which has no edges of the title's. After palette_now(). */
+static int smooth_now(Slot *s, const Picture *pic, int pal)
+{
+    const Picture *from = pal ? &p.pal_out : pic;
+
+    return nv2a_vk_smooth_prepare((unsigned)(s - p.slot), pic == &p.over ? NV2A_VK_SMOOTH_OFF
+                                  : nv2a_vk_present_smooth_is(), from->image, from->format,
+                                  pic->w, pic->h, slots_wait);
+}
+
+static void record(Slot *s, const Picture *pic, uint32_t image, int panel, Read *read, int pal,
+                   int smooth)
 {
     VkImage to = p.image[image];
     static const VkClearColorValue black = { { 0, 0, 0, 1 } };
@@ -1045,6 +1081,7 @@ static void record(Slot *s, const Picture *pic, uint32_t image, int panel, Read 
     VkImageSubresourceRange all = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
     VkImageLayout now = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     VkAccessFlags2 wrote = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    VkImage from = pal ? p.pal_out.image : pic->image;
     VkImageBlit b;
 
     vkResetCommandPool(p.dev, s->pool, 0);
@@ -1063,6 +1100,8 @@ static void record(Slot *s, const Picture *pic, uint32_t image, int panel, Read 
     }
     if (pal)
         palette_record(s, pic);
+    if (smooth)
+        from = nv2a_vk_smooth_record((unsigned)(s - p.slot), s->cmd);
     barrier(s->cmd, to, VK_IMAGE_LAYOUT_UNDEFINED, now, 0, wrote);
     vkCmdClearColorImage(s->cmd, to, now, &black, 1, &all);
     barrier(s->cmd, to, now, now, wrote, wrote);
@@ -1074,8 +1113,7 @@ static void record(Slot *s, const Picture *pic, uint32_t image, int panel, Read 
     b.srcOffsets[1].x = (int32_t)pic->w;
     b.srcOffsets[1].z = 1;
     if (b.dstOffsets[1].x > b.dstOffsets[0].x && b.dstOffsets[1].y > b.dstOffsets[0].y)
-        vkCmdBlitImage(s->cmd, pal ? p.pal_out.image : pic->image,
-                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, now, 1, &b,
+        vkCmdBlitImage(s->cmd, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, now, 1, &b,
                        nv2a_vk_present_filter_is() ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
     if (panel) {
         panel_record(s->cmd, image, now, wrote);
@@ -1117,7 +1155,7 @@ static int show(Picture *pic, int panel, int overlay, int watched)
     VkResult r;
     const Picture *from = pic;
     Read read;
-    int reading, pal;
+    int reading, pal, smooth;
 
     vkWaitForFences(p.dev, 1, &s->fence, VK_TRUE, UINT64_MAX);
     if (overlay && over_draw(pic))
@@ -1142,10 +1180,11 @@ static int show(Picture *pic, int panel, int overlay, int watched)
     note_fill();
     reading = watched && p.can_read && read_make(&read);
     pal = palette_now(s, from);
-    if (pal)                            /* the pass reads the picture */
+    smooth = smooth_now(s, from, pal);
+    if (pal || smooth)                  /* a pass reads the picture */
         stages[1] |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     vkResetFences(p.dev, 1, &s->fence);
-    record(s, from, i, panel, reading ? &read : NULL, pal);
+    record(s, from, i, panel, reading ? &read : NULL, pal, smooth);
     waits[0] = s->acquired;
     waits[1] = p.timeline;
     ti.waitSemaphoreValueCount = 2;
@@ -1242,7 +1281,7 @@ static DWORD WINAPI present_thread(LPVOID unused)
     ULONGLONG at = 0;                   /* of the last show() */
     int was = 0;                        /* and the panel's mode then */
     Nv2aVkAspect aspect = NV2A_VK_ASPECT_AUTO;   /* and what was asked for */
-    int filter = 0;
+    int filter = 0, smooth = 0;
 
     (void)unused;
     for (;;) {
@@ -1265,7 +1304,8 @@ static DWORD WINAPI present_thread(LPVOID unused)
         /* The last one again, with another panel or overlay or in a new size. */
         again = panel != was || overlay == 2
              || (panel && GetTickCount64() - at >= (panel & MENU ? MENU_MS : PANEL_MS))
-             || aspect != nv2a_vk_aspect_is() || filter != nv2a_vk_present_filter_is();
+             || aspect != nv2a_vk_aspect_is() || filter != nv2a_vk_present_filter_is()
+             || smooth != nv2a_vk_present_smooth_is();
         nv2a_vk_settings_poll();
         shot_poll();
         if (s_shot.pending && !p.can_read && p.chain) {
@@ -1292,6 +1332,7 @@ static DWORD WINAPI present_thread(LPVOID unused)
         if (!pic && (shown || overlay) && again && ok > 0) {
             aspect = nv2a_vk_aspect_is();
             filter = nv2a_vk_present_filter_is();
+            smooth = nv2a_vk_present_smooth_is();
             ok = show(shown, panel, overlay, (s_watch && s_watch_every == 1) | shot);
             at = GetTickCount64();
             was = panel;
@@ -1302,6 +1343,7 @@ static DWORD WINAPI present_thread(LPVOID unused)
         if (pic && ok > 0) {
             aspect = nv2a_vk_aspect_is();
             filter = nv2a_vk_present_filter_is();
+            smooth = nv2a_vk_present_smooth_is();
             ok = show(pic, panel, overlay, (s_watch && count++ % s_watch_every == 0) | shot);
             if (ok > 0)
                 nv2a_perf_shown(pic->frame);
@@ -1353,6 +1395,7 @@ void nv2a_vk_present_start(VkInstance instance, VkPhysicalDevice phys, VkDevice 
     p.shared = shared;
     p.timeline = timeline;
     vkGetPhysicalDeviceMemoryProperties(phys, &p.mem);
+    nv2a_vk_smooth_start(phys, dev, family);
     if (getenv("RECOMP_NV2A_VK_PRESENT_DUMP"))
         nv2a_vk_present_watch(dump, 120);
     s_shot.file = getenv("RECOMP_NV2A_VK_SHOT");
