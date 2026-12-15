@@ -152,7 +152,7 @@ vec4 shadow(Stage s, vec2 uv, float ref)
 // the texels are not one to a pixel or not square to the screen.
 bool sharp(vec2 size, inout vec2 uv, out vec2 gx, out vec2 gy)
 {
-    float k = float(state_flags() >> 16 & 0xFFu);
+    float k = float(draws[push.index].flags >> 16 & 0xFFu);     // no constant: any scale's
     vec2 p = floor(gl_FragCoord.xy) + 0.5, at;
 
     gx = dFdx(uv);

@@ -6824,6 +6824,17 @@ static void test_shader_compile(void)
     CHECK((pixel(5, 5) & 0xFFFFFF) == 0xFF8040u);
     method(0x0300, 0);
     method(0x033C, 0x207);
+    for (i = 1; i <= NV2A_VK_SCALES; i++) {     /* one for every scale */
+        nv2a_vk_scale((int)i);
+        flip();
+        nv2a_vk_stats(&was);
+        textured(1, 0x40000000u, 0x02022000u);
+        nv2a_vk_stats(&st);
+        CHECK(st.specialized_draws > was.specialized_draws);
+        CHECK(i == 1 || st.specialized_pipelines == was.specialized_pipelines);
+    }
+    nv2a_vk_scale(1);
+    flip();
 }
 
 int main(int argc, char **argv)

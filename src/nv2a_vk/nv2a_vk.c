@@ -4000,7 +4000,7 @@ static uint64_t pipeline_key(uint32_t topo, uint32_t mask, int blend, uint32_t s
  * nothing, so that fewer differ. */
 static void specialized_words(const GpuDraw *d, uint32_t *w)
 {
-    uint32_t i, n = d->control & 0xF, planes = 0, earlier = 0, vectors = 0, depths = 0, sharp = 0;
+    uint32_t i, n = d->control & 0xF, planes = 0, earlier = 0, vectors = 0, depths = 0;
 
     memset(w, 0, SPECIALIZED_WORDS * sizeof *w);
     for (i = 0; i < 4; i++) {
@@ -4012,7 +4012,6 @@ static void specialized_words(const GpuDraw *d, uint32_t *w)
         w[42 + i] = d->stage[i].kind;
         w[46 + i] = d->stage[i].flags;
         depths |= d->stage[i].flags & 4;
-        sharp |= d->stage[i].flags & 32;
     }
     w[1] = d->stage_program & 0xFFFFF;
     w[2] = earlier ? d->other_stage & 0xFF0000 : 0;
@@ -4022,8 +4021,6 @@ static void specialized_words(const GpuDraw *d, uint32_t *w)
         if (((d->stage_program >> i) & 0x1F) == 10)
             w[4] |= d->flags & FLAG_RECIPROCAL;
     w[4] |= d->flags & (FLAG_RANGE | FLAG_FADED);
-    if (sharp)
-        w[4] |= d->flags & 0xFF0000;        /* the scale, for sharp() */
     w[5] = d->alpha_func;
     w[8] = vectors ? d->dot_mapping & 0x777 : 0;
     w[9] = depths ? d->shadow_func & 7 : 0;
@@ -5719,9 +5716,9 @@ static void fill_stage(GpuDraw *d, const Nv2aRawBatch *b, uint32_t st, uint32_t 
     s->smp = sampler_for(reg[0x08 / 4], reg[0x0C / 4], filter, bt->border, bt->border_color,
                          t.levels);
     s->flags |= (reg[0x0C / 4] >> 2) & 1;           /* ALPHA_KILL_ENABLE */
-    if (g.scale > 1 && s_sharp_2d && t.kind == 1 && !(s->flags & 4)
-        && ((filter >> 24) & 0xF) != 1)
-        s->flags |= 32;                 /* batch.frag's sharp(): it tells which draws */
+    if (s_sharp_2d && t.kind == 1 && !(s->flags & 4) && ((filter >> 24) & 0xF) != 1)
+        s->flags |= 32;                 /* batch.frag's sharp(): it tells which draws. Set at
+                                         * a scale of 1 too, where it does nothing: one shader for all */
     /* SET_TEXTURE_SET_BUMP_ENV_MAT holds D3D's 00, 01, 11, 10: a title's
      * plain (0.5, 0.5) scaling arrives as 0.5, 0, 0.5, 0. */
     s->bump[0] = as_float(reg[0x28 / 4]);
