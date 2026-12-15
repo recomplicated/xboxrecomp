@@ -10,6 +10,7 @@
 #include "nv2a_vk_panel.h"
 #include "nv2a_vk_menu.h"
 #include "nv2a_vk_audio.h"
+#include "nv2a_vk.h"
 #include "nv2a_vk_present.h"
 #include "../kernel/nv2a_perf.h"
 #include "imgui.h"
@@ -329,6 +330,25 @@ void panel(float w, int mode)
     split.Merge(p.dl);
 }
 
+void compile_notice()
+{
+    float em = ImGui::GetFontSize();
+    int done, count;
+
+    ImGui::SetNextWindowPos(ImVec2(em, em), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.8f);
+    if (ImGui::Begin("###compiling", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs
+                     | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing
+                     | ImGuiWindowFlags_NoNav)) {
+        if (nv2a_vk_compiling(&done, &count) && count)
+            ImGui::Text("Compiling shaders... %d of %d", done, count);
+        else
+            ImGui::TextUnformatted("Compiling shaders...");
+    }
+    ImGui::End();
+}
+
 PFN_vkVoidFunction entry(const char *name, void *instance)
 {
     return vkGetInstanceProcAddr(static_cast<VkInstance>(instance), name);
@@ -371,6 +391,25 @@ void draw(ImDrawData *data, VkCommandBuffer cmd)
 }
 
 }  // namespace
+
+int nv2a_vk_compile_notice(void)
+{
+    static ULONGLONG since, shown;      // compiling without a break; the note up
+    ULONGLONG now = GetTickCount64();
+    int done, count;
+
+    if (!nv2a_vk_compiling(&done, &count))
+        since = 0;
+    else if (!since)
+        since = now;
+    if (since && now - since >= 300) {
+        if (!shown)
+            shown = now;
+    } else if (shown && now - shown >= 1000) {
+        shown = 0;
+    }
+    return shown != 0;
+}
 
 unsigned nv2a_vk_panel_ms(void)
 {
@@ -415,11 +454,11 @@ void nv2a_vk_panel_draw(const Nv2aVkPanel *p, VkCommandBuffer cmd, uint32_t w, u
 {
     ImGuiContext *was = ImGui::GetCurrentContext();     // a title's renderer may have its own
     int mode = nv2a_vk_panel_mode(), menu = nv2a_vk_menu_open();
-    int notice = nv2a_vk_audio_notice();
+    int notice = nv2a_vk_audio_notice(), compiling = nv2a_vk_compile_notice();
     LARGE_INTEGER now, hz;
     float size;
 
-    if ((mode == NV2A_VK_PANEL_OFF && !menu && !notice) || !w || !h)
+    if ((mode == NV2A_VK_PANEL_OFF && !menu && !notice && !compiling) || !w || !h)
         return;
     if (!s_ctx) {
         s_ctx = ImGui::CreateContext();
@@ -460,6 +499,8 @@ void nv2a_vk_panel_draw(const Nv2aVkPanel *p, VkCommandBuffer cmd, uint32_t w, u
         panel(float(w), mode);
     if (notice)
         nv2a_vk_audio_notice_draw();
+    if (compiling)
+        compile_notice();
     ImGui::Render();
     draw(ImGui::GetDrawData(), cmd);
     ImGui::SetCurrentContext(was);

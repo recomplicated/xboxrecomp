@@ -4624,6 +4624,16 @@ int nv2a_vk_preparing(int *done, int *count)
     return s_prepare.busy;
 }
 
+int nv2a_vk_compiling(int *done, int *count)
+{
+    if (!s_ahead)
+        return 0;
+    if (nv2a_vk_preparing(done, count))
+        return 1;
+    *done = *count = 0;
+    return s_specialized_done != s_specialized_count;
+}
+
 static VkPipeline pipeline_for(uint64_t k, const GpuDraw *d)
 {
     /* The last draw's, while the key and state are the same: most draws repeat

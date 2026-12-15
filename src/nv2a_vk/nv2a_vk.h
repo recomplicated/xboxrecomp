@@ -121,6 +121,9 @@ void nv2a_vk_shader_compile(Nv2aVkShaderCompile how);
  * the exact depth is changed, which is drawn once they are there (RECOMP_NV2A_VK_PREPARE=0: each
  * at its first draw, as in tools). Any thread. */
 int nv2a_vk_preparing(int *done, int *count);
+/* Whether any pipeline is being compiled behind a title's run: those, or (*count 0)
+ * ones with the title's state. 0 in tools. Any thread. */
+int nv2a_vk_compiling(int *done, int *count);
 
 /* The picture's aspect ratio in the window. AUTO: 16:9 when the title set a
  * widescreen mode, its movies too, as on the console; else 4:3. STRETCH: the

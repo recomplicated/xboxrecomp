@@ -22,6 +22,10 @@ int  nv2a_vk_panel_mode(void);          /* from any thread, as the next */
 void nv2a_vk_panel_set(int mode);
 void nv2a_vk_panel_next(void);          /* F10 */
 
+/* Whether the note that shaders are being compiled is shown, at the top left: after a
+ * moment of it, and then for a second at least. The window's drawing thread. */
+int nv2a_vk_compile_notice(void);
+
 /* How often its numbers are summed and it is drawn again with no new picture:
  * RECOMP_NV2A_VK_PANEL_MS, 500 if not set (tests go faster). */
 unsigned nv2a_vk_panel_ms(void);

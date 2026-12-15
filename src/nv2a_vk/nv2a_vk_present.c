@@ -506,11 +506,11 @@ static void barrier(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkIm
 
 #define MENU 0x100
 
-/* the menu, or a mark's note: drawn again every MENU_MS */
+/* the menu or a note: drawn again every MENU_MS */
 static int panel_mode(void)
 {
     return nv2a_vk_panel_mode()
-         | (nv2a_vk_menu_open() || nv2a_vk_audio_notice() ? MENU : 0);
+         | (nv2a_vk_menu_open() || nv2a_vk_audio_notice() || nv2a_vk_compile_notice() ? MENU : 0);
 }
 
 /* Over the image, left in COLOR_ATTACHMENT_OPTIMAL. */

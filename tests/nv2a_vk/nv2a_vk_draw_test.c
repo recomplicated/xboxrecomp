@@ -6632,8 +6632,10 @@ static int prepare_main(void)
     nv2a_vk_exact_depth(!nv2a_vk_exact_depth_is());
     for (i = 0; i < 6000; i++) {
         flip();
-        if (nv2a_vk_preparing(&done, &count))
+        if (nv2a_vk_preparing(&done, &count)) {
+            CHECK(nv2a_vk_compiling(&done, &count) && count > 0);
             waited++;
+        }
         else if (i > 10)
             break;
         Sleep(10);

@@ -140,6 +140,9 @@ each is compiled before its first draw, to compare.
   compiled behind the title, on half the logical processors at the lowest priority, so that
   a small PC stays playable, and the change is drawn once it is there.
   `RECOMP_NV2A_VK_PREPARE=0` turns it off.
+- While anything is compiled behind a title's run for longer than 0.3 s, the window
+  says "Compiling shaders..." at the top left, with how many of how many after a
+  change (built with Dear ImGui).
 - Compiled pipelines are kept in `nv2a.cache` beside the executable
   (`RECOMP_NV2A_VK_PIPELINE_CACHE=<path>`, or 0), written three seconds after the
   last one. A driver looks a pipeline up by every byte it is given, those of
