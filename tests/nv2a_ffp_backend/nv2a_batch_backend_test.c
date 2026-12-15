@@ -128,11 +128,19 @@ static void on_memory_freed(uint32_t va, uint32_t bytes)
     s_freed.bytes = bytes;
 }
 
-static Nv2aBackend s_ours = {
-    NV2A_BACKEND_VERSION, sizeof(Nv2aBackend), NV2A_BACKEND_CAP_SMALL_BATCHES,
-    on_draw, on_clear, NULL, NULL, NULL, on_memory_freed, on_report_clear,
-    on_report, on_idle
-};
+static Nv2aBackend s_ours;
+
+static void register_ours(void)
+{
+    s_ours = *nv2a_backend_software();
+    s_ours.draw = on_draw;
+    s_ours.clear = on_clear;
+    s_ours.memory_freed = on_memory_freed;
+    s_ours.report_clear = on_report_clear;
+    s_ours.report = on_report;
+    s_ours.idle = on_idle;
+    nv2a_backend_register(&s_ours);
+}
 
 /* A 16x8 surface, positions at 0x2000 (float4 x 3) under an orthographic
  * composite matrix. */
@@ -164,20 +172,6 @@ static void draw_arrays(uint32_t prim, uint32_t first, uint32_t count)
     method(0x17FC, prim);
     method(0x1810, first | ((count - 1u) << 24));
     method(0x17FC, 0);
-}
-
-static void test_registration(void)
-{
-    Nv2aBackend other = s_ours;
-
-    other.version = NV2A_BACKEND_VERSION + 1;
-    CHECK(!nv2a_backend_register(&other));
-    other.version = NV2A_BACKEND_VERSION;
-    other.size = offsetof(Nv2aBackend, draw) - 1;     /* too short to hold draw */
-    CHECK(!nv2a_backend_register(&other));
-    draw_arrays(5, 0, 3);
-    CHECK(s_got.draws == 0);
-    CHECK(nv2a_backend_register(&s_ours));
 }
 
 static void test_fixed_function(void)
@@ -272,8 +266,7 @@ static void test_two_sided(void)
     method(0x1760 + 4 * 3, 2);
 }
 
-/* The executor's own drawing needs three vertices; a back end with
- * NV2A_BACKEND_CAP_SMALL_BATCHES is handed points and lines. */
+/* Batches of one or two vertices are handed over like any other. */
 static void test_points(void)
 {
     int before = s_got.draws;
@@ -409,15 +402,15 @@ static void test_clear(void)
 extern void nv2a_pb_exec_idle(void);
 extern void nv2a_pb_exec_memory_freed(uint32_t va, uint32_t bytes);
 
-/* A freed block is passed on as it is, and to nobody once unregistered. */
+/* A freed block is passed on as it is, and not to a table no longer in use. */
 static void test_memory_freed(void)
 {
     nv2a_pb_exec_memory_freed(0x80123000u, 0x4000u);
     CHECK(s_freed.calls == 1 && s_freed.va == 0x80123000u && s_freed.bytes == 0x4000u);
-    CHECK(nv2a_backend_register(NULL));
+    nv2a_backend_register(nv2a_backend_software());
     nv2a_pb_exec_memory_freed(0x80123000u, 0x4000u);
     CHECK(s_freed.calls == 1);
-    CHECK(nv2a_backend_register(&s_ours));
+    nv2a_backend_register(&s_ours);
 }
 
 /* A report is the back end's to write, or the executor's. */
@@ -456,7 +449,7 @@ static void test_reports(void)
     CHECK(s_rep.idles == 1);
 
     /* What the software back end drew is counted. */
-    CHECK(nv2a_backend_register(NULL));
+    nv2a_backend_register(nv2a_backend_software());
     method(0x17C8, 1);
     method(0x17CC, 1);
     draw_arrays(5, 0, 3);
@@ -464,31 +457,36 @@ static void test_reports(void)
     method(0x17D0, 0x01003000u);
     memcpy(w, s_mem + 0x3000, 16);
     CHECK(w[2] > 0 && s_rep.reports == 2);
-    CHECK(nv2a_backend_register(&s_ours));
+    nv2a_backend_register(&s_ours);
 }
 
-/* A table without NV2A_BACKEND_CAP_SMALL_BATCHES is handed no points or
- * lines; removed, the executor draws and clears itself. */
-static void test_small_batches_and_removal(void)
+/* Pixels the software back end counts for a batch, by a report. */
+static uint32_t soft_pixels(uint32_t prim, uint32_t count)
 {
-    Nv2aBackend no_small = s_ours;
-    int draws, clears;
+    uint32_t w[4];
 
-    no_small.caps = 0;
-    CHECK(nv2a_backend_register(&no_small));
-    draws = s_got.draws;
-    draw_arrays(1, 0, 1);
-    draw_arrays(2, 0, 2);
-    CHECK(s_got.draws == draws);
-    draw_arrays(5, 0, 3);
-    CHECK(s_got.draws == draws + 1);
+    method(0x17C8, 1);
+    method(0x17CC, 1);
+    draw_arrays(prim, 0, count);
+    method(0x17CC, 0);
+    method(0x17D0, 0x01003000u);
+    memcpy(w, s_mem + 0x3000, sizeof w);
+    return w[2];
+}
 
-    CHECK(nv2a_backend_register(NULL));
-    clears = s_got.clears;
-    draw_arrays(5, 0, 3);
-    method(0x1D94, 0xF0);                        /* the executor's own */
-    CHECK(s_got.draws == draws + 1 && s_got.clears == clears);
+/* The software back end in its place: the executor draws and clears itself,
+ * and a point or a line draws nothing. */
+static void test_software_again(void)
+{
+    int draws = s_got.draws, clears = s_got.clears;
+
+    nv2a_backend_register(nv2a_backend_software());
+    method(0x1D94, 0xF0);
     CHECK(s_mem[COLOR_AT] == 0x30 && s_mem[COLOR_AT + 3] == 0xFF);
+    CHECK(soft_pixels(1, 1) == 0);
+    CHECK(soft_pixels(2, 2) == 0);
+    CHECK(soft_pixels(5, 3) > 0);
+    CHECK(s_got.draws == draws && s_got.clears == clears);
 }
 
 int main(void)
@@ -501,7 +499,7 @@ int main(void)
     setenv("RECOMP_NV2A_REPORT_QUIET_US", "0", 1);
 #endif
     configure();
-    test_registration();
+    register_ours();
     test_fixed_function();
     test_two_sided();
     test_points();
@@ -511,7 +509,7 @@ int main(void)
     test_clear();
     test_memory_freed();
     test_reports();
-    test_small_batches_and_removal();
+    test_software_again();
     if (!s_fail)
         puts("NV2A batch back end: ok");
     return s_fail;

@@ -225,16 +225,18 @@ black at their far end came out black. `tests/nv2a_persp_color` checks it.
 
 ## Render Back Ends
 
-`nv2a_backend.h` is the interface, one table (`Nv2aBackend`) registered with
-`nv2a_backend_register()`; without one, or after `nv2a_backend_register(NULL)`,
-the executor's own CPU rasteriser draws into guest memory (the software back
-end). The [design](nv2a-backend-interface.md) says why. A back end gets:
+`nv2a_backend.h` is the interface, one table of functions (`Nv2aBackend`).
+There are two back ends, built together: the executor's own CPU rasteriser,
+which draws into guest memory (the software back end,
+`nv2a_backend_software()`), and the Vulkan renderer.
+`nv2a_backend_register()` says which is in use. The
+[design](nv2a-backend-interface.md) says why. A back end gets:
 
 - each batch as the title sent it (`draw`): the primitive, the indices, where
   each attribute is, the vertex program and constants, the four texture stages,
   the combiners, the render target and the state in the NV2A's own enum
   values, and the raw method registers for anything else. Points and lines too
-  when the table sets `NV2A_BACKEND_CAP_SMALL_BATCHES`;
+  (the software back end draws neither);
 - each clear (`clear`), 2D copy (`blit`) and flip (`flip`; a back end with
   a window of its own owns it from its start, and the host's window then
   draws none of the title's memory);

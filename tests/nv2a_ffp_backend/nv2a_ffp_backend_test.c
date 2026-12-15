@@ -85,8 +85,8 @@ int main(void)
 {
     uint32_t i;
 
-    nv2a_backend_fixture_init(&s_be, 0, 0);
-    CHECK(nv2a_backend_register(nv2a_backend_fixture_bind(&s_be)));
+    nv2a_backend_fixture_init(&s_be);
+    nv2a_backend_register(nv2a_backend_fixture_bind(&s_be));
 
     /* A 640x480 surface at 2x2 anti-aliasing: SET_SURFACE_CLIP is in logical
      * pixels, the real surface is 1280x960 with a 5120-byte pitch. */

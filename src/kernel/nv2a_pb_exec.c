@@ -779,16 +779,23 @@ static void soft_draw(const Nv2aRawBatch *b);
 static void soft_clear(const Nv2aTarget *t, const Nv2aRenderState *rs,
                        const Nv2aRawClear *c);
 static void soft_blit(const Nv2aBlit *b);
+/* It draws into guest memory, so nothing waits to be shown, written back or
+ * forgotten, and the executor's own pixel count is the whole answer. */
+static void soft_flip(const Nv2aPresent *p) { (void)p; }
+static void soft_sync(uint32_t va, uint64_t bytes) { (void)va; (void)bytes; }
+static void soft_memory_freed(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; }
+static int soft_report(const Nv2aReport *r) { (void)r; return 0; }
+static void soft_nothing(void) { }
 static const Nv2aBackend s_soft = {
-    NV2A_BACKEND_VERSION, sizeof(Nv2aBackend), 0, soft_draw, soft_clear, soft_blit
+    soft_draw, soft_clear, soft_blit, soft_flip, soft_sync, soft_memory_freed,
+    soft_nothing, soft_report, soft_nothing, soft_nothing
 };
 
-/* The one registered: s_soft, or a copy of a back end's table (s_slot). */
+/* The one in use. */
 static const Nv2aBackend *volatile s_be = &s_soft;
 
 static void dump_surface_bmp(void)
 {
-    const Nv2aBackend *be = s_be;
     const char *prefix = getenv("RECOMP_FB_DUMP");
     const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
     int drawn = s_gpu.drawn_offset != 0;
@@ -808,8 +815,7 @@ static void dump_surface_bmp(void)
 
     if (!prefix || !w || !h || (bpp != 2 && bpp != 4) || !offset)
         return;
-    if (be->sync)
-        be->sync(dma_resolve(offset), (uint64_t)(cy + h) * pitch, NV2A_SYNC_DUMP);
+    s_be->sync(dma_resolve(offset), (uint64_t)(cy + h) * pitch);
 
     row_bytes = w * 3;
     pad = (4 - (row_bytes & 3)) & 3;
@@ -895,40 +901,15 @@ static void surface_apply_clip(void)
 
 /* ---- Registering a back end (nv2a_backend.h) ---------------------------- */
 
-static Nv2aBackend s_slot[2];           /* a registered table, copied */
-static int s_slot_at;
 static int s_report_taken;              /* since it was last told of idling */
 
-static void backend_install(const Nv2aBackend *backend)
+void nv2a_backend_register(const Nv2aBackend *backend)
 {
-    const Nv2aBackend *old = s_be;
-    Nv2aBackend *slot;
-
-    if (old != backend && old->shutdown)
-        old->shutdown();
-    if (!backend) {
-        s_be = &s_soft;
-    } else {
-        /* The other slot than the one in use: memory_freed may be reading it
-         * on another thread. */
-        slot = &s_slot[s_slot_at ^= 1];
-        memset(slot, 0, sizeof *slot);
-        memcpy(slot, backend, backend->size);
-        slot->size = sizeof *slot;
-        s_be = slot;
-    }
+    s_be = backend;
     s_report_taken = 0;
 }
 
-int nv2a_backend_register(const Nv2aBackend *backend)
-{
-    if (backend && (backend->version != NV2A_BACKEND_VERSION
-                    || backend->size < offsetof(Nv2aBackend, draw)
-                    || backend->size > sizeof *backend))
-        return 0;
-    backend_install(backend);
-    return 1;
-}
+const Nv2aBackend *nv2a_backend_software(void) { return &s_soft; }
 
 /* A time, the count, and 0 for "done", last: the title polls it. */
 void nv2a_batch_report(void *to, uint64_t time, uint32_t pixels)
@@ -965,11 +946,8 @@ static int64_t report_quiet_ns(void)
 
 static void report_idle(void)
 {
-    const Nv2aBackend *be = s_be;
-
     s_report_taken = 0;
-    if (be->idle)
-        be->idle();
+    s_be->idle();
 }
 
 /* From the thread that walks the pushbuffer, once it has walked all of it. */
@@ -987,10 +965,7 @@ void nv2a_pb_exec_idle(void)
 /* From the same thread, on each pass that found nothing new to walk. */
 void nv2a_pb_exec_idle_poll(void)
 {
-    const Nv2aBackend *be = s_be;
-
-    if (be->poll)
-        be->poll();
+    s_be->poll();
     if (s_report_taken && report_quiet_ns()
             && xbox_HostNowNs() - s_caught_up_ns >= (uint64_t)report_quiet_ns())
         report_idle();
@@ -999,17 +974,7 @@ void nv2a_pb_exec_idle_poll(void)
 /* From the allocator, on the thread that freed the block. */
 void nv2a_pb_exec_memory_freed(uint32_t va, uint32_t bytes)
 {
-    const Nv2aBackend *be = s_be;
-
-    if (be->memory_freed)
-        be->memory_freed(va, bytes);
-}
-
-/* The fewest vertices worth drawing: the triangle paths need three, a back
- * end with NV2A_BACKEND_CAP_SMALL_BATCHES is handed points and lines as well. */
-static uint32_t min_batch_vertices(void)
-{
-    return s_be->caps & NV2A_BACKEND_CAP_SMALL_BATCHES ? 1 : 3;
+    s_be->memory_freed(va, bytes);
 }
 
 /* Render state in the NV2A's own values, gathered from what the executor
@@ -1169,14 +1134,11 @@ static void clear_done(uint32_t flags)
 /* CLEAR_SURFACE, to the back end. */
 static void backend_clear(uint32_t flags)
 {
-    const Nv2aBackend *be = s_be;
     Nv2aTarget target;
     Nv2aRenderState rs;
     Nv2aRawClear c;
     int part;
 
-    if (!be->clear)
-        return;
     current_target(&target);
     current_render_state(&rs);
     c.flags    = flags;
@@ -1187,7 +1149,7 @@ static void backend_clear(uint32_t flags)
     c.rect_v   = s_gpu.clear_rect_v;
     c.regs     = s_reg;
     part = nv2a_perf_part(NV2A_PERF_DRAWS);
-    be->clear(&target, &rs, &c);
+    s_be->clear(&target, &rs, &c);
     nv2a_perf_part(part);
     clear_done(flags);
 }
@@ -4363,8 +4325,6 @@ static void raster_batch_drawn(void)
     const Nv2aBackend *be = s_be;
     RawBatch r;
 
-    if (!be->draw || s_gpu.idx_count < min_batch_vertices())
-        return;
     fill_raw_batch(&r, s_gpu.inline_active);
     s_batch_handing_over = 1;
     be->draw(&r.b);
@@ -4729,7 +4689,7 @@ static void draw_inline_array(void)
         goto out;
 
     count = (s_gpu.inline_count * 4) / vsize;
-    if (count < min_batch_vertices() || count > NV_MAX_INDICES)
+    if (!count || count > NV_MAX_INDICES)
         goto out;
     for (a = 0; a < NV_VERTEX_ATTRS; a++)
         if (s_gpu.attr[a].size)
@@ -4767,7 +4727,7 @@ static void draw_immediate(void)
     VertexAttr saved[NV_VERTEX_ATTRS];
     uint32_t i;
 
-    if (s_gpu.imm_count < min_batch_vertices())
+    if (!s_gpu.imm_count)
         return;
 
     memcpy(saved, s_gpu.attr, sizeof saved);
@@ -5189,7 +5149,6 @@ static void soft_blit(const Nv2aBlit *b)
 
 static void image_blit(uint32_t size)
 {
-    const Nv2aBackend *be = s_be;
     uint32_t w = size & 0xFFFFu, h = size >> 16;
     uint32_t sx = s_blit.point_in & 0xFFFFu, sy = s_blit.point_in >> 16;
     uint32_t dx = s_blit.point_out & 0xFFFFu, dy = s_blit.point_out >> 16;
@@ -5240,10 +5199,7 @@ static void image_blit(uint32_t size)
     b.dpitch = dpitch;
     b.row = row;
     b.h = h;
-    if (be->blit)
-        be->blit(&b);
-    else if (s_blit_skipped++ < 4)
-        fprintf(stderr, "[PB] image blit dropped: the back end draws%c", 10);
+    s_be->blit(&b);
 }
 
 /* Methods of the 2D classes; 0 if not one of theirs. */
@@ -5298,19 +5254,15 @@ static void flip_hand_over(void)
     uint32_t done = s_gpu.drawn_offset ? s_gpu.drawn_offset : s_gpu.color_offset;
     uint32_t pitch = s_gpu.drawn_offset ? s_gpu.drawn_pitch : s_gpu.pitch;
     uint32_t va = 0;
+    Nv2aPresent p;
     HostFrame f;
 
     if (s_gpu.pitch && done)
         va = dma_resolve(done);
-    if (s_be->flip) {
-        Nv2aPresent p;
-
-        memset(&p, 0, sizeof p);
-        p.va = va;
-        p.pitch = pitch;
-        p.aa_sy = surface_aa_sy();
-        s_be->flip(&p);
-    }
+    p.va = va;
+    p.pitch = pitch;
+    p.aa_sy = surface_aa_sy();
+    s_be->flip(&p);
     memset(&f, 0, sizeof f);
     if (va) {
         f.va = va;
@@ -5536,8 +5488,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     case 0x09C4: memcpy(&s_gpu.fog_param[1], &param, 4); break;
     case 0x17C8:                                  /* CLEAR_REPORT_VALUE */
         s_gpu.zpass_count = 0;
-        if (s_be->report_clear)
-            s_be->report_clear();
+        s_be->report_clear();
         break;
     case 0x17CC:                                  /* SET_ZPASS_PIXEL_COUNT_ENABLE */
         s_gpu.zpass_enable = param;
@@ -5553,7 +5504,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         r.va = dma_resolve(param & 0x00FFFFFFu);
         r.time = (uint64_t)s_gpu.reports++ * 1000u;
         r.pixels = s_gpu.zpass_count;
-        if (s_be->report && s_be->report(&r))
+        if (s_be->report(&r))
             s_report_taken = 1;
         else
             nv2a_batch_report((uint8_t *)xbox_GetMemoryOffset() + r.va, r.time, r.pixels);

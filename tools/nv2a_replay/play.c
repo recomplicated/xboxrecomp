@@ -43,14 +43,17 @@ static void take_clear(const Nv2aTarget *t, const Nv2aRenderState *rs,
     (void)t; (void)rs; (void)c;
 }
 
-static const Nv2aBackend s_taker = {
-    NV2A_BACKEND_VERSION, sizeof(Nv2aBackend), NV2A_BACKEND_CAP_SMALL_BATCHES,
-    take_batch, take_clear
-};
+static void take_blit(const Nv2aBlit *b) { (void)b; }
+
+static Nv2aBackend s_taker;
 
 void play_take_batches(int transform)
 {
     s_transform = transform;
+    s_taker = *nv2a_backend_software();
+    s_taker.draw = take_batch;
+    s_taker.clear = take_clear;
+    s_taker.blit = take_blit;
     nv2a_backend_register(&s_taker);
 }
 

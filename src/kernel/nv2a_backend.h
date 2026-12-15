@@ -4,9 +4,9 @@
  * The pushbuffer executor (nv2a_pb_exec.c) decodes what a title asks the GPU
  * to do and hands it to the registered back end: each batch as the title sent
  * it (where the vertices are, the indices, the state as programmed), each
- * clear, each 2D copy and each flip. Exactly one back end is registered at a
- * time; without one the executor's own CPU rasteriser draws, the software back
- * end, into guest memory.
+ * clear, each 2D copy and each flip. There are two, built with the toolkit: the
+ * software one (the executor's own CPU rasteriser, into guest memory) and the
+ * Vulkan renderer (src/nv2a_vk). One is in use at a time.
  *
  * A back end asks the toolkit for what it needs through
  * nv2a_backend_services.h, and through nothing else.
@@ -30,10 +30,6 @@
 #include <stdint.h>
 #include "nv2a_combiner.h"
 #include "nv2a_vsh_interp.h"
-
-/* Goes up with every change to the structures below (the batch back end's
- * table, which this one replaced, ended at 5). */
-#define NV2A_BACKEND_VERSION 7u
 
 /* A texture as the title programmed it. */
 typedef struct {
@@ -114,9 +110,7 @@ typedef struct {
     uint32_t        prim;               /* SET_BEGIN_END: 1 points .. 10
                                          * polygon */
     const uint32_t *indices;
-    uint32_t        index_count;        /* 1 or more; 3 or more unless the
-                                         * back end has
-                                         * NV2A_BACKEND_CAP_SMALL_BATCHES */
+    uint32_t        index_count;        /* 1 or more */
     const Nv2aBatchAttr *attrs;         /* 16 */
     const void     *inline_data;        /* NULL: attribute offsets are guest
                                          * addresses */
@@ -173,26 +167,8 @@ typedef struct Nv2aPresent {
     uint32_t aa_sy;     /* its vertical anti-aliasing factor, 1 or 2 */
 } Nv2aPresent;
 
-/* Who asks sync() for guest memory. */
-enum {
-    NV2A_SYNC_DUMP = 1,     /* a frame dump (RECOMP_FB_DUMP) is about to read it */
-    NV2A_SYNC_CAPTURE,      /* a capture is about to save it */
-    NV2A_SYNC_BLIT,         /* a 2D copy the back end did not take */
-    NV2A_SYNC_READ          /* the title's own CPU */
-};
-
-/* caps */
-#define NV2A_BACKEND_CAP_SMALL_BATCHES 0x1u    /* draw() takes batches of one or
-                                                * two vertices: points, lines */
-
+/* Both back ends fill in every function. */
 typedef struct Nv2aBackend {
-    uint32_t version;           /* NV2A_BACKEND_VERSION */
-    uint32_t size;              /* sizeof (Nv2aBackend), as the back end was built */
-    uint32_t caps;              /* NV2A_BACKEND_CAP_* */
-
-    /* Each callback may be NULL: that work is then not done, or (report,
-     * flip) done the executor's way. */
-
     /* A batch, and a clear (Nv2aRawClear.flags says of what). */
     void (*draw)(const Nv2aRawBatch *b);
     void (*clear)(const Nv2aTarget *t, const Nv2aRenderState *rs,
@@ -207,8 +183,8 @@ typedef struct Nv2aBackend {
     void (*flip)(const Nv2aPresent *p);
 
     /* Guest memory must hold what was drawn in [va, va + bytes) before this
-     * returns. `cause` says who is about to read it (NV2A_SYNC_*). */
-    void (*sync)(uint32_t va, uint64_t bytes, int cause);
+     * returns: something outside the back end is about to read it. */
+    void (*sync)(uint32_t va, uint64_t bytes);
     /* The title freed contiguous memory: whatever the back end keeps by these
      * guest addresses (textures, surfaces) is no longer what is there. Called
      * on the thread that freed it, any thread, while others may be drawing. */
@@ -230,15 +206,13 @@ typedef struct Nv2aBackend {
     /* The walk found nothing new on this pass. Called often, from the thread
      * that walks: return at once unless there is something to do. */
     void (*poll)(void);
-    /* Another back end is being registered in its place. */
-    void (*shutdown)(void);
 } Nv2aBackend;
 
-/* Register the back end; it replaces the one before. NULL puts the software
- * back end back. Call before the title submits work. Returns 0, changing
- * nothing, for another version, or a size this executor cannot read. A table
- * smaller than this header's (an older build of the same version) is read as
- * far as it goes. */
-int nv2a_backend_register(const Nv2aBackend *backend);
+/* The back end in use from now on, in place of the one before. The table is
+ * kept by address. Call while the title submits no work. */
+void nv2a_backend_register(const Nv2aBackend *backend);
+
+/* The software back end: in use until another is registered. */
+const Nv2aBackend *nv2a_backend_software(void);
 
 #endif /* NV2A_BACKEND_H */

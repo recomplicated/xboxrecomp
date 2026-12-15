@@ -45,7 +45,6 @@ typedef struct {
     Nv2aPresent present;
     uint32_t sync_va;
     uint64_t sync_bytes;
-    int sync_cause;
 } Nv2aBackendFixtureEvent;
 
 struct Nv2aBackendFixture;
@@ -78,8 +77,7 @@ typedef struct Nv2aBackendFixture {
     void *observer_opaque;
 } Nv2aBackendFixture;
 
-/* `caps`: NV2A_BACKEND_CAP_*. `sync`: whether the table has sync(). */
-void nv2a_backend_fixture_init(Nv2aBackendFixture *fixture, uint32_t caps, int sync);
+void nv2a_backend_fixture_init(Nv2aBackendFixture *fixture);
 void nv2a_backend_fixture_reset(Nv2aBackendFixture *fixture);
 void nv2a_backend_fixture_set_observer(
     Nv2aBackendFixture *fixture,

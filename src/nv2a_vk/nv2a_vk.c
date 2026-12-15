@@ -6755,9 +6755,8 @@ void nv2a_vk_store(void)
     leave();
 }
 
-static void vk_sync(uint32_t va, uint64_t bytes, int cause)
+static void vk_sync(uint32_t va, uint64_t bytes)
 {
-    (void)cause;
     enter();
     store_range(va, bytes, NULL, NV2A_VK_BACK_STORE);
     leave();
@@ -7331,9 +7330,8 @@ static int create_commands(void)
 }
 
 static const Nv2aBackend s_table = {
-    NV2A_BACKEND_VERSION, sizeof(Nv2aBackend), NV2A_BACKEND_CAP_SMALL_BATCHES,
     vk_draw, vk_clear, vk_blit, vk_present, vk_sync, vk_memory_freed,
-    vk_report_clear, vk_report, vk_idle, vk_poll, NULL
+    vk_report_clear, vk_report, vk_idle, vk_poll
 };
 
 int nv2a_vk_init(void)
@@ -7351,11 +7349,11 @@ int nv2a_vk_init(void)
     else if (!create_stream())              failed = "no memory for vertices";
     else if (!create_descriptors())         failed = "no descriptors";
     else if (!create_shaders())             failed = "no shaders";
-    else if (!nv2a_backend_register(&s_table)) failed = "another contract version";
     if (failed) {
         fprintf(stderr, "[NV2A-VK] not used: %s\n", failed);
         return 0;
     }
+    nv2a_backend_register(&s_table);
     g.frame = 1;
     cache_open();
     nv2a_vk_present_start(g.instance, g.phys, g.dev, g.family, g.show_queue,

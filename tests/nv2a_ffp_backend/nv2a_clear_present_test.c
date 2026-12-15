@@ -46,9 +46,6 @@ static void table_clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv
     if (c->flags & 0xF0)
         memcpy(s_mem + t->color_va, &c->argb, 4);
 }
-static const Nv2aBackend s_table = {
-    NV2A_BACKEND_VERSION, sizeof(Nv2aBackend), 0, NULL, table_clear
-};
 
 extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 static void method(uint32_t number, uint32_t value) { nv2a_pb_exec_method(0, number, value); }
@@ -69,6 +66,9 @@ static void draw_triangle(void)
 
 int main(void)
 {
+    Nv2aBackend table = *nv2a_backend_software();
+
+    table.clear = table_clear;
     method(0x0208, 0x0008);     /* A8R8G8B8 */
     method(0x0200, 1u << 16);   /* 1x1 clip */
     method(0x0204, 1u << 16);
@@ -90,7 +90,7 @@ int main(void)
 
     /* Frame 3 clears C through another back end; frame 4 only A's depth,
      * which shows nothing new. */
-    CHECK(nv2a_backend_register(&s_table));
+    nv2a_backend_register(&table);
     s_windows = 0;
     method(0x0210, FB_C);
     method(0x1D94, 0xF0);
@@ -104,7 +104,7 @@ int main(void)
     method(0x0130, 0);
     CHECK(s_presented_va == FB_C);
 
-    CHECK(nv2a_backend_register(NULL));
+    nv2a_backend_register(nv2a_backend_software());
     if (!s_fail)
         puts("NV2A clear-only frame: ok");
     return s_fail;

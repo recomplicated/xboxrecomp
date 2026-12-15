@@ -144,25 +144,13 @@ int main(void)
 {
     Nv2aBackendFixture first, replacement;
     Nv2aBackendFixtureEvent first_draw;
-    Nv2aBackend wrong;
     size_t first_events;
 
     configure_executor();
-    nv2a_backend_fixture_init(&first, 0, 1);
+    nv2a_backend_fixture_init(&first);
     nv2a_backend_fixture_set_observer(&first, observe_backend, NULL);
 
-    /* A table of another version or a size the executor does not know is
-     * refused, and the software back end stays. */
-    wrong = *nv2a_backend_fixture_bind(&first);
-    wrong.version = NV2A_BACKEND_VERSION + 1;
-    CHECK(!nv2a_backend_register(&wrong));
-    wrong.version = NV2A_BACKEND_VERSION;
-    wrong.size = sizeof wrong + 4;
-    CHECK(!nv2a_backend_register(&wrong));
-    draw_triangle();
-    CHECK(first.draws == 0);
-
-    CHECK(nv2a_backend_register(nv2a_backend_fixture_bind(&first)));
+    nv2a_backend_register(nv2a_backend_fixture_bind(&first));
     method(0x1D90, 0xFF102030u);
     method(0x1D94, 0xF0);
     draw_triangle();
@@ -217,17 +205,17 @@ int main(void)
 
     /* Registering another replaces the first. */
     first_events = first.event_count;
-    nv2a_backend_fixture_init(&replacement, 0, 1);
+    nv2a_backend_fixture_init(&replacement);
     nv2a_backend_fixture_set_observer(&replacement, observe_backend, NULL);
-    CHECK(nv2a_backend_register(nv2a_backend_fixture_bind(&replacement)));
+    nv2a_backend_register(nv2a_backend_fixture_bind(&replacement));
     draw_triangle();
     CHECK(first.event_count == first_events);
     CHECK(replacement.draws == 1 && replacement.event_count == 1);
     CHECK(replacement.events[0].type == NV2A_BACKEND_FIXTURE_DRAW);
     CHECK(replacement.thread_mismatches == 0);
 
-    /* NULL is the software back end again: nothing reaches the table. */
-    CHECK(nv2a_backend_register(NULL));
+    /* The software back end again: nothing reaches the table. */
+    nv2a_backend_register(nv2a_backend_software());
     first_events = replacement.event_count;
     draw_triangle();
     method(0x0130, 0);

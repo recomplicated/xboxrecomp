@@ -97,8 +97,8 @@ typedef struct Nv2aBackend {
     void (*flip)(const Nv2aPresent *p);
 
     /* Guest memory must hold what was drawn in [va, va + bytes) before this
-     * returns. `cause` says who is about to read it (NV2A_SYNC_*). */
-    void (*sync)(uint32_t va, uint64_t bytes, int cause);
+     * returns: something outside the back end is about to read it. */
+    void (*sync)(uint32_t va, uint64_t bytes);
     void (*memory_freed)(uint32_t va, uint32_t bytes);
 
     void (*report_clear)(void);
@@ -123,9 +123,8 @@ int nv2a_backend_register(const Nv2aBackend *backend);
   nothing (since the window rule in section 5): who draws the window is
   settled when the back end starts, and a reader of the pixels asks with
   `sync`.
-- **`sync` is `present_sync` with a range and a cause.** A frame dump, a
-  capture, a 2D copy the back end does not take, and the title's own reads
-  all ask the same way.
+- **`sync` is `present_sync` with a range.** A frame dump asks with it for
+  the surface it is about to read.
 - **Threads and lifetimes** are written at each callback in the header, as
   they are in `nv2a_backend_batch.h` today. `memory_freed` stays the one
   callback that may arrive on any thread.
@@ -316,8 +315,8 @@ the code that was there, still reading the executor's state. The executor
 does a cleared or drawn surface's bookkeeping (the shown surface, the clear
 count) for any other table the way the software back end does it for
 itself (for clears, one function for every back end since the tidy-up after
-F). The flip calls `flip`; a frame dump calls `sync(va, bytes,
-NV2A_SYNC_DUMP)` with the dumped range, where the Vulkan renderer used to
+F). The flip calls `flip`; a frame dump calls `sync(va, bytes)`
+with the dumped range, where the Vulkan renderer used to
 store all of guest memory. Until D the old registrations went through a
 compatibility table in the executor; until E a Vulkan refusal called the
 software back end from inside the renderer.
@@ -399,6 +398,17 @@ owns the window from init through a flip with copy-back always and no swap
 chain, and hands the host nothing to draw; the `fb_present` test takes no
 frame while a renderer owns the window. The software back end's frames are
 the host window's, as before.
+
+**Only our two back ends.** What the table carried for a back end built
+elsewhere is gone: `version`, `size`, `caps`, `shutdown`, the NULL
+callbacks and the copied slots. The table is its ten functions, all filled
+in (the software back end's `flip`, `sync`, `memory_freed`, `report_clear`,
+`idle` and `poll` do nothing, its `report` leaves the answer to the
+executor), and is kept by address. `nv2a_backend_register()` cannot fail,
+and no longer takes NULL: `nv2a_backend_software()` names the software back
+end. Every batch is handed over, points and lines too; the software one
+draws neither. Registration itself stays, for the tests' own tables,
+`nv2a-replay --mode transform` and the software/Vulkan comparison.
 
 ## Not in this work
 

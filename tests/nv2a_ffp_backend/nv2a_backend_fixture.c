@@ -153,7 +153,7 @@ static void fixture_flip(const Nv2aPresent *p)
     notify(fixture, event);
 }
 
-static void fixture_sync(uint32_t va, uint64_t bytes, int cause)
+static void fixture_sync(uint32_t va, uint64_t bytes)
 {
     Nv2aBackendFixture *fixture = s_active;
     Nv2aBackendFixtureEvent *event;
@@ -166,21 +166,19 @@ static void fixture_sync(uint32_t va, uint64_t bytes, int cause)
     if (event) {
         event->sync_va = va;
         event->sync_bytes = bytes;
-        event->sync_cause = cause;
     }
     notify(fixture, event);
 }
 
-void nv2a_backend_fixture_init(Nv2aBackendFixture *fixture, uint32_t caps, int sync)
+void nv2a_backend_fixture_init(Nv2aBackendFixture *fixture)
 {
     memset(fixture, 0, sizeof(*fixture));
-    fixture->backend.version = NV2A_BACKEND_VERSION;
-    fixture->backend.size = sizeof fixture->backend;
-    fixture->backend.caps = caps;
+    /* What it does not record goes the software back end's way. */
+    fixture->backend = *nv2a_backend_software();
     fixture->backend.clear = fixture_clear;
     fixture->backend.draw = fixture_draw;
     fixture->backend.flip = fixture_flip;
-    fixture->backend.sync = sync ? fixture_sync : NULL;
+    fixture->backend.sync = fixture_sync;
 }
 
 void nv2a_backend_fixture_reset(Nv2aBackendFixture *fixture)
