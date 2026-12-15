@@ -565,12 +565,11 @@ void xbox_path_init(const char* game_dir, const char* save_dir)
 
 /* The host path the last translation produced.
  *
- * A caller that wants to act on the file a title just opened -- playing an FMV
- * the host can decode itself, say -- has the guest path but not the host one,
- * and re-deriving it would duplicate every rule above. */
+ * A caller that wants to act on the file a title just opened -- the missing-file
+ * report -- has the guest path but not the host one, and re-deriving it would
+ * duplicate every rule above. */
 /* Thread-local: several threads open files at once, and a plain static let one
- * thread's translation overwrite another's between the translate and the read.
- * That showed up as the FMV trigger firing on roughly two runs in three. */
+ * thread's translation overwrite another's between the translate and the read. */
 
 static void xbox_remember_host_path(const wchar_t *p)
 {
@@ -966,8 +965,8 @@ translate:
 
         XBOX_TRACE(XBOX_LOG_PATH, "%s -> %s", xbox_path, host_path_buf);
         /* As the Win32 backend does: the bridge reads back the host path
-         * the call it just made translated (the missing-file report, the
-         * FMV hook). Bytes widen one to one; the readers narrow them the
+         * the call it just made translated (the missing-file report).
+         * Bytes widen one to one; the readers narrow them the
          * same way, so ASCII host paths survive and others are out of
          * scope on both backends. */
         {

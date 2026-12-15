@@ -15,7 +15,7 @@ target_link_libraries(xbox_dsound PUBLIC xbox_apu)
 # primitives), so both hosts need it for "platform/xbox_winnt.h".
 target_link_libraries(xbox_dsound PUBLIC platform)
 
-# Windows uses the same Media Foundation stack as xbox_video so ordinary WMA
+# Windows: Media Foundation, so ordinary WMA
 # assets can be decoded to PCM without adding another codec dependency.
 if(WIN32)
     target_link_libraries(xbox_dsound PUBLIC mfplat mfreadwrite mfuuid mf ole32)

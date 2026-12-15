@@ -1,60 +1,11 @@
-/**
- * Shared FMV player: Media Foundation decode onto a D3D8 texture.
- *
- * For a title whose video is a container Windows can already decode, the
- * decoder does not have to be emulated for the video to be watchable. The
- * recompiled title still decides when: it opens the file as its own logic
- * dictates, and the runtime plays the file it opened.
+/*
+ * The host's window on the title's picture (fb_present.c, fb_present_sdl.c):
+ * what the executor tells it, and what a renderer presenting into it may use.
  */
-
 #ifndef XBOXRECOMP_VIDEO_PLAYER_H
 #define XBOXRECOMP_VIDEO_PLAYER_H
 
 #include <stdint.h>
-
-/* Initialize/shutdown Media Foundation (call once at app start/end) */
-int  video_init(void);
-void video_shutdown(void);
-
-/* Open a video file for playback. Returns 0 on success. */
-int  video_open(const char *path);
-
-/* Advance playback by dt seconds, decode next frame if needed.
- * Returns 1 if a new frame is ready, 0 if unchanged, -1 if finished. */
-int  video_update(float dt);
-
-/* Render the current video frame as a fullscreen quad.
- * Call between BeginScene/EndScene. */
-void video_render(void);
-
-/* Check if the video has finished playing. */
-int  video_is_finished(void);
-
-/* Close the current video and release resources. */
-void video_close(void);
-
-/* === Boot sequence state machine === */
-
-/* Boot phases */
-
-/* Get current boot phase */
-
-/* Advance boot state machine. Call once per frame.
- * skip=1 if user pressed a button to skip current video.
- * Returns the new phase. */
-
-/* Render current boot phase (video frame or press-start screen). */
-
-
-/* Play one video file, start to finish, in its own window on its own thread.
- * Returns 0 if the pump started. Blocking work happens on that thread, so the
- * guest carries on running while the video plays. */
-int  xbox_VideoPlayFile(const char *host_path);
-int  xbox_VideoIsPlaying(void);
-
-/* Write the current decoded frame to a 24-bit BMP -- evidence that real
- * pixels reached the renderer, which a log line cannot give. */
-int  video_dump_frame_bmp(const char *path);
 
 /* A picture in guest memory, as the toolkit tells the host about it. */
 typedef struct {
@@ -121,4 +72,4 @@ int   xbox_FramebufferWindowFullscreen(int on);
 int  xbox_HostWindowMain(int (*guest_main)(void));
 #endif
 
-#endif /* BURNOUT3_VIDEO_PLAYER_H */
+#endif /* XBOXRECOMP_VIDEO_PLAYER_H */

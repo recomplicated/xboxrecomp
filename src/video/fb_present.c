@@ -10,7 +10,7 @@
  * Deliberately plain GDI rather than the D3D8 layer. The point is to display
  * whatever the guest actually wrote, so the fewer stages between guest memory
  * and the screen the better -- and it must keep working while the D3D8 layer
- * is busy with something else, such as the FMV player's own window.
+ * is busy with something else.
  *
  * The window opens at RECOMP_WINDOW_SCALE times the frame (default 2, made
  * smaller until it fits the desktop) and can be resized; the frame is

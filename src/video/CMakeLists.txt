@@ -1,7 +1,5 @@
-# Shared FMV player: Media Foundation decode onto a D3D8 texture.
+# The host's window on the title's picture.
 add_library(xbox_video STATIC
-    video_player.c
-    video_pump.c
     fb_present.c
 )
 target_include_directories(xbox_video PUBLIC
@@ -11,12 +9,7 @@ target_include_directories(xbox_video PUBLIC
 # xbox_input: the windows record keys in its key table (keyboard.c).
 # xbox_nv2a: the window scans out the PVIDEO overlay (nv2a_mmio_hook.c).
 target_link_libraries(xbox_video PUBLIC xbox_input xbox_nv2a)
-if(TARGET xbox_d3d8)
-    target_link_libraries(xbox_video PUBLIC xbox_d3d8)
-endif()
-if(WIN32)
-    target_link_libraries(xbox_video PUBLIC mfplat mfreadwrite mfuuid mf ole32)
-else()
+if(NOT WIN32)
     # The framebuffer window on POSIX hosts: SDL2, on the process main thread
     # (fb_present_sdl.c), which then also pumps the events the game
     # controllers are read from.

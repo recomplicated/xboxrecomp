@@ -5,7 +5,7 @@
  * RIDEV_INPUTSINK, so mouse deltas and key presses arrive whether or
  * not the game's own window is the one with focus, and no matter which
  * window the runtime happens to present through (the GDI debug window,
- * the FMV window, a D3D11 swap chain -- the input layer should not
+ * a D3D11 swap chain -- the input layer should not
  * have to care).
  *
  * The poll side drains the accumulated deltas and turns them into a

@@ -104,7 +104,7 @@ Following the [RexGlueSDK](https://github.com/rexglue/rexglue-sdk) pattern (whic
 | **xbox_nv2a** | xemu *(regs, LGPL-2.1+)* + Custom | NV2A GPU (register handlers, MMIO interception, push buffer parsing, PGRAPH → D3D11 translation) |
 | **xbox_input** | Custom | Xbox gamepad → XInput, plus the keyboard as the port-0 pad (`RECOMP_KEYBOARD=1`) with one key map on every host |
 | **xbox_usb** | Custom | MCPX OHCI host controllers, so a title's statically linked XAPI finds a pad |
-| **xbox_video** | Custom | FMV playback: Media Foundation decode onto a D3D8 texture, plus a window on the guest framebuffer. For titles whose video is a container Windows already decodes, the emulated decoder does not have to work for the video to be watchable — and the title still decides when it plays. Linux/macOS get the framebuffer window (SDL2) but no decoder |
+| **xbox_video** | Custom | A window on the guest framebuffer: GDI on Windows, SDL2 on Linux/macOS |
 
 ### Building the Libraries
 
@@ -321,7 +321,7 @@ xboxrecomp/
 │   ├── nv2a/                    # xbox_nv2a   - NV2A GPU emulation (xemu)
 │   ├── input/                   # xbox_input  - Gamepad → XInput
 │   ├── usb/                     # xbox_usb    - MCPX OHCI controllers
-│   └── video/                   # xbox_video  - FMV playback + framebuffer window
+│   └── video/                   # xbox_video  - framebuffer window
 ├── include/xbox/                # Public umbrella header (xboxrecomp.h)
 ├── tests/                       # Runtime C tests, one CMake project each
 ├── templates/                   # Starter templates for new projects

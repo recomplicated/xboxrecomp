@@ -63,7 +63,7 @@ add_subdirectory(src/usb)
 # Input: Xbox gamepad → XInput
 add_subdirectory(src/input)
 
-# Shared FMV player (Media Foundation -> D3D8 texture)
+# The host's window on the title's picture
 add_subdirectory(src/video)
 
 # ── Umbrella target ───────────────────────────────────────────
