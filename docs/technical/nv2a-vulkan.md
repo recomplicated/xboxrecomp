@@ -119,7 +119,7 @@ a bundled GLSL compiler is not planned.
 The fragment's is specialised too (`state.glsl`): what decides its program can be
 constants of the pipeline, which the driver folds. Such a pipeline takes about
 280 ms to compile and a frame of the first title has 36, so threads at the lowest
-priority, a quarter of the cores, compile them, and the pipeline that reads the
+priority, half the logical processors, compile them, and the pipeline that reads the
 state draws until one is there: the same picture, but for a level or two in a
 byte of a million. `RECOMP_NV2A_VK_SHADER_COMPILE=off` turns that off; with `sync`
 each is compiled before its first draw, to compare.
@@ -128,6 +128,18 @@ each is compiled before its first draw, to compare.
   and was nine tenths of a frame's GPU time at a high resolution.
 - The pipelines that read the state share their fragment part
   (`VK_EXT_graphics_pipeline_library`): one compile of half a second for 15.
+- Without that extension each is compiled whole. An RX 480's driver (26.12.1,
+  2026-12-15) took 11 to 13 s for one, three times on the way to a race, each time
+  with the picture stopped: the fragment's program, again for each set of colour
+  channels it writes (all, no alpha, only alpha). With any of those compiled, 15 other
+  states took 12 to 160 ms. Unoptimised it is 1.6 to 1.8 s, so they are made so.
+- Those few programs are the same for any title: a title's run compiles them on every
+  core before it starts, for every antialiasing, with a window that says so
+  (`nv2a_vk_progress.c`): once about 26 s on an RX 480 with an i7-4790. What is
+  missing after that (the window was closed; another alpha test or exact depth) is
+  compiled behind the title, on half the logical processors at the lowest priority, so that
+  a small PC stays playable, and the change is drawn once it is there.
+  `RECOMP_NV2A_VK_PREPARE=0` turns it off.
 - Compiled pipelines are kept in `nv2a.cache` beside the executable
   (`RECOMP_NV2A_VK_PIPELINE_CACHE=<path>`, or 0), written three seconds after the
   last one. A driver looks a pipeline up by every byte it is given, those of

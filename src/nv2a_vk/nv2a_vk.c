@@ -28,6 +28,7 @@
 #include "nv2a_vk.h"
 #include "nv2a_vk_api.h"
 #include "nv2a_vk_pipeline_cache.h"
+#include "nv2a_vk_progress.h"
 #include "nv2a_vk_present.h"
 #include "nv2a_vk_settings.h"
 #include "nv2a_vk_tex.h"
@@ -287,6 +288,10 @@ static volatile LONG s_aniso = 1;       /* likewise */
 static volatile LONG s_samples = 1, s_shade_samples;
 static volatile LONG s_alpha_test_aa = NV2A_VK_ALPHA_TEST_AA_SHARP;
 static volatile LONG s_exact_depth;    /* as asked for */
+/* Of those, what chooses shaders, as drawn now: what is asked for, once its shaders
+ * are compiled where they are compiled ahead (prepare_*). The samples are g.samples. */
+typedef struct { uint32_t samples; LONG each, alpha, exact; } Quality;
+static Quality s_now = { 1, 0, NV2A_VK_ALPHA_TEST_AA_SHARP, 0 };
 static volatile LONG s_sharp_2d = 1;    /* likewise */
 static volatile LONG s_picture;         /* the last shown: its scale and size */
 static volatile LONG s_aspect = NV2A_VK_ASPECT_AUTO;
@@ -317,6 +322,8 @@ static volatile LONG s_shader_compile = NV2A_VK_COMPILE_ASYNC;
 static volatile LONG s_specialized_count, s_specialized_taken, s_specialized_done;
 static uint32_t s_specialized_queued;
 static HANDLE s_specialized_ready;
+
+static Quality quality_wanted(void);
 
 static double now_ms(void) { return (double)xbox_HostNowNs() / 1e6; }
 
@@ -4112,6 +4119,8 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkP
     /* No more bytes than are set: drivers look a pipeline up by all of them. */
     uint32_t count = words ? 2 + SPECIALIZED_WORDS : 2;
     VkSpecializationInfo si = { count, entry, count * sizeof *constants, constants };
+    VkResult made;
+    double from;
     uint32_t i;
 
     constants[0] = (k & KEY_TWO_SIDED) != 0;
@@ -4201,31 +4210,52 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkP
             use.pLibraries = &with;
         }
     }
-    if (vkCreateGraphicsPipelines(g.dev, g.cache, 1, &ci, NULL, &out) != VK_SUCCESS)
-        return VK_NULL_HANDLE;
-    return out;
+    /* Whole, one that reads the state takes a driver up to 12 s (RX 480), a seventh
+     * of it unoptimised. It draws only until the state's own is compiled. */
+    if (!words && part == PART_ALL && s_shader_compile == NV2A_VK_COMPILE_ASYNC)
+        ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+    from = now_ms();
+    made = vkCreateGraphicsPipelines(g.dev, g.cache, 1, &ci, NULL, &out);
+    if (s_draw_clock && now_ms() - from >= 100.0)
+        fprintf(stderr, "[NV2A-VK] a slow pipeline: %012llX%s, part %d, %.0f ms\n",
+                (unsigned long long)k, words ? " of a state's own" : "", part, now_ms() - from);
+    return made == VK_SUCCESS ? out : VK_NULL_HANDLE;
 }
 
 /* Those that read the state differ in little a fragment's program sees: they share
  * it, where the card can, as it takes half a second to compile. */
+static VkPipeline fragment_part(uint64_t of)
+{
+    static struct { uint64_t key; VkPipeline pipeline; volatile LONG made; } shared[128];
+    static SRWLOCK lock = SRWLOCK_INIT;
+    uint32_t i;
+    int mine;
+
+    AcquireSRWLockExclusive(&lock);
+    for (i = 0; shared[i].key && shared[i].key != (of | 1); i++)
+        ;                               /* there are fewer of them */
+    mine = !shared[i].key;
+    shared[i].key = of | 1;
+    ReleaseSRWLockExclusive(&lock);
+    if (mine) {
+        shared[i].pipeline = pipeline_part(of | 1, NULL, PART_FRAGMENT, VK_NULL_HANDLE);
+        InterlockedExchange(&shared[i].made, 1);
+    }
+    while (!shared[i].made)             /* another thread is at it */
+        Sleep(1);
+    return shared[i].pipeline;
+}
+
+/* Any thread. */
 static VkPipeline pipeline_any(uint64_t k)
 {
-    static Pipeline shared[128];
-    uint64_t of = k & (KEY_TWO_SIDED | 3ull << KEY_SAMPLES | KEY_DEPTH_REPLACE | KEY_CUTOUT
-                       | KEY_EACH | KEY_EXACT);
-    VkPipeline out;
-    uint32_t i;
+    VkPipeline with = VK_NULL_HANDLE, out = VK_NULL_HANDLE;
 
-    if (!g.has_parts)
-        return pipeline_part(k, NULL, PART_ALL, VK_NULL_HANDLE);
-    for (i = 0; shared[i].pipeline && shared[i].key != of; i++)
-        ;                               /* there are fewer of them */
-    if (!shared[i].pipeline) {
-        shared[i].pipeline = pipeline_part(of | 1, NULL, PART_FRAGMENT, VK_NULL_HANDLE);
-        shared[i].key = of;
-    }
-    out = shared[i].pipeline ? pipeline_part(k, NULL, PART_REST, shared[i].pipeline)
-                             : VK_NULL_HANDLE;
+    if (g.has_parts)
+        with = fragment_part(k & (KEY_TWO_SIDED | 3ull << KEY_SAMPLES | KEY_DEPTH_REPLACE
+                                  | KEY_CUTOUT | KEY_EACH | KEY_EXACT));
+    if (with)
+        out = pipeline_part(k, NULL, PART_REST, with);
     return out ? out : pipeline_part(k, NULL, PART_ALL, VK_NULL_HANDLE);
 }
 
@@ -4295,12 +4325,21 @@ static DWORD WINAPI specialized_thread(LPVOID unused)
     }
 }
 
-/* A quarter of the cores, behind everything else. 0: there are no threads. */
+/* How many threads compile while the title runs, behind everything else: half
+ * the logical processors. */
+static uint32_t threads_behind(void)
+{
+    SYSTEM_INFO si;
+
+    GetSystemInfo(&si);
+    return si.dwNumberOfProcessors > 1 ? si.dwNumberOfProcessors / 2 : 1;
+}
+
+/* 0: there are no threads. */
 static int specialized_start(void)
 {
     static int tried, running;
-    SYSTEM_INFO si;
-    uint32_t i;
+    uint32_t i, n = threads_behind();
 
     if (tried)
         return running;
@@ -4308,8 +4347,7 @@ static int specialized_start(void)
     s_specialized_ready = CreateSemaphoreA(NULL, 0, MAX_SPECIALIZED, NULL);
     if (!s_specialized_ready)
         return 0;
-    GetSystemInfo(&si);
-    for (i = 0; i == 0 || i < si.dwNumberOfProcessors / 4; i++) {
+    for (i = 0; i < n; i++) {
         HANDLE th = CreateThread(NULL, 0, specialized_thread, NULL, 0, NULL);
 
         if (!th)
@@ -4395,6 +4433,195 @@ static VkPipeline any_pipeline(uint64_t k)
     }
     say_once(7, "too many pipelines", PIPELINES);
     return VK_NULL_HANDLE;
+}
+
+/* ---- the pipelines that read the state, compiled ahead ------------------- */
+
+/* What takes long is the fragment's program, and it is one of a few whatever the
+ * title: by what the key says of it, and where a driver compiles it with the blending,
+ * by the channels written. One pipeline of each, for every antialiasing before the title
+ * starts, leaves the driver's cache the long part of the others. Another quality is
+ * drawn once its own are there: at once, or after another alpha test or exact depth. */
+#define PREPARED 256u
+static struct {
+    Quality q;
+    uint64_t key[PREPARED];
+    VkPipeline made[PREPARED];
+    uint32_t count;
+    volatile LONG taken, done, threads;
+    volatile LONG behind;               /* the title runs */
+    int busy;                           /* not collected yet */
+} s_prepare;
+static int s_ahead;                     /* RECOMP_NV2A_VK_PREPARE, in a title's run */
+
+static void prepare_add(uint64_t k)
+{
+    uint32_t i, n;
+
+    for (i = 0; i < s_prepare.count; i++)
+        if (s_prepare.key[i] == k)
+            return;
+    i = (uint32_t)((k * 0x9E3779B97F4A7C15ull) >> 54) % PIPELINES;
+    for (n = 0; n < PIPELINES && s_pipes[i].key; n++, i = (i + 1) % PIPELINES)
+        if (s_pipes[i].key == k)
+            return;                     /* there already */
+    if (s_prepare.count < PREPARED)
+        s_prepare.key[s_prepare.count++] = k;
+}
+
+static void prepare_fragment(uint64_t k, const Quality *q)
+{
+    int exact, channels;
+
+    for (exact = 0; exact <= (q->exact && g.has_exact_depth); exact++)
+        for (channels = 0; channels < (g.has_parts ? 1 : 3); channels++) {
+            static const uint32_t masks[3] = { 0xF, 0x7, 0x8 };
+
+            prepare_add(k | (uint64_t)masks[channels] << KEY_MASK | (exact ? KEY_EXACT : 0));
+        }
+}
+
+static void prepare_list(const Quality *q)
+{
+    const uint64_t plain = 1 | KEY_ZETA | KEY_PROGRAM | (uint64_t)C_8888 << KEY_CLASS;
+    const uint64_t many = plain | (uint64_t)log2_of(q->samples) << KEY_SAMPLES;
+    const uint64_t vertex = plain | 0xFull << KEY_MASK;
+    uint64_t sides;
+
+    for (sides = 0; sides <= KEY_TWO_SIDED; sides += KEY_TWO_SIDED) {
+        prepare_fragment(plain | sides, q);
+        prepare_fragment(plain | sides | KEY_DEPTH_REPLACE, q);
+        if (q->samples > 1) {
+            uint64_t each = q->each && g.each_frag ? KEY_EACH : 0;
+
+            prepare_fragment(many | sides | each, q);
+            prepare_fragment(many | sides | each | KEY_DEPTH_REPLACE, q);
+            if (q->alpha == NV2A_VK_ALPHA_TEST_AA_PIXEL && each)
+                prepare_fragment(many | sides, q);
+            else if (q->alpha == NV2A_VK_ALPHA_TEST_AA_SAMPLE && !each && g.each_frag)
+                prepare_fragment(many | sides | KEY_EACH, q);
+            else if (q->alpha != NV2A_VK_ALPHA_TEST_AA_PIXEL && !each)
+                prepare_fragment(many | sides | KEY_CUTOUT, q);
+        }
+    }
+    /* The vertex shaders: far quicker, but not at once. */
+    prepare_add(vertex | KEY_FIXED);
+    prepare_add(vertex & ~KEY_PROGRAM);
+    prepare_add(vertex | KEY_RECIPROCAL);
+    prepare_add(vertex | KEY_RECIPROCAL | KEY_FIXED);
+    if (q->exact && g.has_exact_depth)
+        prepare_add(vertex | KEY_EXACT | KEY_FIXED);
+}
+
+static int samples_can(uint32_t n)
+{
+    const VkPhysicalDeviceLimits *l = &g.props.limits;
+
+    return (l->framebufferColorSampleCounts & l->framebufferDepthSampleCounts
+            & l->framebufferStencilSampleCounts & n) != 0;
+}
+
+/* With every other antialiasing, for a change of it to be drawn at once. */
+static void prepare_list_all(const Quality *q)
+{
+    Quality other = *q;
+
+    prepare_list(q);
+    for (other.samples = 2; other.samples <= 8; other.samples *= 2)
+        for (other.each = 0; other.each <= (g.each_frag != VK_NULL_HANDLE); other.each++)
+            if (samples_can(other.samples))
+                prepare_list(&other);
+}
+
+/* `number` from 1; 0: on the caller's thread, whose priority is its own. */
+static DWORD WINAPI prepare_thread(LPVOID number)
+{
+    uint32_t mine = (uint32_t)(uintptr_t)number;
+    int lowest = 0;
+    LONG i;
+
+    for (;;) {
+        if (mine && s_prepare.behind && !lowest) {
+            if (mine > threads_behind())
+                break;
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+            lowest = 1;
+        }
+        if ((i = InterlockedIncrement(&s_prepare.taken) - 1) >= (LONG)s_prepare.count)
+            break;
+        s_prepare.made[i] = pipeline_any(s_prepare.key[i]);
+        InterlockedIncrement(&s_prepare.done);
+    }
+    InterlockedDecrement(&s_prepare.threads);
+    return 0;
+}
+
+/* `behind`: while the title runs; else on all cores. */
+static void prepare_start(const Quality *q, int behind)
+{
+    SYSTEM_INFO si;
+    uint32_t i, n;
+
+    s_prepare.count = 0;
+    if (behind)
+        prepare_list(q);
+    else
+        prepare_list_all(q);
+    s_prepare.behind = behind;
+    s_prepare.q = *q;
+    s_prepare.taken = s_prepare.done = 0;
+    s_prepare.busy = 1;
+    GetSystemInfo(&si);
+    n = behind ? threads_behind() : si.dwNumberOfProcessors;
+    for (i = 0; i < n && i < s_prepare.count; i++) {
+        HANDLE th;
+
+        InterlockedIncrement(&s_prepare.threads);
+        th = CreateThread(NULL, 0, prepare_thread, (LPVOID)(uintptr_t)(i + 1), 0, NULL);
+        if (!th) {
+            InterlockedDecrement(&s_prepare.threads);
+            break;
+        }
+        CloseHandle(th);
+    }
+    if (!i && s_prepare.count) {        /* no thread: here */
+        InterlockedIncrement(&s_prepare.threads);
+        prepare_thread(NULL);
+    }
+}
+
+/* Once all are made, for any_pipeline() to find. On the executor's thread, or before
+ * there is one. */
+static void prepare_collect(void)
+{
+    uint32_t i, n, at;
+
+    if (!s_prepare.busy || s_prepare.threads)
+        return;
+    for (i = 0; i < s_prepare.count; i++) {
+        uint64_t k = s_prepare.key[i];
+
+        at = (uint32_t)((k * 0x9E3779B97F4A7C15ull) >> 54) % PIPELINES;
+        for (n = 0; n < PIPELINES && s_pipes[at].key && s_pipes[at].key != k; n++)
+            at = (at + 1) % PIPELINES;
+        if (!s_prepare.made[i] || n == PIPELINES)
+            continue;
+        if (s_pipes[at].key)
+            vkDestroyPipeline(g.dev, s_prepare.made[i], NULL);  /* drawn with meanwhile */
+        else
+            s_pipes[at].pipeline = s_prepare.made[i];
+        s_pipes[at].key = k;
+    }
+    s_prepare.busy = 0;
+    if (specialized_start())            /* they save the cache */
+        InterlockedExchange(&s_cache_new, 1);
+}
+
+int nv2a_vk_preparing(int *done, int *count)
+{
+    *done = (int)s_prepare.done;
+    *count = (int)s_prepare.count;
+    return s_prepare.busy;
 }
 
 static VkPipeline pipeline_for(uint64_t k, const GpuDraw *d)
@@ -5680,14 +5907,14 @@ static uint64_t depth_key(const Nv2aRawBatch *b, uint32_t topo, const uint32_t f
     uint32_t back = b->regs[offset_on[fill[1]] / 4] & 1;
     uint64_t key = z->replace ? KEY_DEPTH_REPLACE : 0;
 
-    if (s_exact_depth && !g.has_exact_depth)
+    if (s_now.exact && !g.has_exact_depth)
         say_once(21, "the card has no double or barycentrics: no exact depth", 0);
     if (z->reciprocal)
         return key | KEY_RECIPROCAL;
     /* Vulkan's depth bias is lost with the depth the fragment shader writes, so
      * batch.frag adds a polygon offset itself, in steps of a fixed-point depth:
      * not on float depths, nor when only one side is offset. */
-    if (!s_exact_depth || !g.has_exact_depth || topo != TOPO_TRIANGLES || front != back
+    if (!s_now.exact || !g.has_exact_depth || topo != TOPO_TRIANGLES || front != back
         || (front && depth_is_float(b->regs)))
         return key;
     if (front) {
@@ -5705,14 +5932,14 @@ static uint64_t output_key(const Nv2aRawBatch *b, uint32_t topo, int replace, Gp
         key |= KEY_NOTHING;
     if (g.many)
         key |= (uint64_t)log2_of(g.samples) << KEY_SAMPLES;
-    if (g.many && s_shade_samples && !g.each_frag)
+    if (g.many && s_now.each && !g.each_frag)
         say_once(16, "the card shades no samples: MSAA", g.samples);
-    if (g.many && s_shade_samples && g.each_frag)
+    if (g.many && s_now.each && g.each_frag)
         key |= KEY_EACH;
     if (g.many && !replace && topo == TOPO_TRIANGLES && !b->state->blend_enable
         && (d->alpha_func == 0x201 || d->alpha_func == 0x203 || d->alpha_func == 0x204
             || d->alpha_func == 0x206)) {
-        LONG how = s_alpha_test_aa;
+        LONG how = s_now.alpha;
 
         if (how == NV2A_VK_ALPHA_TEST_AA_PIXEL) /* all of it once for a pixel */
             key &= ~KEY_EACH;
@@ -5785,6 +6012,8 @@ static int draw(const Nv2aRawBatch *b)
     uint64_t key;
     int gpu, part;
 
+    if (!s_ahead)
+        s_now = quality_wanted();
     if (!bind_target(b->target))
         return refused();
     choose_many(in_depth(r), 0);
@@ -6245,15 +6474,71 @@ static void aa_named(const char *e)
 /* As asked for, or what the card has below that. */
 static uint32_t samples_wanted(void)
 {
-    const VkPhysicalDeviceLimits *l = &g.props.limits;
     uint32_t n = (uint32_t)s_samples;
 
-    while (n > 1 && !(l->framebufferColorSampleCounts & l->framebufferDepthSampleCounts
-                      & l->framebufferStencilSampleCounts & n))
+    while (n > 1 && !samples_can(n))
         n /= 2;
     if (n != (uint32_t)s_samples)
         say_once(15, "the card has fewer samples", n);
     return n;
+}
+
+static Quality quality_wanted(void)
+{
+    Quality q;
+
+    q.samples = samples_wanted();
+    q.each = s_shade_samples;
+    q.alpha = s_alpha_test_aa;
+    q.exact = s_exact_depth;
+    return q;
+}
+
+static int quality_same(const Quality *a, const Quality *b)
+{
+    return a->samples == b->samples && a->each == b->each && a->alpha == b->alpha
+        && a->exact == b->exact;
+}
+
+/* Once a flip, where shaders are compiled ahead: another quality is drawn when its
+ * own are there, and until then the one before. */
+static void quality_follow(void)
+{
+    Quality want = quality_wanted();
+
+    prepare_collect();
+    if (s_prepare.busy || quality_same(&want, &s_now))
+        return;
+    if (quality_same(&want, &s_prepare.q)) {
+        s_now = want;
+        fprintf(stderr, "[NV2A-VK] %u samples%s from here on: shaders compiled\n", want.samples,
+                want.each ? ", each shaded" : "");
+    } else {
+        prepare_start(&want, 1);
+    }
+}
+
+/* Before the title starts. */
+static void prepare_first(void)
+{
+    const char *e = getenv("RECOMP_NV2A_VK_PREPARE");
+    double from = now_ms();
+    int all;
+
+    if ((e && strcmp(e, "0") == 0) || s_shader_compile == NV2A_VK_COMPILE_SYNC)
+        return;
+    s_ahead = 1;
+    s_now = quality_wanted();
+    g.samples = s_now.samples;          /* nothing is drawn yet */
+    prepare_start(&s_now, 0);
+    all = nv2a_vk_progress(&s_prepare.done, (LONG)s_prepare.count, g.props.deviceName);
+    while (all && s_prepare.threads)
+        Sleep(1);
+    s_prepare.behind = 1;
+    fprintf(stderr, "[NV2A-VK] %ld of %u general pipelines ready before the start, %.0f ms%s\n",
+            (long)s_prepare.done, s_prepare.count, now_ms() - from,
+            all ? "" : ": the window was closed, the rest follow");
+    prepare_collect();
 }
 
 void nv2a_vk_alpha_test_aa(Nv2aVkAlphaTestAa how)
@@ -6340,7 +6625,9 @@ static void present(const Nv2aPresent *p)
     g.frame++;
     textures_trim();
     scale = scale_wanted();
-    samples = samples_wanted();
+    if (s_ahead)
+        quality_follow();
+    samples = s_ahead ? s_now.samples : samples_wanted();
     if ((g.scale != scale || g.samples != samples) && !g.lost)
         rescale(scale, samples);
     report();
@@ -7436,6 +7723,7 @@ void nv2a_vk_init_from_env(void)
         _Exit(1);
     }
     nv2a_vk_settings_load();
+    prepare_first();
 }
 
 void nv2a_vk_textures_via_ram(int on) { g.textures_via_ram = on; }

@@ -116,6 +116,12 @@ typedef enum {
 } Nv2aVkShaderCompile;
 void nv2a_vk_shader_compile(Nv2aVkShaderCompile how);
 
+/* Whether the shaders that draw until then are being compiled, how many of how many: in
+ * a title's run, before it starts for every antialiasing, and after the alpha test's or
+ * the exact depth is changed, which is drawn once they are there (RECOMP_NV2A_VK_PREPARE=0: each
+ * at its first draw, as in tools). Any thread. */
+int nv2a_vk_preparing(int *done, int *count);
+
 /* The picture's aspect ratio in the window. AUTO: 16:9 when the title set a
  * widescreen mode, its movies too, as on the console; else 4:3. STRETCH: the
  * window's. Any thread, any time; RECOMP_NV2A_VK_ASPECT=auto|4:3|16:9|stretch. */

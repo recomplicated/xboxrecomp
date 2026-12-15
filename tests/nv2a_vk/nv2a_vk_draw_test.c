@@ -6606,6 +6606,44 @@ static int no_vulkan_main(void)
     return 0;
 }
 
+/* A title's run: the general pipelines are there before it starts, and another
+ * antialiasing is drawn only once its own are; the last one asked for wins. */
+static int prepare_main(void)
+{
+    int done = 0, count = 0, i, waited = 0;
+
+    if (!memory_init())
+        return 2;
+    if (!nv2a_vk_init()) {
+        puts("no Vulkan 1.3 device: skipped");
+        return 77;
+    }
+    nv2a_vk_init_from_env();
+    CHECK(!nv2a_vk_preparing(&done, &count) && count > 0 && done == count);
+    for (i = 2; i <= 8; i *= 2) {               /* each is there: drawn in three flips */
+        nv2a_vk_samples(i);
+        flip();
+        flip();
+        flip();
+        CHECK(!nv2a_vk_preparing(&done, &count) && count == 0);
+    }
+    nv2a_vk_samples(2);
+    nv2a_vk_alpha_test_aa(NV2A_VK_ALPHA_TEST_AA_SAMPLE);        /* compiled behind it */
+    nv2a_vk_exact_depth(!nv2a_vk_exact_depth_is());
+    for (i = 0; i < 6000; i++) {
+        flip();
+        if (nv2a_vk_preparing(&done, &count))
+            waited++;
+        else if (i > 10)
+            break;
+        Sleep(10);
+    }
+    CHECK(waited && done == count);
+    if (!s_fail)
+        puts("NV2A Vulkan pipelines compiled ahead: ok");
+    return s_fail;
+}
+
 /* The pipelines' file: whole and this card's, or nothing. */
 static void test_cache_file(void)
 {
@@ -6727,6 +6765,8 @@ int main(int argc, char **argv)
 #endif
     if (argc > 1 && strcmp(argv[1], "no-vulkan") == 0)
         return no_vulkan_main();
+    if (argc > 1 && strcmp(argv[1], "prepare") == 0)
+        return prepare_main();
     if (argc > 1)
         s_only = argv[1];
     {

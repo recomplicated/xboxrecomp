@@ -333,6 +333,9 @@ void window(void)
                     choice(NV2A_VK_SET_ASPECT);
                     ImGui::EndTable();
                 }
+                int done, count;
+                if (nv2a_vk_preparing(&done, &count))
+                    ImGui::Text("Compiling shaders, %d of %d: the change follows", done, count);
                 if (two("boxes", 0.0f)) {
                     box(NV2A_VK_SET_FULLSCREEN);
                     box(NV2A_VK_SET_WIDESCREEN);

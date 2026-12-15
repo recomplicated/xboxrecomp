@@ -33,6 +33,7 @@
     F(vkCreateDescriptorSetLayout) F(vkCreateDescriptorPool) \
     F(vkAllocateDescriptorSets) F(vkUpdateDescriptorSets) \
     F(vkCreatePipelineLayout) F(vkCreateGraphicsPipelines) F(vkCreateComputePipelines) \
+    F(vkDestroyPipeline) \
     F(vkCreatePipelineCache) F(vkGetPipelineCacheData) \
     F(vkCreateCommandPool) F(vkResetCommandPool) F(vkAllocateCommandBuffers) \
     F(vkBeginCommandBuffer) F(vkEndCommandBuffer) \

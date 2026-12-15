@@ -50,6 +50,10 @@ if(XBOXRECOMP_NV2A_VK)
         set_tests_properties(nv2a-vk-shader-compile.${t} PROPERTIES ENVIRONMENT
             "RECOMP_NV2A_VK_SHADER_COMPILE=sync;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/shader-compile.${t}.cache")
     endforeach()
+    add_test(NAME nv2a-vk-prepare COMMAND nv2a-vk-draw-test prepare)
+    set_tests_properties(nv2a-vk-prepare PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
+        PASS_REGULAR_EXPRESSION "general pipelines ready before the start.*2 samples from here on.*compiled ahead: ok"
+        ENVIRONMENT "RECOMP_NV2A_VK=1;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/prepare.cache")
     # RECOMP_NV2A_VK=1 where no driver is found: one line, and the process ends.
     add_test(NAME nv2a-vk-asked-but-absent COMMAND nv2a-vk-draw-test no-vulkan)
     set_tests_properties(nv2a-vk-asked-but-absent PROPERTIES TIMEOUT ${limit}
