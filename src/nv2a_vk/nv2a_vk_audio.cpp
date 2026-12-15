@@ -3,6 +3,7 @@
  * the device queue and the event ring, through the xbox_Audio* calls; the
  * events it keeps are copied on the panel's thread while it is drawn.
  */
+#include "nv2a_vk_standin.h"
 #include "nv2a_vk_audio.h"
 #include "imgui.h"
 #include <windows.h>
@@ -44,7 +45,7 @@ void        xbox_AudioFxLevels(float in_db[32], float out_db[32]);
 /* Without the APU linked in, these stand in: no kinds, no events. */
 #define NONE(ret, name, args, value) \
     extern "C" ret name##_none args { return value; } \
-    __pragma(comment(linker, "/alternatename:" #name "=" #name "_none"))
+    NV2A_VK_STANDIN(ret, name, args)
 NONE(int64_t, xbox_AudioNowUs, (void), 0)
 NONE(int, xbox_AudioStatKinds, (void), 0)
 NONE(const char *, xbox_AudioStatName, (int), "")
@@ -61,16 +62,16 @@ NONE(int, xbox_AudioEventText, (const XboxAudioEvent *, char *buf, int size),
      (size > 0 ? (buf[0] = 0) : 0))
 NONE(int, xbox_AudioEffects, (void), -1)
 extern "C" void xbox_AudioEffectsSet_none(int) {}
-#pragma comment(linker, "/alternatename:xbox_AudioEffectsSet=xbox_AudioEffectsSet_none")
+NV2A_VK_STANDIN(void, xbox_AudioEffectsSet, (int))
 NONE(const char *, xbox_AudioFxChain, (void), nullptr)
 NONE(int, xbox_AudioFxCount, (void), 0)
 NONE(int, xbox_AudioFxGet, (int, XboxAudioFx *), 0)
 NONE(int, xbox_AudioFxState, (int, uint32_t *, uint8_t *, int), 0)
 NONE(int, xbox_AudioFxUpdates, (int64_t *), 0)
 extern "C" void xbox_AudioFxLevels_none(float *, float *) {}
-#pragma comment(linker, "/alternatename:xbox_AudioFxLevels=xbox_AudioFxLevels_none")
+NV2A_VK_STANDIN(void, xbox_AudioFxLevels, (float *, float *))
 extern "C" void xbox_AudioMark_none(void) {}
-#pragma comment(linker, "/alternatename:xbox_AudioMark=xbox_AudioMark_none")
+NV2A_VK_STANDIN(void, xbox_AudioMark, (void))
 #undef NONE
 
 namespace {

@@ -3,6 +3,7 @@
  * changed live. Nothing is saved; the tab shows the environment variables
  * that give the same settings.
  */
+#include "nv2a_vk_standin.h"
 #include "nv2a_vk_rumble.h"
 #include "imgui.h"
 #include <cmath>
@@ -25,10 +26,10 @@ void  xbox_RumbleMapTry(int on, float large, float small);
 /* Without the input layer linked in (the replay tool), an empty tab. */
 #define NONE(ret, name, args, value) \
     extern "C" ret name##_none args { return value; } \
-    __pragma(comment(linker, "/alternatename:" #name "=" #name "_none"))
+    NV2A_VK_STANDIN(ret, name, args)
 #define NONE_V(name, args) \
     extern "C" void name##_none args {} \
-    __pragma(comment(linker, "/alternatename:" #name "=" #name "_none"))
+    NV2A_VK_STANDIN(void, name, args)
 NONE(int, xbox_RumbleMapPresent, (void), 0)
 NONE(int, xbox_RumbleMapOn, (void), 0)
 NONE_V(xbox_RumbleMapSetOn, (int))
