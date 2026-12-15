@@ -4109,8 +4109,9 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkP
     VkPipeline out = VK_NULL_HANDLE;
     uint32_t constants[2 + SPECIALIZED_WORDS];
     VkSpecializationMapEntry entry[2 + SPECIALIZED_WORDS];
-    VkSpecializationInfo si = { words ? 2 + SPECIALIZED_WORDS : 2, entry, sizeof constants,
-                                constants };
+    /* No more bytes than are set: drivers look a pipeline up by all of them. */
+    uint32_t count = words ? 2 + SPECIALIZED_WORDS : 2;
+    VkSpecializationInfo si = { count, entry, count * sizeof *constants, constants };
     uint32_t i;
 
     constants[0] = (k & KEY_TWO_SIDED) != 0;

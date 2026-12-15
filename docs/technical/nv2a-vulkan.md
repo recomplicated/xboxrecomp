@@ -130,7 +130,10 @@ each is compiled before its first draw, to compare.
   (`VK_EXT_graphics_pipeline_library`): one compile of half a second for 15.
 - Compiled pipelines are kept in `nv2a.cache` beside the executable
   (`RECOMP_NV2A_VK_PIPELINE_CACHE=<path>`, or 0), written three seconds after the
-  last one. Not shown to help on the one card here, whose driver keeps its own.
+  last one. A driver looks a pipeline up by every byte it is given, those of
+  constants no shader reads too: while the general ones were given unset ones, an
+  RX 480 compiled them again at each start. With the file, its second start takes
+  12 ms for what took 8 to 17 s the first time.
 
 ## Steps
 
