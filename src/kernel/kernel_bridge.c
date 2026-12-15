@@ -35,7 +35,7 @@
 #include "platform/host_time.h"
 #include "apu/apu_stats.h"
 #include "recomp_icall_feedback.h"
-#include "../video/video_player.h"   /* HostFrame */
+#include "../video/host_window.h"   /* HostFrame */
 #include <stdio.h>
 /* stdlib.h is load-bearing, not tidiness. Without it C89 implicit declaration
  * makes malloc return `int`, so bridge_spawn_thread truncated its heap pointer

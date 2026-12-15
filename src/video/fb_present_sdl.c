@@ -45,7 +45,7 @@
 #include <sys/resource.h>
 #include <time.h>
 
-#include "video_player.h"
+#include "host_window.h"
 #include "keyboard_sdl.h"     /* src/input: keys into the pad stand-in */
 #include "xinput_xbox.h"
 

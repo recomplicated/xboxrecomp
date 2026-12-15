@@ -5,7 +5,7 @@
 #include <string.h>
 
 #include "kernel.h"
-#include "../video/video_player.h"
+#include "../video/host_window.h"
 #include "nv2a_vk.h"
 #include "nv2a_vk_present.h"
 #include "nv2a_vk_settings.h"

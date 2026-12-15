@@ -4,7 +4,7 @@
  * A back end (nv2a_backend.h) includes this header and its own, and no other
  * toolkit header; it declares nothing of the toolkit's itself. The window,
  * input, audio and rumble a renderer's presenter and menu use are the host's
- * services, not these (video_player.h).
+ * services, not these (host_window.h).
  */
 #ifndef NV2A_BACKEND_SERVICES_H
 #define NV2A_BACKEND_SERVICES_H

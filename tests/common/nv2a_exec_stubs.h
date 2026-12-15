@@ -14,7 +14,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include "../../src/video/video_player.h"   /* HostFrame */
+#include "../../src/video/host_window.h"   /* HostFrame */
 
 #ifndef NV2A_STUBS_MEM
 #define NV2A_STUBS_MEM s_mem

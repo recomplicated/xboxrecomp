@@ -99,7 +99,7 @@ int nv2a_vk_present_filter_is(void)
 #include "nv2a_perf.h"
 #include "platform/host_time.h"
 #include "platform/recomp_exit_hook.h"
-#include "../video/video_player.h"
+#include "../video/host_window.h"
 #include "../nv2a/nv2a_mmio_hook.h"     /* the display palette */
 #include "nv2a_vk_present_spirv.h"
 #if defined(XBOXRECOMP_IMGUI)

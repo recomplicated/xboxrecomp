@@ -227,7 +227,7 @@ No behaviour changes here. `RECOMP_NV2A_VK_COPYBACK` stays as it is.
 - **The Vulkan presenter keeps the hand-off it has**: the host owns the
   window, input, the movie overlay and fullscreen; the presenter takes the
   handle and presents into it. The eight window functions it uses are
-  named as the host's present service in `video_player.h`.
+  named as the host's present service in `host_window.h`.
 - **Later, not in this work:** the software back end's frame shown through
   the same Vulkan presenter, which would let the GDI painting go.
 
@@ -305,7 +305,7 @@ and `xbox_SetVideoWidescreen`, the display palette's
 `nv2a_mmio_hook.h` and the exit hook; the menu's `.cpp` files still
 declare the input, audio and rumble calls themselves, with the stand-ins
 the replay tool links. The window functions are marked in
-`video_player.h` as the host's present service.
+`host_window.h` as the host's present service.
 
 **C.** `nv2a_backend.h` is the one table, version 6 (the batch back end's
 ended at 5), with `size` and `caps` (`NV2A_BACKEND_CAP_SMALL_BATCHES`).
@@ -345,7 +345,7 @@ clear.
 **F.** Built as section 5 now says (the user's decision of 2026-12-14:
 `flip` returning 0 keeps meaning "the host shows guest memory", told to the
 host through one call). `HostFrame`, `xbox_HostFrameDone` and
-`xbox_HostFrameDrawing` are in `src/video/video_player.h`; both windows
+`xbox_HostFrameDrawing` are in `src/video/host_window.h`; both windows
 (`fb_present.c`, and `fb_present_sdl.c` for POSIX) implement them, and the
 old setters, `Present`, `Start` and `nv2a_pb_exec_shown_format()` are gone
 from the header and the executor (internal to each window now). Who calls:

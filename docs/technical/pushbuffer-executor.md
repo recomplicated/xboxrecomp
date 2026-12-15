@@ -250,7 +250,7 @@ program or the fixed function on the CPU.
 Every call but `memory_freed` comes from the executor's thread, one at a time.
 
 After each flip the executor tells the host the finished frame
-(`xbox_HostFrameDone` in `src/video/video_player.h`); the host's window shows
+(`xbox_HostFrameDone` in `src/video/host_window.h`); the host's window shows
 it from guest memory unless a back end owns the window. A clear tells it the
 surface being drawn (`xbox_HostFrameDrawing`), which opens the window and,
 before the first flip, is what it shows. Neither the executor nor a back end

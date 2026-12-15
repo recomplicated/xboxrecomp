@@ -8,7 +8,7 @@
 #include <time.h>
 
 #include "replay.h"
-#include "video/video_player.h"   /* HostFrame */
+#include "video/host_window.h"   /* HostFrame */
 
 #if defined(_WIN32)
 #include <windows.h>

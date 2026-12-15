@@ -47,7 +47,7 @@
 #include "nv2a_backend.h"
 #include "nv2a_backend_services.h"
 #include "nv2a_capture.h"
-#include "../video/video_player.h"   /* HostFrame */
+#include "../video/host_window.h"   /* HostFrame */
 #if defined(_WIN32)
 #include <windows.h>
 #define NV_TLS __declspec(thread)

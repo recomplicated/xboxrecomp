@@ -65,7 +65,7 @@ in its own `main()`:
 #include <signal.h>
 #include <ucontext.h>
 #include "kernel/xbox_memory_layout.h"   /* xbox_PosixMmioFault */
-#include "video/video_player.h"          /* xbox_HostWindowMain */
+#include "video/host_window.h"          /* xbox_HostWindowMain */
 
 /* Trapped hardware registers (APU, AC'97, USB OHCI) fault here. Return when
  * the access was serviced: the program counter has been advanced past it. */

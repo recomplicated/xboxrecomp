@@ -2,8 +2,8 @@
  * The host's window on the title's picture (fb_present.c, fb_present_sdl.c):
  * what the executor tells it, and what a renderer presenting into it may use.
  */
-#ifndef XBOXRECOMP_VIDEO_PLAYER_H
-#define XBOXRECOMP_VIDEO_PLAYER_H
+#ifndef XBOXRECOMP_HOST_WINDOW_H
+#define XBOXRECOMP_HOST_WINDOW_H
 
 #include <stdint.h>
 
@@ -72,4 +72,4 @@ int   xbox_FramebufferWindowFullscreen(int on);
 int  xbox_HostWindowMain(int (*guest_main)(void));
 #endif
 
-#endif /* XBOXRECOMP_VIDEO_PLAYER_H */
+#endif /* XBOXRECOMP_HOST_WINDOW_H */

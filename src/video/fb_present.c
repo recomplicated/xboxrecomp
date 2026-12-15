@@ -39,7 +39,7 @@
 #include "recomp_exit_hook.h"   /* src/platform */
 #include <stdbool.h>
 #include "pvideo_scanout.h"
-#include "video_player.h"
+#include "host_window.h"
 #include "../nv2a/nv2a_mmio_hook.h"
 #include "../kernel/guest_guard.h"
 
@@ -48,7 +48,7 @@ extern ptrdiff_t xbox_GetMemoryOffset(void);
 static volatile LONG s_fb_running;
 static int (*s_fb_on_key)(unsigned key);    /* its keys */
 static int (*s_fb_on_input)(unsigned message, uintptr_t w, intptr_t l);
-static volatile LONG s_fb_external;   /* a host renderer presents (video_player.h) */
+static volatile LONG s_fb_external;   /* a host renderer presents (host_window.h) */
 static volatile LONG s_fb_external_seen = -1;   /* as the window's thread last read it */
 static HWND volatile s_fb_hwnd;
 static void (*volatile s_fb_on_open)(void *hwnd);  /* a host renderer's, see OnOpen */
