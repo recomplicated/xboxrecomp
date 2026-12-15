@@ -957,6 +957,74 @@ static void test_dither(void)
     CHECK(wrong == 0);
 }
 
+/* A surface of 16 bits faded by a constant with a grey added, as the console rounds
+ * it (a conformance title's results there). */
+static uint32_t fade_level(uint32_t level, uint32_t bits, uint32_t by, uint32_t grey)
+{
+    uint32_t cut = 8 - bits, sum = (((level << cut) * by + 127) / 255 >> cut) + (grey >> cut);
+
+    return sum < 1u << bits ? sum : (1u << bits) - 1;
+}
+
+static void fade_rows(uint32_t format)
+{
+    static const uint32_t bys[4] = { 0x86, 0x01, 0x80, 0xFE }, greys[3] = { 0, 7, 100 };
+    int six = (format & 0xF) == 3;
+    uint32_t x, i, j, n, wrong = 0;
+
+    for (i = 0; i < 4; i++)
+        for (j = 0; j < 3; j++) {
+            uint32_t rb[64], gr[64];
+
+            surface(SMALL_AT, 64, 2, 128, format);
+            method(0x0304, 0);
+            for (x = 0; x < 64; x++) {
+                uint32_t five = x >> 1, r8 = five << 3 | five >> 2;
+                uint32_t g8 = six ? x << 2 | x >> 4 : r8;
+
+                rb[x] = five;
+                gr[x] = six ? x : five;
+                rect((float)x, 0, (float)x + 1, 2, 0xFF000000u | r8 << 16 | g8 << 8 | r8);
+            }
+            method(0x0304, 1);
+            method(0x0344, 1);
+            method(0x0348, 0x8003);
+            method(0x034C, bys[i] << 24);
+            for (n = 0; n < (j ? 1u : 12u); n++) {      /* again and again, to black */
+                rect(0, 0, 64, 2, 0xFF000000u | greys[j] * 0x010101u);
+                for (x = 0; x < 64; x++) {
+                    rb[x] = fade_level(rb[x], 5, bys[i], greys[j]);
+                    gr[x] = fade_level(gr[x], six ? 6 : 5, bys[i], greys[j]);
+                }
+            }
+            method(0x0304, 0);
+            main_surface();
+            flip();
+            for (x = 0; x < 128; x++) {
+                uint32_t at = x & 63, want = six ? rb[at] << 11 | gr[at] << 5 | rb[at]
+                                                 : rb[at] << 10 | gr[at] << 5 | rb[at];
+                uint16_t p;
+
+                memcpy(&p, s_mem + SMALL_AT + x * 2, 2);
+                wrong += (six ? p : p & 0x7FFFu) != want;
+            }
+            if (i == 0 && j == 0)
+                wrong += rb[63] != 0 || gr[63] != 0;
+        }
+    if (wrong)
+        printf("fade, format %04X: %u wrong\n", format, wrong);
+    CHECK(wrong == 0);
+}
+
+static void test_fade(void)
+{
+    int was = nv2a_vk_fade(1);
+
+    fade_rows(0x0123);
+    fade_rows(0x0121);
+    nv2a_vk_fade(was);
+}
+
 static void bind_texture(uint32_t at, uint32_t color, uint32_t w_log2, uint32_t h_log2)
 {
     method(0x1B00, at);
@@ -5423,6 +5491,7 @@ static void test_all(void)
     RUN(test_perf);
     RUN(test_formats);
     RUN(test_dither);
+    RUN(test_fade);
     RUN(test_texture);
     RUN(test_cpu_writes);
     RUN(test_drawn);

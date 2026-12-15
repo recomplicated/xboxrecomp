@@ -65,10 +65,11 @@ typedef struct {
     float    eye[3];
     uint32_t shadow_func;
     float    range[2], offset, offset_factor;
+    uint32_t fade_image, fade_by, unused[2];
     GpuStage stage[4];
 } GpuDraw;
 
-typedef char gpu_draw_is_496_bytes[sizeof(GpuDraw) == 496 ? 1 : -1];
+typedef char gpu_draw_is_512_bytes[sizeof(GpuDraw) == 512 ? 1 : -1];
 typedef char vertex_is_176_bytes[sizeof(Nv2aVshOutput) == 176 ? 1 : -1];
 
 /* ---- state -------------------------------------------------------------- */
@@ -207,6 +208,7 @@ static struct {
     VkPhysicalDeviceMemoryProperties mem;
     int has_border, has_fill_modes, has_wide_lines, has_smooth_lines, has_aniso, has_exact_counts;
     int has_parts;              /* pipelines can be made of them */
+    int fades;                  /* surfaces of 16 bits in the shader: fade() */
     int has_logic_ops;
     int has_sample_shading;
     int view_ok[NV2A_VK_VIEWS];
@@ -3992,6 +3994,7 @@ static uint64_t pipeline_key(uint32_t topo, uint32_t mask, int blend, uint32_t s
 #define FLAG_RECIPROCAL (1u << 24)
 #define FLAG_BY_W       (1u << 25)
 #define FLAG_RANGE      (1u << 26)
+#define FLAG_FADED      (1u << 27)
 
 /* The state's words, in the order of state.glsl's constants; 0 where they decide
  * nothing, so that fewer differ. */
@@ -4018,7 +4021,7 @@ static void specialized_words(const GpuDraw *d, uint32_t *w)
     for (i = 0; i < 20; i += 5)
         if (((d->stage_program >> i) & 0x1F) == 10)
             w[4] |= d->flags & FLAG_RECIPROCAL;
-    w[4] |= d->flags & FLAG_RANGE;
+    w[4] |= d->flags & (FLAG_RANGE | FLAG_FADED);
     if (sharp)
         w[4] |= d->flags & 0xFF0000;        /* the scale, for sharp() */
     w[5] = d->alpha_func;
@@ -6011,6 +6014,103 @@ static int draw_upload(const Nv2aRawBatch *b, int gpu, Nv2aVkVertices *plan, int
     return 1;
 }
 
+/* ---- fading a surface of 16 bits ---- */
+
+/* Pictures of surfaces before a draw, a few sizes of them. */
+static struct {
+    Image img;
+    VkImageLayout layout;
+    uint32_t w, h, cls, slot;
+    uint64_t last_use;
+} s_before[4];
+static uint64_t s_before_uses;
+
+/* The surface's pixels in `part`, the title's, for the shaders: their slot, or
+ * UINT32_MAX. */
+static uint32_t surface_before(const VkRect2D *part)
+{
+    uint32_t w = g.surf->w * g.scale, h = g.surf->h * g.scale, i, at = 0;
+    VkRect2D r = scaled_rect(part);
+    VkImageCopy c = {0};
+
+    for (i = 0; i < 4; i++) {
+        if (s_before[i].img.image && s_before[i].w == w && s_before[i].h == h
+            && s_before[i].cls == g.surf->cls)
+            break;
+        if (s_before[i].last_use < s_before[at].last_use)
+            at = i;
+    }
+    if (i == 4) {
+        if (s_before[at].img.image)
+            retire(&s_before[at].img, 1, s_before[at].slot);
+        memset(&s_before[at], 0, sizeof s_before[at]);
+        if (!s_free_count[1]
+            || !image_create(&s_before[at].img, s_classes[g.surf->cls].format,
+                             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                             COLOR_BIT, w, h, 1, 1, 1, 0, "rgba"))
+            return UINT32_MAX;
+        s_before[at].layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        s_before[at].slot = s_free_slots[1][--s_free_count[1]];
+        s_before[at].w = w;
+        s_before[at].h = h;
+        s_before[at].cls = g.surf->cls;
+        write_descriptor(1, s_before[at].slot, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                         s_before[at].img.view, VK_NULL_HANDLE);
+        i = at;
+    }
+    s_before[i].last_use = ++s_before_uses;
+    surface_layout(g.surf, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    end_rendering();
+    begin_recording();
+    to_layout(&s_before[i].img, COLOR_BIT, &s_before[i].layout,
+              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    c.srcSubresource.aspectMask = c.dstSubresource.aspectMask = COLOR_BIT;
+    c.srcSubresource.layerCount = c.dstSubresource.layerCount = 1;
+    c.srcOffset.x = c.dstOffset.x = r.offset.x;
+    c.srcOffset.y = c.dstOffset.y = r.offset.y;
+    c.extent.width = r.extent.width;
+    c.extent.height = r.extent.height;
+    c.extent.depth = 1;
+    vkCmdCopyImage(g.cmd, g.surf->img.image, g.surf->layout, s_before[i].img.image,
+                   s_before[i].layout, 1, &c);
+    to_layout(&s_before[i].img, COLOR_BIT, &s_before[i].layout,
+              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    s_stats.card_copies++;
+    return s_before[i].slot;
+}
+
+/* A title fades a surface of its own a little each frame. Cards round the result each
+ * their own way, and one that takes the nearest level never gets the lowest ones to 0:
+ * the shader blends, as the console does, from a copy. One triangle or quad, as no pixel
+ * may be drawn twice from the one copy; and without dithering, whose pattern is not
+ * known. */
+static uint64_t fade(const Nv2aRawBatch *b, GpuDraw *d, uint64_t key, uint32_t topo,
+                     const uint32_t fill[2], const VkRect2D *scissor)
+{
+    const Nv2aRenderState *r = b->state;
+    uint32_t by, c = r->blend_color;
+
+    if (!g.fades || (g.surf->cls != C_565 && g.surf->cls != C_1555) || g.many
+        || !r->blend_enable || r->blend_src != 1 || r->blend_eq != 0x8006
+        || r->blend_dst < 0x8001 || r->blend_dst > 0x8004 || b->index_count > 4
+        || topo != TOPO_TRIANGLES || fill[0] != VK_POLYGON_MODE_FILL
+        || fill[1] != VK_POLYGON_MODE_FILL || (key >> KEY_LOGIC & 1)
+        || (b->regs[0x0310 / 4] & 1))
+        return key;
+    by = r->blend_dst >= 0x8003 ? (c >> 24) * 0x010101u : c & 0xFFFFFFu;
+    if (r->blend_dst == 0x8002 || r->blend_dst == 0x8004)
+        by ^= 0xFFFFFFu;
+    d->fade_image = surface_before(scissor);
+    if (d->fade_image == UINT32_MAX) {
+        d->fade_image = 0;
+        return key;
+    }
+    d->fade_by = by | (g.surf->cls == C_565 ? 1u << 24 : 0u);
+    d->flags |= FLAG_FADED;
+    return key & ~(KEY_BLEND | 0x3Full << KEY_BLEND_SRC | 0x3Full << KEY_BLEND_DST
+                   | 7ull << KEY_BLEND_OP);
+}
+
 static int draw(const Nv2aRawBatch *b)
 {
     const Nv2aRenderState *r = b->state;
@@ -6051,6 +6151,7 @@ static int draw(const Nv2aRawBatch *b)
         key |= KEY_FIXED;
     key |= depth_key(b, topo, fill, &z, &d);
     key = output_key(b, topo, z.replace, &d, key);
+    key = fade(b, &d, key, topo, fill, &scissor);
     draw_open(b, &plan, indices, fill);
     batch_state(b);
     if (topo == TOPO_LINES || fill[0] == VK_POLYGON_MODE_LINE || fill[1] == VK_POLYGON_MODE_LINE) {
@@ -7355,6 +7456,7 @@ static int create_device(void)
     g.has_border = extra.border;
     g.has_smooth_lines = extra.smooth_lines;
     g.has_parts = extra.parts;
+    g.fades = 1;
     g.has_stencil_export = extra.stencil_export;
     g.has_exact_counts = chosen.f.features.occlusionQueryPrecise != 0;
     g.has_logic_ops = chosen.f.features.logicOp;
@@ -7678,6 +7780,9 @@ static const char *start(void)
     e = getenv("RECOMP_NV2A_VK_EXACT_DEPTH");
     if (e)
         nv2a_vk_exact_depth(strcmp(e, "on") == 0 || strcmp(e, "1") == 0);
+    e = getenv("RECOMP_NV2A_VK_FADE");
+    if (e && *e)
+        g.fades = strcmp(e, "0") != 0;
     e = getenv("RECOMP_NV2A_VK_SHARP_2D");
     if (e)
         nv2a_vk_sharp_2d(strcmp(e, "off") != 0 && strcmp(e, "0") != 0);
@@ -7756,6 +7861,14 @@ void nv2a_vk_capture_copyback(int on)
         g.copyback = (Nv2aVkCopyback)s_copyback_before;
         s_copyback_before = -1;
     }
+}
+
+int nv2a_vk_fade(int on)
+{
+    int was = g.fades;
+
+    g.fades = on;
+    return was;
 }
 
 void nv2a_vk_stats(Nv2aVkStats *out)

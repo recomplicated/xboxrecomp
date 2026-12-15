@@ -271,6 +271,8 @@ typedef struct {
     double slow_ms[NV2A_VK_SLOW_KINDS];
 } Nv2aVkStats;
 void nv2a_vk_stats(Nv2aVkStats *out);
+/* Whether the shader fades surfaces of 16 bits (RECOMP_NV2A_VK_FADE), and was. */
+int nv2a_vk_fade(int on);
 
 #ifdef __cplusplus
 }

@@ -32,6 +32,7 @@ struct Draw {
                         // from bit 16: the scale, or 0
                         // 1 << 24: the depth buffer holds 1 over each depth
                         // 1 << 25: the depth is w, 1 << 26: no w outside `range`
+                        // 1 << 27: added here to the faded surface (faded())
     uint alpha_func;    // 0: no test, else the GL compare function
     uint alpha_ref;
     uint fog_color;
@@ -43,6 +44,9 @@ struct Draw {
     vec2 range;         // of w
     float offset;       // what is added to depths
     float offset_factor;    // times the depth's largest slope (exact depth)
+    uint fade_image;    // faded(): the surface before this, among the 2D ones
+    uint fade_by;       // what it is taken times, R8G8B8; bit 24: six bits of green
+    uint unused0, unused1;
     Stage stage[4];
 };
 

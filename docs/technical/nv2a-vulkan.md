@@ -586,6 +586,29 @@ pictures with each number of samples.
 the hash that finds changed textures takes eight lanes of 16 bytes at a time,
 four times as fast.
 
+### Fading a 16-bit surface
+
+A title's trails are a surface of its own that it fades a little each frame:
+black drawn over it, the surface taken times a constant (destination factor
+CONSTANT_ALPHA). Vulkan leaves to the card how the result becomes five or six
+bits. An RX 480 takes the nearest level, so the lowest one times 0.525 stays
+where it is and the trails leave a ghost for good. An RTX 3080 cuts off, and
+they reach black.
+
+A GPU conformance title on the console gave its rule, the same at all 237,568
+values tried: the level is widened to 8 bits with zeros, its product with the
+factor rounded to the nearest of 8 bits, and the source and the product are
+each cut to the surface's bits before they are added. `faded()` in
+`batch.frag` does that from a copy of the surface, on every card, as the 3080
+is also up to two levels off in one blend. On the RX 480 a fade of 160x120
+pixels takes about 0.04 ms. `RECOMP_NV2A_VK_FADE=0` leaves it to the card.
+
+Only for what was measured and where a copy is enough: 5:6:5 and 1:5:5:5, ADD,
+source factor ONE, a constant as the destination's, no dithering, one triangle
+or quad (no pixel drawn twice), one sample to a pixel. Anything else blends as
+the card does. The console's dithering of a fade leaves some pixels at the
+lowest level; its pattern is not known.
+
 ### Not done
 
 Logged once when a title uses it: stage program 8 (BRDF), dot mappings 5 to 7

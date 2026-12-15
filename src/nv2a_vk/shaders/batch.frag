@@ -14,6 +14,7 @@
 #version 460
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_EXT_demote_to_helper_invocation : require
+#extension GL_EXT_samplerless_texture_functions : require
 #ifdef EXACT_DEPTH
 #extension GL_EXT_fragment_shader_barycentric : require
 #endif
@@ -601,6 +602,21 @@ vec3 dither(vec3 c)
     return floor(steps) / most;
 }
 
+// c added to what a surface of 16 bits held, taken times a constant, as the
+// console rounds it: the level widened to 8 bits with zeros, the product to the
+// nearest of 8 bits, then each term cut to the surface's bits before the sum.
+vec3 faded(vec3 c)
+{
+    uint by = draws[push.index].fade_by;
+    uvec3 cut = uvec3(3u, (by >> 24 & 1u) != 0u ? 2u : 3u, 3u), most = uvec3(255u) >> cut;
+    vec3 held = texelFetch(images2d[draws[push.index].fade_image], ivec2(gl_FragCoord.xy), 0).rgb;
+    uvec3 was = uvec3(held * vec3(most) + 0.5) << cut;
+    uvec3 old = (was * (uvec3(by >> 16, by >> 8, by) & 255u) + 127u) / 255u;
+    uvec3 new = uvec3(clamp(c, 0.0, 1.0) * 255.0 + 0.5);
+
+    return vec3(min((new >> cut) + (old >> cut), most)) / vec3(most);
+}
+
 #ifdef EXACT_DEPTH
 // A number as the sum of two floats (hi, lo), and the steps that keep it so
 // exactly: Knuth's TwoSum, Dekker's product.
@@ -707,7 +723,9 @@ void main()
     if (state_alpha_func() != 0u && !alpha_passes(color.a))
         demote;
 #endif
-    if ((state_flags() & 16u) != 0u)
+    if ((state_flags() & 1u << 27) != 0u)
+        color.rgb = faded(color.rgb);
+    else if ((state_flags() & 16u) != 0u)
         color.rgb = dither(color.rgb);
     if ((state_flags() & 8u) != 0u)
         color = color.bgra;
