@@ -147,13 +147,20 @@ each is compiled before its first draw, to compare.
   2026-12-15) took 11 to 13 s for one, three times on the way to a race, each time
   with the picture stopped: the fragment's program, again for each set of colour
   channels it writes (all, no alpha, only alpha). With any of those compiled, 15 other
-  states took 12 to 160 ms. Unoptimised it is 1.6 to 1.8 s, so they are made so.
+  states took 12 to 160 ms. Unoptimised it is 1.6 to 1.8 s.
+- They are always compiled optimised, as Dolphin does: before the title starts, for a
+  setting changed while it runs (the old one is drawn until they are there) and where a
+  draw lacks one. So the next start with that setting finds them in the cache's file. At
+  4x, until the states' own are there, the RX 480 took 26 ms a frame with them at one
+  spot, not 58, and 23 at another, not 41 (2026-12-16); the first start took 55 s, not 11.
+- A state drawn later whose program was compiled in the same run takes that card 10 ms.
+  Where the program came from the cache's file it took 8 s, once: the title waits for it.
+  Unoptimised it was 1.2 s, but then the next start compiled the whole list again.
 - Those few programs are the same for any title, so a title's run compiles them
   before it starts, with a window that says so (`nv2a_vk_progress.c`): those the
   settings can draw with, each vertex shader with each fragment shader
   (`quality_list()`, checked by the `nv2a-vk-listed` tests). With the driver's cache
-  empty an RX 480 with an i7-4790 takes 10 s, 20 s with 2x supersampling and 38 s with
-  the exact depth too (2026-12-16). 20 other states of blending, surface, topology and
+  empty an RX 480 with an i7-4790 takes 55 s (2026-12-16). 20 other states of blending, surface, topology and
   depth buffer then took it 11 ms at most. `RECOMP_NV2A_VK_PREPARE=0` turns it off.
 - A change of antialiasing, alpha test or exact depth is compiled behind the title.
   Then the title's draws are looked up as the new setting will draw them (`next_draw()`),

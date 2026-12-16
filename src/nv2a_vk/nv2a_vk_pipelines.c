@@ -209,6 +209,7 @@ static VkShaderModule shader_for(uint64_t k, int fragment)
     return k & KEY_PROGRAM ? s_card.sh.prog : s_card.sh.vert;
 }
 
+
 /* With the state's words, or for any state: all of it (PART_ALL), what shades the
  * fragments or what else there is, with the part that shades them. Any thread. */
 enum { PART_ALL = 0, PART_FRAGMENT, PART_REST };
@@ -353,10 +354,6 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkP
             use.pLibraries = &with;
         }
     }
-    /* Whole, one that reads the state takes a driver up to 12 s (RX 480), a seventh
-     * of it unoptimised. It draws only until the state's own is compiled. */
-    if (!words && part == PART_ALL && s_how == NV2A_VK_COMPILE_ASYNC)
-        ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
     from = now_ms();
     made = vkCreateGraphicsPipelines(s_card.dev, s_cache, 1, &ci, NULL, &out);
     if (s_card.log_slow && now_ms() - from >= 100.0)
@@ -719,8 +716,9 @@ static Nv2aVkPipeline *find_own(uint64_t key, const GpuDraw *d)
 /* ---- drawing -------------------------------------------------------------- */
 
 /* What of a key decides how long a driver takes: the shaders and, where the fragment's
- * is not shared (fragment_part), the channels it writes, how many the surface has and
- * whether a depth it sets is kept. An RX 480 that knows those takes 10 ms for the rest. */
+ * is not shared (fragment_part), the channels it writes, how many the surface has (with
+ * one or two, how they are blended too) and whether a depth it sets is kept. An RX 480
+ * that knows those takes 10 ms for the rest. */
 static uint64_t program_of(uint64_t k)
 {
     uint64_t of = KEY_PROGRAM | KEY_FIXED | KEY_RECIPROCAL | KEY_EXACT | KEY_TWO_SIDED
@@ -729,7 +727,7 @@ static uint64_t program_of(uint64_t k)
     if (!s_card.has_parts) {
         of |= 0xFull << KEY_MASK | (k & KEY_DEPTH_REPLACE ? KEY_ZETA : 0);
         if ((k >> KEY_CLASS & 7) == C_8 || (k >> KEY_CLASS & 7) == C_88)
-            of |= 7ull << KEY_CLASS;
+            of |= 7ull << KEY_CLASS | KEYS_BLENDED;
     }
     return k & of;
 }
@@ -738,7 +736,7 @@ static uint64_t program_of(uint64_t k)
 #define WAITED_MS 10.0                  /* and more is said */
 static void waited(const Nv2aVkPipeline *p, double ms)
 {
-    const uint64_t channels = 0xFull << KEY_MASK | 7ull << KEY_CLASS;
+    const uint64_t channels = 0xFull << KEY_MASK | 7ull << KEY_CLASS | KEYS_BLENDED;
     uint64_t of = program_of(p->key);
     int like = 0, shaders = 0;
     uint32_t i;
