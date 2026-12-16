@@ -502,6 +502,61 @@ static void self_linked_idle_voice_is_cut_out(void)
           "0x13 still links to the self-linked 0x17");
 }
 
+static uint16_t link_of(MCPXAPUState *d, uint16_t v)
+{
+    return (uint16_t)voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                                    NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
+}
+
+static void link_to(MCPXAPUState *d, uint16_t v, uint16_t next)
+{
+    voice_set_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                   NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE, next);
+}
+
+/* The title takes 0x17 out as the walk, which has read the link to it, gets there. */
+static void take_out_0x17(MCPXAPUState *d, int window, uint16_t v)
+{
+    if (window != RACE_W_WALK || v != 0x17 || link_of(d, 0x17) == 0x17)
+        return;
+    if (d->regs[NV_PAPU_TVL2D] == 0x17)
+        d->regs[NV_PAPU_TVL2D] = 0x20;
+    else
+        link_to(d, 0x13, 0x20);
+    link_to(d, 0x17, 0x17);
+}
+
+/* 2D list 0x13 -> 0x17 -> 0x20, then 0x17 -> 0x20. The voices behind one that is taken
+ * out during the walk stay listed, and are walked in the same frame. */
+static void voice_taken_out_during_the_walk_loses_none(void)
+{
+    static MCPXAPUState d;
+    static float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
+    int at_top;
+
+    for (at_top = 0; at_top < 2; at_top++) {
+        memset(s_ram, 0, RAM_SIZE);
+        memset(&d, 0, sizeof(d));
+        d.regs[NV_PAPU_VPVADDR] = VOICE_BASE;
+        d.regs[NV_PAPU_FETFORCE1] = NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE;
+        d.regs[NV_PAPU_TVL2D] = at_top ? 0x17 : 0x13;
+        d.regs[NV_PAPU_TVL3D] = 0xFFFF;
+        d.regs[NV_PAPU_TVLMP] = 0xFFFF;
+        d.vp.idle_trap_last = at_top ? 0xFFFF : 0x13;
+        link_to(&d, 0x13, 0x17);
+        link_to(&d, 0x17, 0x20);
+        link_to(&d, 0x20, 0xFFFF);
+
+        s_race_hook = take_out_0x17;
+        mcpx_apu_vp_frame(&d, mixbins);
+        s_race_hook = NULL;
+        CHECK((at_top ? d.regs[NV_PAPU_TVL2D] : link_of(&d, 0x13)) == 0x20,
+              "0x20 fell off the list (0x17 at its top: %d)", at_top);
+        CHECK(d.regs[NV_PAPU_FEDECPARAM] == 0x20,
+              "trapped on voice 0x%X, expected 0x20", d.regs[NV_PAPU_FEDECPARAM]);
+    }
+}
+
 /* The race counters (apu_state.h). s_race_hook runs the other thread's part
  * inside each window, so one thread shows what two do by chance. Each check
  * also records the damage, which a fix will turn round. */
@@ -798,6 +853,7 @@ int main(void)
     ssl_empty_list_passes_on();
     fe_methods_wait_while_trapped();
     self_linked_idle_voice_is_cut_out();
+    voice_taken_out_during_the_walk_loses_none();
     race_counters_see_each_race();
     filter_matches_console();
     decay_matches_console();
@@ -818,6 +874,7 @@ int main(void)
          "a stream voice passes through an empty segment list; "
          "methods wait while the front end is trapped; "
          "a self-linked idle voice is cut out of its list; "
+         "one taken out during the walk loses none behind it; "
          "the race counters see each open race; "
          "the voice filter, decay, release, resampler and pitch ceiling match the "
          "console.");

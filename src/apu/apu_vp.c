@@ -193,7 +193,7 @@ static void apu_race_report(void)
  * one and to prove a fix. VOICE_ON waits that long between listing its
  * voice and making it active; the frame thread waits 1 us before each
  * write-back. It changes timing on purpose. s_race_hook is for the tests. */
-enum { RACE_W_ON, RACE_W_CBO, RACE_W_ENV };
+enum { RACE_W_ON, RACE_W_CBO, RACE_W_ENV, RACE_W_WALK };
 static int s_race_widen = -1;
 static void (*s_race_hook)(MCPXAPUState *d, int window, uint16_t v);
 
@@ -2304,6 +2304,31 @@ static int st_voice_dump(char *buf, int size)
     return n < size ? n : size - 1;
 }
 
+/* The voice `prev` links to, or the list's top if it is none. */
+static uint16_t list_after(MCPXAPUState *d, hwaddr top, uint16_t prev)
+{
+    return prev == 0xFFFF ? (uint16_t)d->regs[top]
+        : (uint16_t)voice_get_mask(d, prev, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                                   NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
+}
+
+/* Ends the list before v, if it still leads there: the title writes links meanwhile. */
+static bool list_cut(MCPXAPUState *d, hwaddr top, uint16_t prev, uint16_t v)
+{
+    const uint32_t mask = NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE;
+    volatile LONG *p = prev == 0xFFFF ? (volatile LONG *)&d->regs[top]
+        : (volatile LONG *)mcpx_apu_phys(d->regs[NV_PAPU_VPVADDR] + prev * NV_PAVS_SIZE
+                                         + NV_PAVS_VOICE_TAR_PITCH_LINK);
+    LONG old;
+
+    do {
+        old = *p;
+        if (((uint32_t)old & mask) != v)
+            return false;
+    } while (InterlockedCompareExchange(p, (LONG)((uint32_t)old | mask), old) != old);
+    return true;
+}
+
 void mcpx_apu_vp_frame(MCPXAPUState *d,
                         float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
 {
@@ -2335,6 +2360,7 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
             }
 
             uint16_t v = (uint16_t)d->regs[current];
+            race_window(d, RACE_W_WALK, v);
             d->regs[next] = voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
                                NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
             /* Read before the active bit: VOICE_ON clears it after. */
@@ -2353,25 +2379,29 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
              * title spun waiting on one of them (JSRF froze after minutes of
              * play, voice 0x17 behind 0x13 in the 3D list). An idle one is
              * cut out of the list here, as the routine meant; an active one
-             * ends the walk. */
+             * ends the walk.
+             * Or the routine took it out just now, after the walk had read the
+             * link to it: the list is whole then, and goes on where it leads.
+             * Cut there, every voice behind was lost and the title waited for
+             * ever for one to stop. While trapped the routine may be at it. */
             if (d->regs[next] == v) {
                 d->regs[next] = 0xFFFF;
                 if (idle) {
                     static unsigned healed;
-                    AcquireSRWLockExclusive(&s_fe_lock);
-                    if (voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
-                                       NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE) == v) {
-                        if (prev == 0xFFFF)
-                            d->regs[top] = 0xFFFF;
-                        else
-                            voice_set_mask(d, prev, NV_PAVS_VOICE_TAR_PITCH_LINK,
-                                           NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE,
-                                           0xFFFF);
-                        if (++healed <= 20)
-                            fprintf(stderr, "[APU] list %d: idle voice %04X links to itself"
-                                            " but is still listed after %04X: unlinked (%u)\n",
-                                    list, v, prev, healed);
+                    uint16_t now = list_after(d, top, prev);
+
+                    if (now != v) {
+                        d->regs[current] = now;
+                        continue;
                     }
+                    AcquireSRWLockExclusive(&s_fe_lock);
+                    if (!fe_trapped(d)
+                            && voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                                              NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE) == v
+                            && list_cut(d, top, prev, v) && ++healed <= 20)
+                        fprintf(stderr, "[APU] list %d: idle voice %04X links to itself"
+                                        " but is still listed after %04X: unlinked (%u)\n",
+                                list, v, prev, healed);
                     ReleaseSRWLockExclusive(&s_fe_lock);
                     break;
                 }
