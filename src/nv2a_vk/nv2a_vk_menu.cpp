@@ -167,7 +167,7 @@ bool offered(int which, int value)
     if (which == NV2A_VK_SET_SCALE)
         return value != 0;                      // fit the window
     if (which == NV2A_VK_SET_AA)
-        return value != 1 && value != 4;        // MSAA 2x, SSAA 2x
+        return value != 3 && value != 6;        // MSAA 8x, SSAA 8x
     return true;
 }
 
