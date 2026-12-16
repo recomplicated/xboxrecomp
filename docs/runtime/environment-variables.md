@@ -194,6 +194,7 @@ See [xbox_input](../../src/input/README.md).
 |---|---|---|---|
 | `RECOMP_KEYBOARD` | off | Keyboard acts as a controller. | `keyboard.c`, `usb_gamepad.c` |
 | `RECOMP_MKB` | off | Keyboard-and-mouse layer; tuned by `RECOMP_MKB_SENS`, `_DZ`, `_ACC`, `_FULL`, `_INVERT_Y`, `_SWAP_STICKS` or an `RECOMP_MKB_INI` file. | `mkb_input.c` |
+| `RECOMP_PAD_MENU_MS` | 750 | How long a pad's Back button is held, in milliseconds, to open or close the Vulkan renderer's F1 menu. A shorter press goes to the title when it is released, Back with Start at once. `0`: Back is always the title's. | `pad_hold.c` |
 | `RECOMP_KEY_TRACE` | off | Prints the first 40 key-downs. | `keyboard_sdl.c`, `fb_present.c` |
 | `RECOMP_INPUT_DIAG` | off | Reports whether the input chain is wired. | `usb_gamepad.c` |
 | `RECOMP_RUMBLE` | on | `0` turns rumble off. | `ohci.c` |

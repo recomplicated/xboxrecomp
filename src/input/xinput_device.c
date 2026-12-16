@@ -13,6 +13,7 @@
 #include "xinput_xbox.h"
 #include "keyboard.h"
 #include "mkb_input.h"
+#include "pad_hold.h"
 #include "rumble_map.h"
 #include <stdlib.h>
 #include <string.h>
@@ -83,6 +84,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     result = XInputGetState(dwPort, &xi_state);
     if (result != ERROR_SUCCESS) {
         g_controller_connected[dwPort] = FALSE;
+        xbox_PadHoldReset(dwPort);
         if (dwPort == 0) {
             /* Keyboard and mouse stand in for an absent pad, so the game is
              * playable with no controller plugged in. */
@@ -102,7 +104,8 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
 
     memset(pState, 0, sizeof(XBOX_INPUT_STATE));
     pState->dwPacketNumber = xi_state.dwPacketNumber;
-    pState->Gamepad.wButtons = xi_state.Gamepad.wButtons & 0x00FF;
+    pState->Gamepad.wButtons =
+        xbox_PadHoldApply(dwPort, xi_state.Gamepad.wButtons & 0x00FF, GetTickCount64());
 
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_A] =
         (xi_state.Gamepad.wButtons & XINPUT_GAMEPAD_A) ? 255 : 0;
@@ -303,6 +306,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     SDL_GameController *c = controller_for_port_locked(dwPort);
     if (!c) {
         SDL_UnlockJoysticks();
+        xbox_PadHoldReset(dwPort);
         if (dwPort == 0 && xbox_InputKeyboardPoll(pState))
             return ERROR_SUCCESS;
         return ERROR_DEVICE_NOT_CONNECTED;
@@ -320,7 +324,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_BACK))       btn |= XBOX_GAMEPAD_BACK;
     if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSTICK))  btn |= XBOX_GAMEPAD_LEFT_THUMB;
     if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSTICK)) btn |= XBOX_GAMEPAD_RIGHT_THUMB;
-    pState->Gamepad.wButtons = btn;
+    pState->Gamepad.wButtons = xbox_PadHoldApply(dwPort, btn, GetTickCount64());
 
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_A] =
         SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A) ? 255 : 0;

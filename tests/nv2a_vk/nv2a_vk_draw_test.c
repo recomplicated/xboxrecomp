@@ -128,6 +128,8 @@ void xbox_FramebufferWindowOnInput(int (*fn)(unsigned message, uintptr_t w, intp
 static int s_input_overlay = -1, s_keys_cleared;
 void xbox_InputSetOverlay(int on) { s_input_overlay = on; }
 void xbox_InputKeysClear(void) { s_keys_cleared++; }
+static int (*s_pad_menu)(void);
+void xbox_PadHoldHandler(int (*menu)(void)) { s_pad_menu = menu; }
 /* The video overlay: a rectangle over what has the key's colour. */
 static volatile int s_overlay;
 static volatile unsigned s_overlaid;
@@ -6160,6 +6162,7 @@ static void test_menu(void)
     nv2a_vk_wait();
     CHECK(s_on_input && !s_on_input(WM_KEYDOWN, VK_RETURN, 0) && !s_on_input(WM_MOUSEMOVE, 0, 0));
     CHECK(drawn(0, 100, 800, 400) == 0 && s_keys_cleared == 0);
+    CHECK(s_pad_menu && !s_pad_menu());         /* the window has no focus */
     CHECK(s_on_key(VK_F1) && s_input_overlay == 1 && s_keys_cleared == 1);
     WAIT_FOR(drawn(0, 100, 800, 400) > 10000); /* with no new picture */
     n = drawn(0, 100, 800, 400);
@@ -6684,7 +6687,8 @@ static void test_present(void)
     PostMessageA(window, WM_CLOSE, 0, 0);
     for (i = 0; i < 400 && nv2a_vk_present_on(); i++)
         Sleep(5);
-    CHECK(!nv2a_vk_present_on() && s_input_overlay <= 0 && !s_on_input && !s_on_key);
+    CHECK(!nv2a_vk_present_on() && s_input_overlay <= 0 && !s_on_input && !s_on_key
+          && !s_pad_menu);
     count = s_seen_count;
     for (i = 0; i < 10; i++)
         flip();

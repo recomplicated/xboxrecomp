@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.20)
+project(input_pad_hold_regression C)
+# Back held opens the menu, a short press goes to the title
+# (src/input/pad_hold.c). Times are the test's own, so it runs on every host.
+set(CMAKE_C_STANDARD 11)
+enable_testing()
+add_executable(input_pad_hold_test test_main.c ../../src/input/pad_hold.c)
+target_include_directories(input_pad_hold_test PRIVATE ../../src/input ../../src)
+if(MSVC)
+    target_compile_definitions(input_pad_hold_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME input_pad_hold COMMAND input_pad_hold_test)
+add_test(NAME input_pad_hold_off COMMAND input_pad_hold_test off)
+set_tests_properties(input_pad_hold PROPERTIES ENVIRONMENT "RECOMP_PAD_MENU_MS=750")
+set_tests_properties(input_pad_hold_off PROPERTIES ENVIRONMENT "RECOMP_PAD_MENU_MS=0")

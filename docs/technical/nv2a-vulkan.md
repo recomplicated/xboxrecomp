@@ -650,7 +650,8 @@ for one run.
   path and Vulkan's depth bias. Not for a w-buffer, lines or points. A game
   may turn it on before
   the renderer starts (`nv2a_vk_exact_depth()`); the file and the variable win.
-- **The menu** (`nv2a_vk_menu.cpp`, F1, in a build with `XBOXRECOMP_IMGUI`) is
+- **The menu** (`nv2a_vk_menu.cpp`, F1 or a pad's Back held for
+  `RECOMP_PAD_MENU_MS`, in a build with `XBOXRECOMP_IMGUI`) is
   drawn in the panel's Dear ImGui context, by the thread that presents. The
   window's thread hands it the messages (`xbox_FramebufferWindowOnInput()`); the
   title sees no key or mouse meanwhile (`xbox_InputSetOverlay()`), its pads stay

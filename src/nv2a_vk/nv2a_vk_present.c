@@ -126,6 +126,7 @@ int nv2a_vk_present_smooth_is(void)
 #include "../nv2a/nv2a_mmio_hook.h"     /* the display palette */
 #include "nv2a_vk_present_spirv.h"
 #if defined(XBOXRECOMP_IMGUI)
+#include "../input/pad_hold.h"
 #include "nv2a_vk_menu.h"
 #include "nv2a_vk_panel.h"
 #include "nv2a_vk_audio.h"
@@ -1371,6 +1372,7 @@ static DWORD WINAPI present_thread(LPVOID unused)
             xbox_FramebufferWindowOnKey(NULL);
 #if defined(XBOXRECOMP_IMGUI)
             xbox_FramebufferWindowOnInput(NULL);
+            xbox_PadHoldHandler(NULL);
             nv2a_vk_menu_show(0);
 #endif
             InterlockedExchange(&p.closed, 1);
@@ -1527,6 +1529,15 @@ static int key_pressed(unsigned key)
     return 0;
 }
 
+#if defined(XBOXRECOMP_IMGUI)
+/* Back held on a pad (pad_hold.h) is F1, sent to the window: the menu is its
+ * thread's. Pads are read without the focus too, the menu is not opened. */
+static int pad_menu(void)
+{
+    return GetForegroundWindow() == p.window && PostMessageA(p.window, WM_KEYDOWN, VK_F1, 0);
+}
+#endif
+
 static const char *open_window(void)
 {
     VkWin32SurfaceCreateInfoKHR wi = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
@@ -1574,6 +1585,7 @@ static const char *open_window(void)
     xbox_FramebufferWindowOnKey(key_pressed);
 #if defined(XBOXRECOMP_IMGUI)
     xbox_FramebufferWindowOnInput(nv2a_vk_menu_message);
+    xbox_PadHoldHandler(pad_menu);
 #endif
     nv2a_vk_settings_window();
     fprintf(stderr, "[NV2A-VK] presenting with Vulkan: %ux%u, %s, %s queue\n", p.size.width,
