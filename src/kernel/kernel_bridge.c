@@ -2048,6 +2048,8 @@ static void bridge_HalReturnToFirmware(void)
                 && (f = fopen(file, "wb")) != NULL) {
                 STARTUPINFOW si;
                 PROCESS_INFORMATION pi;
+                WCHAR exe[1024];
+                DWORD en;
                 int ok;
 
                 fwrite(XBOX_TO_NATIVE(page), 1, 0x1000, f);
@@ -2074,7 +2076,11 @@ static void bridge_HalReturnToFirmware(void)
                     si.dwFlags = show;
                     si.wShowWindow = show ? mode : 0;
                 }
-                ok = CreateProcessW(NULL, GetCommandLineW(), NULL, NULL, TRUE,
+                /* By its full path: the command line's may be relative to a
+                 * folder that is no longer the current one. */
+                en = GetModuleFileNameW(NULL, exe, 1024);
+                ok = CreateProcessW(en && en < 1024 ? exe : NULL,
+                                    GetCommandLineW(), NULL, NULL, TRUE,
                                     0, NULL, NULL, &si, &pi);
                 if (ok) {
                     fprintf(stderr, "  [KERNEL] relaunching the title with its"
