@@ -35,6 +35,7 @@
  * drawing through GDI never sees it change. The window that has the focus
  * is the thing that receives the keys, so that is what has to remember
  * them. */
+#include "input_focus.h"        /* src/input */
 #include "keyboard.h"   /* src/input */
 #include "recomp_exit_hook.h"   /* src/platform */
 #include <stdbool.h>
@@ -547,6 +548,24 @@ static void gdi_blit(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
 }
 
 
+/* Input needs the focus, and the window opens late: someone may have clicked
+ * elsewhere meanwhile, and Windows may refuse. Not if the program was started to
+ * open without it. */
+static void fb_ask_focus(HWND hwnd)
+{
+    STARTUPINFOA si;
+
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    GetStartupInfoA(&si);
+    if ((si.dwFlags & STARTF_USESHOWWINDOW)
+        && (si.wShowWindow == SW_HIDE || si.wShowWindow == SW_SHOWNOACTIVATE
+            || si.wShowWindow == SW_SHOWNA || si.wShowWindow == SW_SHOWMINNOACTIVE))
+        return;
+    if (GetForegroundWindow() != hwnd && !SetForegroundWindow(hwnd))
+        fprintf(stderr, "  [FBWIN] opened without the focus: click it to play\n");
+}
+
 static DWORD WINAPI fb_thread(LPVOID unused)
 {
     HWND hwnd;
@@ -601,6 +620,8 @@ static DWORD WINAPI fb_thread(LPVOID unused)
     }
     hdc = GetDC(hwnd);
     s_fb_hwnd = hwnd;
+    xbox_InputFocusWindow(hwnd);
+    fb_ask_focus(hwnd);
     {
         const char *fs = getenv("RECOMP_FULLSCREEN");
         if (fs && *fs && *fs != '0')
@@ -698,6 +719,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
     }
 
     s_fb_hwnd = NULL;
+    xbox_InputFocusWindow(NULL);
     ReleaseDC(hwnd, hdc);
     DestroyWindow(hwnd);
     free(s_rgb);

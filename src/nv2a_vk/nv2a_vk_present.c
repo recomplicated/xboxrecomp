@@ -1532,11 +1532,9 @@ static int key_pressed(unsigned key)
 
 #if defined(XBOXRECOMP_IMGUI)
 /* Back held on a pad (pad_hold.h) is F1, sent to the window: the menu is its
- * thread's. Pads are read without the focus too, the menu is not opened. */
+ * thread's. */
 static int pad_menu(void)
 {
-    if (GetForegroundWindow() != p.window)
-        return 0;
     nv2a_vk_menu_by_pad();
     return PostMessageA(p.window, WM_KEYDOWN, VK_F1, 0);
 }

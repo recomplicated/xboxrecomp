@@ -8,6 +8,7 @@ Maps the Xbox controller API to Windows XInput. The original Xbox used `XInputGe
 |------|-----|---------|
 | `xinput_xbox.h` | 189 | Public header — types, button constants, function prototypes |
 | `xinput_device.c` | 23 | Implementation (maps Xbox calls to Windows XInput) |
+| `input_focus.c` | | Whether the title's window has the focus: without it nobody gets any input |
 | `pad_hold.c` | | Back held on a pad opens the host's menu, a short press goes to the title |
 | `pad_gate.c` | | While the host's menu is open the pads are its own; what is held when it opens or closes waits for its release |
 | `keyboard.c` | | The key table and the one key map, every host |
@@ -156,8 +157,13 @@ the map read the same table. The pad is the same as before the map used them:
 `tests/input_keyboard_map` compares it, byte for byte, with a frozen copy of
 v0.14.0's resolver.
 
-- Keys are read only while the game's window has the focus. Losing the
-  focus (and on SDL, hiding or minimising the window) releases every key.
+- Input is the game's, and the F1 menu's, only while the game's window has the
+  focus (`input_focus.c`): keys, the mouse and the pads, which rumble only then too.
+  Windows would give it the pads without. What is held on a pad when the focus goes
+  or comes waits for its release. A button pressed without it is answered with
+  "Click the window to use the controller". With no window (headless) the pads are
+  read; scripted presses (`RECOMP_PAD_SCRIPT`, `RECOMP_PAD_LIVE`) always work.
+  Losing the focus (and on SDL, hiding or minimising the window) releases every key.
 - Letters follow the keyboard layout (the key labelled Z), not the physical
   position. Auto-repeat is ignored, and on macOS Cmd+key is left to the
   system (Cmd going down releases the held keys).

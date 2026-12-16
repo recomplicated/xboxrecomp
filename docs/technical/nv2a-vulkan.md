@@ -672,6 +672,8 @@ for one run.
   keyboard at the first key, once a run each, until the menu was opened that way
   (`menu_opened` in `nv2a.ini`). Not with `RECOMP_NV2A_VK_SETTINGS=0`. While Back is
   held, from a third of `RECOMP_PAD_MENU_MS` on, a bar there shows how far it is.
+  A button pressed on a pad without the focus, which nobody gets
+  (`src/input/input_focus.h`), is answered there too.
 - **Text** is 14 pixels high whatever the window's size, and more only on displays
   higher than 1440: the menu and the panel cover a part of the picture.
 

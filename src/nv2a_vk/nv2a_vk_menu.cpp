@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "../input/input_focus.h"
 #include "../input/pad_hold.h"
 #include "../input/xinput_xbox.h"
 
@@ -28,7 +29,6 @@ namespace {
 struct Event { unsigned message; WPARAM w; int x, y; };
 
 std::atomic<bool> s_open;
-std::atomic<bool> s_focus{ true };      // the window's
 std::atomic<bool> s_key_used;   // a key was pressed in the window
 std::atomic<bool> s_by_pad;     // the next nv2a_vk_menu_show() is a pad's
 std::atomic<bool> s_pad_new;    // the pads are the menu's from now on
@@ -655,7 +655,7 @@ bool back(bool held)
 void pads(ImGuiIO &io)
 {
     const int kStick = 16000;
-    bool shut = s_pad_new.exchange(false) || !s_focus;
+    bool shut = s_pad_new.exchange(false) || !xbox_InputFocused();
     XBOX_GAMEPAD p = {};
 
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
@@ -737,8 +737,8 @@ int nv2a_vk_menu_hint(void)
 {
     ULONGLONG now = GetTickCount64();
 
-    if (!s_focus)
-        return 0;
+    if (!xbox_InputFocused())
+        return nv2a_vk_settings_kept() && xbox_InputPadIgnored();
     if (s_open || now - s_told_at >= kToldMs
         || nv2a_vk_setting_is(NV2A_VK_SET_MENU_OPENED) >= s_telling)
         s_telling = 0;
@@ -752,9 +752,10 @@ int nv2a_vk_menu_hint(void)
 void nv2a_vk_menu_hint_draw(void)
 {
     const ImGuiViewport *view = ImGui::GetMainViewport();
-    unsigned held = xbox_PadHoldProgress(GetTickCount64());
+    bool away = !xbox_InputFocused();
+    unsigned held = away ? 0 : xbox_PadHoldProgress(GetTickCount64());
 
-    if (!held && !s_telling)
+    if (!away && !held && !s_telling)
         return;
     ImGui::PushFont(nullptr, std::round(ImGui::GetStyle().FontSizeBase * 1.6f));
     float em = ImGui::GetFontSize();
@@ -763,11 +764,15 @@ void nv2a_vk_menu_hint_draw(void)
                             ImVec2(0.5f, 1.0f));
     ImGui::SetNextWindowBgAlpha(0.85f);
     // A window each: one is as large as what was in it last.
-    if (ImGui::Begin(held ? "###hint-held" : s_telling == BY_PAD ? "###hint-pad" : "###hint-key", nullptr,
+    const char *name = away ? "###hint-away" : held ? "###hint-held"
+                     : s_telling == BY_PAD ? "###hint-pad" : "###hint-key";
+    if (ImGui::Begin(name, nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs
                      | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing
                      | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings)) {
-        if (held) {
+        if (away) {
+            ImGui::TextUnformatted("Click the window to use the controller");
+        } else if (held) {
             const char *t = s_open ? "Keep holding to close settings" : "Keep holding for settings";
             ImGui::TextUnformatted(t);
             ImGui::ProgressBar(float(held) / 1000.0f,
@@ -853,7 +858,6 @@ void nv2a_vk_menu_show(int on)
         return;
     if (on && nv2a_vk_setting_is(NV2A_VK_SET_MENU_OPENED) < by)
         nv2a_vk_setting_choose(NV2A_VK_SET_MENU_OPENED, by);
-    s_focus = true;             // F1 and Back held both need it
     s_pad_new = true;
     s_draft_drop = true;
     xbox_InputSetOverlay(on);
@@ -872,8 +876,6 @@ int nv2a_vk_menu_message(unsigned message, uintptr_t w, intptr_t l)
 {
     Event e = { message, WPARAM(w), int(short(LOWORD(l))), int(short(HIWORD(l))) };
 
-    if (message == WM_SETFOCUS || message == WM_KILLFOCUS)
-        s_focus = message == WM_SETFOCUS;
     if (!s_open) {
         s_key_used = s_key_used || message == WM_KEYDOWN;
         return 0;

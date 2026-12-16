@@ -25,7 +25,7 @@ extern "C" {
 #define XBOX_PAD_HOLD_TAP_MS 100    /* two frames of a title at 20 fps */
 
 /* Who opens or closes the menu; called on the thread that polls the pad.
- * Returns 0 when it cannot now (the window has no focus). NULL: no menu. */
+ * Returns 0 when it cannot now. NULL: no menu. */
 void xbox_PadHoldHandler(int (*menu)(void));
 
 /* The input backends: the buttons (XBOX_GAMEPAD_*) the title gets for the

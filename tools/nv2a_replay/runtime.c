@@ -170,6 +170,8 @@ void xbox_InputSetOverlay(int on) { (void)on; }
 void xbox_InputKeysClear(void) {}
 int xbox_InputMenuPad(void *out, int shut) { (void)out; (void)shut; return 0; }
 int xbox_InputPadUsed(void) { return 0; }
+int xbox_InputPadIgnored(void) { return 0; }
+int xbox_InputFocused(void) { return 1; }
 void xbox_PadHoldHandler(int (*menu)(void)) { (void)menu; }
 unsigned xbox_PadHoldMs(void) { return 0; }
 unsigned xbox_PadHoldProgress(uint64_t now_ms) { (void)now_ms; return 0; }

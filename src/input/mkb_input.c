@@ -30,6 +30,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 
 #include "mkb_input.h"
+#include "input_focus.h"
 #include "keyboard.h"   /* xbox_InputOverlay */
 
 #include <windows.h>
@@ -191,7 +192,7 @@ static void mkb_handle_raw(HRAWINPUT h)
         const RAWKEYBOARD *k = &ri->data.keyboard;
         UINT vk = k->VKey;
 
-        if (vk == MKB_TOGGLE_VK) {
+        if (vk == MKB_TOGGLE_VK && xbox_InputForeground()) {
             if (k->Message == WM_KEYDOWN && !s_vk_down[vk & 0xFF]) {
                 LONG now = !s_active;
                 InterlockedExchange(&s_active, now);
@@ -202,7 +203,7 @@ static void mkb_handle_raw(HRAWINPUT h)
         }
         if (vk && vk < 256) {
             if (k->Message == WM_KEYDOWN || k->Message == WM_SYSKEYDOWN)
-                s_vk_down[vk] = 1;
+                s_vk_down[vk] = xbox_InputForeground() != 0;
             else
                 s_vk_down[vk] = 0;
         }
@@ -294,19 +295,6 @@ int mkb_enabled(void)
     return on;
 }
 
-/* The recompiled game's process is the foreground one. Raw input with
- * INPUTSINK keeps arriving while the user is in another app, and the
- * mouse must go on behaving normally there. */
-static int game_is_foreground(void)
-{
-    DWORD pid = 0;
-    HWND fg = GetForegroundWindow();
-    if (!fg)
-        return 0;
-    GetWindowThreadProcessId(fg, &pid);
-    return pid == GetCurrentProcessId();
-}
-
 /* Hide and confine the pointer while captured. Aiming with raw deltas
  * does not move the pointer by itself, but Windows still moves it from
  * the same physical movement, so it would wander across the screen and
@@ -387,11 +375,15 @@ int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState)
     }
 
     /* Foreground gate: while the user is elsewhere the mouse belongs to
-     * whoever has it, and the game should read a pad at rest. */
-    if (!game_is_foreground()) {
+     * whoever has it, and the game should read a pad at rest. Raw input
+     * with INPUTSINK keeps arriving: none of it is kept for later. */
+    if (!xbox_InputForeground()) {
         mkb_manage_cursor(0);
         InterlockedExchange(&s_dx, 0);
         InterlockedExchange(&s_dy, 0);
+        InterlockedExchange(&s_wheel, 0);
+        InterlockedExchange(&s_mouse_btn, 0);
+        memset((void *)s_vk_down, 0, sizeof s_vk_down);
         return 0;
     }
     mkb_manage_cursor(1);

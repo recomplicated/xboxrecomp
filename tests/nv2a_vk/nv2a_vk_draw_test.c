@@ -149,6 +149,9 @@ void xbox_PadHoldHandler(int (*menu)(void)) { s_pad_menu = menu; }
 static volatile int s_pad_used;
 static volatile unsigned s_pad_far;
 int xbox_InputPadUsed(void) { return s_pad_used; }
+static volatile int s_focused = 1, s_pad_ignored;
+int xbox_InputFocused(void) { return s_focused; }
+int xbox_InputPadIgnored(void) { return s_pad_ignored; }
 unsigned xbox_PadHoldMs(void) { return 750; }
 unsigned xbox_PadHoldProgress(uint64_t now_ms) { (void)now_ms; return s_pad_far; }
 /* The video overlay: a rectangle over what has the key's colour. */
@@ -6236,7 +6239,6 @@ static unsigned hint(void) { return unlike(250, 380, 550, 460, 120, 300); }
 static void test_hint(void)
 {
     /* No file, none: a key was pressed before this. */
-    CHECK(s_on_input(WM_SETFOCUS, 0, 0) == 0);
     Sleep(100);
     CHECK(hint() == 0);
     /* The keyboard's, until the menu is open; the pad's still comes, once used. */
@@ -6256,14 +6258,20 @@ static void test_hint(void)
     CHECK(hint() == 0);
     CHECK(s_on_key(VK_F1) && s_on_key(VK_F1) && ini_is("menu_opened=pad\n"));
 
-    /* While Back is held, with the focus. */
+    /* While Back is held, with the focus; without it, a button pressed. */
     s_pad_far = 500;
     WAIT_FOR(hint() > 300);
     CHECK(hint() > 300);
-    s_on_input(WM_KILLFOCUS, 0, 0);
+    s_focused = 0;
     WAIT_FOR(hint() == 0);
     CHECK(hint() == 0);
-    s_on_input(WM_SETFOCUS, 0, 0);
+    s_pad_ignored = 1;
+    WAIT_FOR(hint() > 300);
+    CHECK(hint() > 300);
+    s_pad_ignored = 0;
+    WAIT_FOR(hint() == 0);
+    CHECK(hint() == 0);
+    s_focused = 1;
     WAIT_FOR(hint() > 300);
     CHECK(hint() > 300);
     s_pad_far = 0;
@@ -6286,7 +6294,7 @@ static void test_menu(void)
     nv2a_vk_wait();
     CHECK(s_on_input && !s_on_input(WM_KEYDOWN, VK_RETURN, 0) && !s_on_input(WM_MOUSEMOVE, 0, 0));
     CHECK(drawn(0, 100, 800, 400) == 0 && s_keys_cleared == 0);
-    CHECK(s_pad_menu && !s_pad_menu());         /* the window has no focus */
+    CHECK(s_pad_menu != NULL);
     CHECK(s_on_key(VK_F1) && s_input_overlay == 1 && s_keys_cleared == 1);
     WAIT_FOR(drawn(0, 100, 800, 400) > 10000); /* with no new picture */
     n = drawn(0, 100, 800, 400);
@@ -6294,6 +6302,7 @@ static void test_menu(void)
     CHECK(s_on_input(WM_KEYDOWN, 'W', 0) && s_on_input(WM_KEYUP, 'W', 0));
     CHECK(!s_on_input(WM_SYSKEYDOWN, VK_F4, 0) && !s_on_input(WM_CLOSE, 0, 0));
     CHECK(!s_on_input(WM_KILLFOCUS, 0, 0));
+    s_focused = 0;
     for (i = 0; i < 4; i++) {                   /* under new ones too */
         flip();
         nv2a_vk_wait();
@@ -6313,7 +6322,7 @@ static void test_menu(void)
     CHECK(nv2a_vk_scale_is() == 2);
 
     /* With the pad, A too goes to the next; eight down is Apply. */
-    CHECK(!s_on_input(WM_SETFOCUS, 0, 0));
+    s_focused = 1;
     first_row();
     press_pad(PAD_A);
     CHECK(nv2a_vk_scale_is() == 2);

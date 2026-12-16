@@ -2,6 +2,7 @@
 
 add_library(xbox_input STATIC
     xinput_device.c
+    input_focus.c       # input is the title's only with the focus (input_focus.h)
     pad_gate.c          # a pad is the title's or the menu's (pad_gate.h)
     pad_hold.c          # Back held opens the menu (pad_hold.h)
     rumble_map.c        # console-like rumble (rumble_map.h)

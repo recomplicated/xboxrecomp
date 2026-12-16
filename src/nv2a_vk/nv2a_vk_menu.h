@@ -26,7 +26,8 @@ void nv2a_vk_menu_input(void);
 void nv2a_vk_menu_draw(void);
 /* How it is opened, at the bottom: for a while after the first press on a pad or
  * the keyboard, until it was opened that way once (kept with the settings), and
- * while Back is being held for it. That thread's too; the first, whether it is up. */
+ * while Back is being held for it. And, for a button pressed on a pad without the
+ * focus, that the window has to have it. That thread's too; the first, whether it is up. */
 int  nv2a_vk_menu_hint(void);
 void nv2a_vk_menu_hint_draw(void);
 

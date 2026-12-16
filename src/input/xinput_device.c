@@ -11,6 +11,7 @@
  */
 
 #include "xinput_xbox.h"
+#include "input_focus.h"
 #include "keyboard.h"
 #include "mkb_input.h"
 #include "pad_gate.h"
@@ -51,20 +52,45 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
     pState->dwPacketNumber = kb.dwPacketNumber;
 }
 
+#define IGNORED_MS 3000
+
 static volatile int s_pad_used;
+static volatile uint64_t s_pad_ignored_at;
 
 int xbox_InputPadUsed(void) { return s_pad_used; }
 
-/* What the title gets of the pad on this port: Back once it is known not to
- * be held for the menu, and nothing while the menu is open. */
-static void title_pad(DWORD port, XBOX_GAMEPAD *pad)
+int xbox_InputPadIgnored(void)
 {
-    static XboxPadGate gate[XBOX_MAX_CONTROLLERS];
-    int i, used = pad->wButtons != 0;
+    uint64_t at = s_pad_ignored_at;
+
+    return at && GetTickCount64() - at < IGNORED_MS;
+}
+
+static int touched(const XBOX_GAMEPAD *pad)
+{
+    int i, any = pad->wButtons != 0;
 
     for (i = 0; i < 8; i++)
-        used |= pad->bAnalogButtons[i] >= XBOX_ANALOG_BUTTON_THRESHOLD;
-    if (used)
+        any |= pad->bAnalogButtons[i] >= XBOX_ANALOG_BUTTON_THRESHOLD;
+    return any;
+}
+
+/* What the title gets of the pad on this port: nothing without the focus, Back
+ * once it is known not to be held for the menu, and nothing while the menu is
+ * open. */
+static void title_pad(DWORD port, XBOX_GAMEPAD *pad)
+{
+    static XboxPadGate away[XBOX_MAX_CONTROLLERS], gate[XBOX_MAX_CONTROLLERS];
+    static int was[XBOX_MAX_CONTROLLERS];
+    int focused = xbox_InputFocused(), now = touched(pad);
+
+    if (now && !was[port] && !focused)
+        s_pad_ignored_at = GetTickCount64();
+    was[port] = now;
+    xbox_PadGate(&away[port], pad, !focused);
+    if (!focused)
+        xbox_PadHoldReset(port);        /* not a short press either */
+    if (touched(pad))
         s_pad_used = 1;
     pad->wButtons = xbox_PadHoldApply(port, pad->wButtons, GetTickCount64());
     xbox_PadGate(&gate[port], pad, xbox_InputOverlay());
@@ -80,6 +106,27 @@ static void title_pad(DWORD port, XBOX_GAMEPAD *pad)
 
 static BOOL  g_controller_connected[XBOX_MAX_CONTROLLERS] = { FALSE };
 static DWORD g_last_packet[XBOX_MAX_CONTROLLERS] = { 0 };
+
+/* What the title last asked of each pad's motors. They stand still without the
+ * focus: another program may have the pad. */
+static XINPUT_VIBRATION s_rumble[XBOX_MAX_CONTROLLERS];
+static int s_rumble_off[XBOX_MAX_CONTROLLERS];
+
+/* As the focus goes and comes. */
+static void rumble_focus(DWORD port)
+{
+    const int off = !xbox_InputFocused();
+    XINPUT_VIBRATION v = { 0, 0 };
+
+    if (off == s_rumble_off[port])
+        return;
+    s_rumble_off[port] = off;
+    if (!s_rumble[port].wLeftMotorSpeed && !s_rumble[port].wRightMotorSpeed)
+        return;
+    if (!off)
+        v = s_rumble[port];
+    XInputSetState(port, &v);
+}
 
 /* The keyboard on port 0 (RECOMP_KEYBOARD=1) comes from keyboard.c, shared
  * with the SDL backend; the GDI window in fb_present.c records the keys. */
@@ -152,6 +199,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     pState->dwPacketNumber = xi_state.dwPacketNumber;
     from_xinput(&xi_state.Gamepad, &pState->Gamepad);
     title_pad(dwPort, &pState->Gamepad);
+    rumble_focus(dwPort);
 
     if (dwPort == 0)
         keyboard_merge(pState);
@@ -166,16 +214,18 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
 
 DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
 {
-    XINPUT_VIBRATION xi_vib;
     XBOX_VIBRATION v;
 
     if (dwPort >= XBOX_MAX_CONTROLLERS || !pVibration)
         return ERROR_DEVICE_NOT_CONNECTED;
 
     xbox_RumbleMapApply(dwPort, pVibration, &v);
-    xi_vib.wLeftMotorSpeed = v.wLeftMotorSpeed;
-    xi_vib.wRightMotorSpeed = v.wRightMotorSpeed;
-    return XInputSetState(dwPort, &xi_vib);
+    rumble_focus(dwPort);
+    s_rumble[dwPort].wLeftMotorSpeed = v.wLeftMotorSpeed;
+    s_rumble[dwPort].wRightMotorSpeed = v.wRightMotorSpeed;
+    if (s_rumble_off[dwPort])
+        return g_controller_connected[dwPort] ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
+    return XInputSetState(dwPort, &s_rumble[dwPort]);
 }
 
 BOOL xbox_InputIsConnected(DWORD dwPort)

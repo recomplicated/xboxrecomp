@@ -110,8 +110,10 @@ BOOL xbox_InputIsConnected(DWORD dwPort);
 DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILITIES *pCaps);
 
 /* Whether a button of a pad was pressed since the start, as the title asked for
- * its state. Any thread. */
+ * its state; and whether one was in the last three seconds that nobody got, as the
+ * window had no focus (input_focus.h). Any thread. */
 int xbox_InputPadUsed(void);
+int xbox_InputPadIgnored(void);
 
 #if defined(_WIN32)
 /* For the host's menu, which polls it itself while it is open (the title
