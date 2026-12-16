@@ -146,6 +146,11 @@ int xbox_InputMenuPad(XBOX_GAMEPAD *out, int shut)
 }
 static int (*s_pad_menu)(void);
 void xbox_PadHoldHandler(int (*menu)(void)) { s_pad_menu = menu; }
+static volatile int s_pad_used;
+static volatile unsigned s_pad_far;
+int xbox_InputPadUsed(void) { return s_pad_used; }
+unsigned xbox_PadHoldMs(void) { return 750; }
+unsigned xbox_PadHoldProgress(uint64_t now_ms) { (void)now_ms; return s_pad_far; }
 /* The video overlay: a rectangle over what has the key's colour. */
 static volatile int s_overlay;
 static volatile unsigned s_overlaid;
@@ -6225,6 +6230,49 @@ static unsigned unlike(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint3
     return n;
 }
 
+/* Of what says how the menu is opened, at the bottom. */
+static unsigned hint(void) { return unlike(250, 380, 550, 460, 120, 300); }
+
+static void test_hint(void)
+{
+    /* No file, none: a key was pressed before this. */
+    CHECK(s_on_input(WM_SETFOCUS, 0, 0) == 0);
+    Sleep(100);
+    CHECK(hint() == 0);
+    /* The keyboard's, until the menu is open; the pad's still comes, once used. */
+    ini_write("menu_opened=no\n");
+    nv2a_vk_settings_load_from(s_ini);
+    WAIT_FOR(hint() > 300);
+    CHECK(hint() > 300);
+    CHECK(s_on_key(VK_F1) && s_on_key(VK_F1) && ini_is("menu_opened=key\n"));
+    WAIT_FOR(hint() == 0);
+    CHECK(hint() == 0);
+    s_pad_used = 1;
+    WAIT_FOR(hint() > 300);
+    CHECK(hint() > 300);
+    nv2a_vk_menu_by_pad();
+    CHECK(s_on_key(VK_F1) && s_on_key(VK_F1) && ini_is("menu_opened=pad\n"));
+    WAIT_FOR(hint() == 0);
+    CHECK(hint() == 0);
+    CHECK(s_on_key(VK_F1) && s_on_key(VK_F1) && ini_is("menu_opened=pad\n"));
+
+    /* While Back is held, with the focus. */
+    s_pad_far = 500;
+    WAIT_FOR(hint() > 300);
+    CHECK(hint() > 300);
+    s_on_input(WM_KILLFOCUS, 0, 0);
+    WAIT_FOR(hint() == 0);
+    CHECK(hint() == 0);
+    s_on_input(WM_SETFOCUS, 0, 0);
+    WAIT_FOR(hint() > 300);
+    CHECK(hint() > 300);
+    s_pad_far = 0;
+    WAIT_FOR(hint() == 0);
+    CHECK(hint() == 0);
+    nv2a_vk_settings_load_from(NULL);
+    remove(s_ini);
+}
+
 /* The menu: opened, worked by the keyboard and the mouse, closed. */
 static void test_menu(void)
 {
@@ -6862,6 +6910,7 @@ static void test_present(void)
     test_panel_graphs();
     test_panel();
     test_menu();
+    test_hint();
 #endif
 
     /* When each is shown is told. */

@@ -109,6 +109,10 @@ BOOL xbox_InputIsConnected(DWORD dwPort);
  */
 DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILITIES *pCaps);
 
+/* Whether a button of a pad was pressed since the start, as the title asked for
+ * its state. Any thread. */
+int xbox_InputPadUsed(void);
+
 #if defined(_WIN32)
 /* For the host's menu, which polls it itself while it is open (the title
  * gets nothing from the pads then): every pad the title reads, as one.

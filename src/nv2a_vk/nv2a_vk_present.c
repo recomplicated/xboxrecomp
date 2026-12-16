@@ -534,7 +534,8 @@ static void barrier(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkIm
 static int panel_mode(void)
 {
     return nv2a_vk_panel_mode()
-         | (nv2a_vk_menu_open() || nv2a_vk_audio_notice() || nv2a_vk_compile_notice() ? MENU : 0);
+         | (nv2a_vk_menu_open() || nv2a_vk_audio_notice() || nv2a_vk_compile_notice()
+            || nv2a_vk_menu_hint() ? MENU : 0);
 }
 
 /* Over the image, left in COLOR_ATTACHMENT_OPTIMAL. */
@@ -1534,7 +1535,10 @@ static int key_pressed(unsigned key)
  * thread's. Pads are read without the focus too, the menu is not opened. */
 static int pad_menu(void)
 {
-    return GetForegroundWindow() == p.window && PostMessageA(p.window, WM_KEYDOWN, VK_F1, 0);
+    if (GetForegroundWindow() != p.window)
+        return 0;
+    nv2a_vk_menu_by_pad();
+    return PostMessageA(p.window, WM_KEYDOWN, VK_F1, 0);
 }
 #endif
 

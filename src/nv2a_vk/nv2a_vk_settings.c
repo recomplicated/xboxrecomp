@@ -16,6 +16,7 @@
 #endif
 
 static int s_wide = 1;                  /* the console's setting, at the start: on */
+static volatile int s_menu_opened;
 
 static int  scale_is(void)       { return nv2a_vk_scale_is(); }
 static void scale_set(int v)     { nv2a_vk_scale(v); }
@@ -25,6 +26,9 @@ static int  wide_is(void)        { return s_wide; }
 static void wide_set(int v)      { s_wide = v; }
 static int  full_is(void)        { return xbox_FramebufferWindowFullscreen(-1) != 0; }
 static void full_set(int v)      { xbox_FramebufferWindowFullscreen(v); }
+
+static int  menu_opened_is(void)  { return s_menu_opened; }
+static void menu_opened_set(int v) { s_menu_opened = v; }
 
 static int log2_of(int n)
 {
@@ -105,6 +109,7 @@ static const char *const kFilter[] = { "point", "linear", NULL };
 static const char *const kSmooth[] = { "off", "fxaa", "smaa", NULL };
 static const char *const kVsync[] = { "mailbox", "fifo", "adaptive", "immediate", NULL };
 static const char *const kPanel[] = { "off", "line", "graph", "full", NULL };
+static const char *const kOpened[] = { "no", "key", "pad", NULL };
 static const char *const kInterval[] = { "0", "1", "2", "3", NULL };
 
 static const struct {
@@ -134,7 +139,8 @@ static const struct {
       exact_depth_set },
     { "sharp_2d", { "RECOMP_NV2A_VK_SHARP_2D" }, kOff, sharp_2d_is, sharp_2d_set },
     { "edge_smoothing", { "RECOMP_PRESENT_SMOOTHING" }, kSmooth, nv2a_vk_present_smooth_is,
-      nv2a_vk_present_smooth } };
+      nv2a_vk_present_smooth },
+    { "menu_opened", { NULL }, kOpened, menu_opened_is, menu_opened_set } };
 
 static SRWLOCK s_lock = SRWLOCK_INIT;
 static char s_path[1024];
@@ -260,6 +266,8 @@ void nv2a_vk_setting_default(int which)
     }
     ReleaseSRWLockExclusive(&s_lock);
 }
+
+int nv2a_vk_settings_kept(void) { return s_path[0] != 0; }
 
 int nv2a_vk_setting_default_is(int which)
 {

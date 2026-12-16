@@ -14,8 +14,10 @@
 #include <atomic>
 #include <cfloat>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
+#include "../input/pad_hold.h"
 #include "../input/xinput_xbox.h"
 
 extern "C" void xbox_InputSetOverlay(int on);
@@ -26,7 +28,9 @@ namespace {
 struct Event { unsigned message; WPARAM w; int x, y; };
 
 std::atomic<bool> s_open;
-std::atomic<bool> s_focus;      // the window's, while the menu is open
+std::atomic<bool> s_focus{ true };      // the window's
+std::atomic<bool> s_key_used;   // a key was pressed in the window
+std::atomic<bool> s_by_pad;     // the next nv2a_vk_menu_show() is a pad's
 std::atomic<bool> s_pad_new;    // the pads are the menu's from now on
 std::atomic<bool> s_draft_drop; // opened: nothing is changed yet
 SRWLOCK s_lock = SRWLOCK_INIT;
@@ -687,7 +691,103 @@ void padding(ImGuiStyleVar var, const ImVec2 &is)
     ImGui::PushStyleVar(var, ImVec2(std::round(is.x * kLarger), std::round(is.y * kLarger)));
 }
 
+// The hint: what has been told, and what is.
+enum { BY_KEY = 1, BY_PAD = 2 };        // as NV2A_VK_SET_MENU_OPENED
+const char kTold[] = "RECOMP_MENU_TOLD";        // a title that starts itself again is told once
+const ULONGLONG kToldMs = 6000;
+int s_telling;
+ULONGLONG s_told_at;
+
+// Whether to tell of this way now: once, when it can be used and never was.
+bool tell(int by)
+{
+    static int told = -1;
+    char t[8] = "";
+
+    if (told < 0)
+        told = GetEnvironmentVariableA(kTold, t, sizeof t) ? atoi(t) : 0;
+    if (nv2a_vk_setting_is(NV2A_VK_SET_MENU_OPENED) >= by || (told & by)
+        || !(by == BY_PAD ? xbox_PadHoldMs() && xbox_InputPadUsed() : s_key_used.load()))
+        return false;
+    told |= by;
+    snprintf(t, sizeof t, "%d", told);
+    SetEnvironmentVariableA(kTold, t);
+    return true;
+}
+
+// The button's sign on newer pads, which have no word on it: two windows.
+void view_sign(void)
+{
+    float em = ImGui::GetFontSize(), a = std::round(em * 0.5f), by = std::round(em * 0.22f);
+    float line = std::round(em * 0.09f);
+    ImVec2 at = ImGui::GetCursorScreenPos();
+    ImDrawList *draw = ImGui::GetWindowDrawList();
+    ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
+
+    at.y = std::round(at.y + (ImGui::GetTextLineHeight() - a - by) * 0.5f);
+    draw->AddRect(at, ImVec2(at.x + a, at.y + a), ink, 0.0f, 0, line);
+    at = ImVec2(at.x + by, at.y + by);
+    draw->AddRectFilled(at, ImVec2(at.x + a, at.y + a), ink);
+    ImGui::Dummy(ImVec2(a + by, ImGui::GetTextLineHeight()));
+}
+
 }  // namespace
+
+int nv2a_vk_menu_hint(void)
+{
+    ULONGLONG now = GetTickCount64();
+
+    if (!s_focus)
+        return 0;
+    if (s_open || now - s_told_at >= kToldMs
+        || nv2a_vk_setting_is(NV2A_VK_SET_MENU_OPENED) >= s_telling)
+        s_telling = 0;
+    if (!s_open && !s_telling && nv2a_vk_settings_kept()) {
+        s_telling = tell(BY_PAD) ? BY_PAD : tell(BY_KEY) ? BY_KEY : 0;
+        s_told_at = now;
+    }
+    return s_telling || xbox_PadHoldProgress(now);
+}
+
+void nv2a_vk_menu_hint_draw(void)
+{
+    const ImGuiViewport *view = ImGui::GetMainViewport();
+    unsigned held = xbox_PadHoldProgress(GetTickCount64());
+
+    if (!held && !s_telling)
+        return;
+    ImGui::PushFont(nullptr, std::round(ImGui::GetStyle().FontSizeBase * 1.6f));
+    float em = ImGui::GetFontSize();
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(std::round(em * 0.8f), std::round(em * 0.5f)));
+    ImGui::SetNextWindowPos(ImVec2(view->Size.x * 0.5f, view->Size.y - em * 2.0f), ImGuiCond_Always,
+                            ImVec2(0.5f, 1.0f));
+    ImGui::SetNextWindowBgAlpha(0.85f);
+    // A window each: one is as large as what was in it last.
+    if (ImGui::Begin(held ? "###hint-held" : s_telling == BY_PAD ? "###hint-pad" : "###hint-key", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs
+                     | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing
+                     | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings)) {
+        if (held) {
+            const char *t = s_open ? "Keep holding to close settings" : "Keep holding for settings";
+            ImGui::TextUnformatted(t);
+            ImGui::ProgressBar(float(held) / 1000.0f,
+                               ImVec2(ImGui::CalcTextSize(t).x, std::round(em * 0.3f)), "");
+        } else if (s_telling == BY_PAD) {
+            ImGui::TextUnformatted("Hold");
+            ImGui::SameLine();
+            view_sign();
+            ImGui::SameLine();
+            ImGui::TextUnformatted("Back / View for settings");
+        } else {
+            ImGui::TextUnformatted("Press F1 for settings");
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopFont();
+}
+
+void nv2a_vk_menu_by_pad(void) { s_by_pad = true; }
 
 void nv2a_vk_menu_input(void)
 {
@@ -747,8 +847,12 @@ int nv2a_vk_menu_open(void) { return s_open; }
 
 void nv2a_vk_menu_show(int on)
 {
+    int by = s_by_pad.exchange(false) ? BY_PAD : BY_KEY;
+
     if (s_open.exchange(on != 0) == (on != 0))
         return;
+    if (on && nv2a_vk_setting_is(NV2A_VK_SET_MENU_OPENED) < by)
+        nv2a_vk_setting_choose(NV2A_VK_SET_MENU_OPENED, by);
     s_focus = true;             // F1 and Back held both need it
     s_pad_new = true;
     s_draft_drop = true;
@@ -768,10 +872,12 @@ int nv2a_vk_menu_message(unsigned message, uintptr_t w, intptr_t l)
 {
     Event e = { message, WPARAM(w), int(short(LOWORD(l))), int(short(HIWORD(l))) };
 
-    if (!s_open)
-        return 0;
     if (message == WM_SETFOCUS || message == WM_KILLFOCUS)
         s_focus = message == WM_SETFOCUS;
+    if (!s_open) {
+        s_key_used = s_key_used || message == WM_KEYDOWN;
+        return 0;
+    }
     switch (message) {
     case WM_KEYDOWN:
         if (w == VK_ESCAPE) {

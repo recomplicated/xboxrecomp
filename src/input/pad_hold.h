@@ -34,6 +34,12 @@ uint16_t xbox_PadHoldApply(unsigned port, uint16_t buttons, uint64_t now_ms);
 /* The pad on this port is gone. */
 void xbox_PadHoldReset(unsigned port);
 
+/* For what the host shows of it, on any thread: the limit (0: turned off), and
+ * how far a press that may be the menu's is, 1 to 1000 from a third of the limit
+ * on, past most short presses; else 0. */
+unsigned xbox_PadHoldMs(void);
+unsigned xbox_PadHoldProgress(uint64_t now_ms);
+
 #ifdef __cplusplus
 }
 #endif

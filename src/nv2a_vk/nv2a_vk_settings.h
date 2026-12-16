@@ -17,6 +17,7 @@ enum {
     NV2A_VK_SET_FULLSCREEN, NV2A_VK_SET_PANEL, NV2A_VK_SET_CAPTURE_FRAMES,
     NV2A_VK_SET_CAPTURE_EVERY, NV2A_VK_SET_FLIP_INTERVAL,
     NV2A_VK_SET_EXACT_DEPTH, NV2A_VK_SET_SHARP_2D, NV2A_VK_SET_SMOOTH,
+    NV2A_VK_SET_MENU_OPENED,            /* 0 not yet, 1 by key, 2 by pad: not a choice */
     NV2A_VK_SETTINGS
 };
 
@@ -37,6 +38,9 @@ void nv2a_vk_setting_default(int which);
 int  nv2a_vk_setting_default_is(int which);
 /* Its environment variable, if that is set: it wins at the next start too. */
 const char *nv2a_vk_setting_forced(int which);
+
+/* Whether there is a file to keep them in. */
+int  nv2a_vk_settings_kept(void);
 
 /* The window opened; then now and then: what its own keys change is saved. */
 void nv2a_vk_settings_window(void);

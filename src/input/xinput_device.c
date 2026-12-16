@@ -51,12 +51,21 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
     pState->dwPacketNumber = kb.dwPacketNumber;
 }
 
+static volatile int s_pad_used;
+
+int xbox_InputPadUsed(void) { return s_pad_used; }
+
 /* What the title gets of the pad on this port: Back once it is known not to
  * be held for the menu, and nothing while the menu is open. */
 static void title_pad(DWORD port, XBOX_GAMEPAD *pad)
 {
     static XboxPadGate gate[XBOX_MAX_CONTROLLERS];
+    int i, used = pad->wButtons != 0;
 
+    for (i = 0; i < 8; i++)
+        used |= pad->bAnalogButtons[i] >= XBOX_ANALOG_BUTTON_THRESHOLD;
+    if (used)
+        s_pad_used = 1;
     pad->wButtons = xbox_PadHoldApply(port, pad->wButtons, GetTickCount64());
     xbox_PadGate(&gate[port], pad, xbox_InputOverlay());
 }

@@ -455,10 +455,11 @@ void nv2a_vk_panel_draw(const Nv2aVkPanel *p, VkCommandBuffer cmd, uint32_t w, u
     ImGuiContext *was = ImGui::GetCurrentContext();     // a title's renderer may have its own
     int mode = nv2a_vk_panel_mode(), menu = nv2a_vk_menu_open();
     int notice = nv2a_vk_audio_notice(), compiling = nv2a_vk_compile_notice();
+    int hint = nv2a_vk_menu_hint();
     LARGE_INTEGER now, hz;
     float size;
 
-    if ((mode == NV2A_VK_PANEL_OFF && !menu && !notice && !compiling) || !w || !h)
+    if ((mode == NV2A_VK_PANEL_OFF && !menu && !notice && !compiling && !hint) || !w || !h)
         return;
     if (!s_ctx) {
         s_ctx = ImGui::CreateContext();
@@ -501,6 +502,8 @@ void nv2a_vk_panel_draw(const Nv2aVkPanel *p, VkCommandBuffer cmd, uint32_t w, u
         nv2a_vk_audio_notice_draw();
     if (compiling)
         compile_notice();
+    if (hint)
+        nv2a_vk_menu_hint_draw();
     ImGui::Render();
     draw(ImGui::GetDrawData(), cmd);
     ImGui::SetCurrentContext(was);

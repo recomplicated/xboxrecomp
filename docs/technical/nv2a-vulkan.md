@@ -667,6 +667,11 @@ for one run.
   Cancel, or closing the menu, drops it. Its last row, Quit game, asks, then closes
   the window (`nv2a_vk_present_close()`).
   What a setting does is its tooltip on the other tabs; a `*` is an environment variable that is set.
+- **How it is opened** is said at the bottom of the picture for six seconds
+  (`nv2a_vk_menu_hint()`): for a pad at the first button pressed on one, for the
+  keyboard at the first key, once a run each, until the menu was opened that way
+  (`menu_opened` in `nv2a.ini`). Not with `RECOMP_NV2A_VK_SETTINGS=0`. While Back is
+  held, from a third of `RECOMP_PAD_MENU_MS` on, a bar there shows how far it is.
 - **Text** is 14 pixels high whatever the window's size, and more only on displays
   higher than 1440: the menu and the panel cover a part of the picture.
 

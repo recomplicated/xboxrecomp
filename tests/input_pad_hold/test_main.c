@@ -17,6 +17,11 @@ static int g_fail, g_menu, g_refuse;
     if (got_ != (unsigned)(want)) { g_fail++; \
         printf("FAIL line %d: sees 0x%02X, want 0x%02X\n", __LINE__, got_, (unsigned)(want)); } \
 } while (0)
+#define FAR(at, want) do { \
+    unsigned got_ = xbox_PadHoldProgress(at); \
+    if (got_ != (want)) { g_fail++; \
+        printf("FAIL line %d: progress %u, want %u\n", __LINE__, got_, (unsigned)(want)); } \
+} while (0)
 #define MENU(want) do { \
     if (g_menu != (want)) { g_fail++; \
         printf("FAIL line %d: menu %d, want %d\n", __LINE__, g_menu, (want)); } \
@@ -44,6 +49,7 @@ int main(int argc, char **argv)
     if (argc > 1) {                     /* RECOMP_PAD_MENU_MS=0 */
         SEES(0, BACK, 10000, BACK);
         SEES(0, BACK, 20000, BACK);
+        FAR(20000, 0);
         SEES(0, 0, 20001, 0);
         MENU(0);
         goto done;
@@ -60,9 +66,16 @@ int main(int argc, char **argv)
 
     /* Long: the menu once, at the limit, and never the title. */
     SEES(0, BACK, 20000, 0);
+    FAR(20250, 0);                      /* not for a short press */
+    FAR(20251, 2);
+    FAR(20500, 500);
     SEES(0, BACK, 20749, 0);
+    FAR(20749, 998);
     MENU(0);
+    FAR(20800, 1000);                   /* not asked for since */
+    FAR(21501, 0);
     SEES(0, BACK, 20750, 0);
+    FAR(20751, 0);
     MENU(1);
     SEES(0, BACK, 29000, 0);
     SEES(0, 0, 29001, 0);
@@ -77,6 +90,7 @@ int main(int argc, char **argv)
     /* With Start, before or after: the title's at once, for as long. */
     SEES(0, BACK, 40000, 0);
     SEES(0, BACK | START, 40100, BACK | START);
+    FAR(40500, 0);
     SEES(0, BACK, 49000, BACK);
     SEES(0, 0, 49001, 0);
     SEES(0, START, 50000, START);

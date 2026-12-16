@@ -14,7 +14,7 @@ enum {
     TAKEN       /* down, and the menu's: hidden */
 };
 
-static struct {
+static volatile struct {
     int      state;
     uint64_t since;     /* WAITING: pressed; TAPPING: the tap began */
 } s_pad[XBOX_MAX_CONTROLLERS];
@@ -24,7 +24,7 @@ static int (*volatile s_menu)(void);
 
 void xbox_PadHoldHandler(int (*menu)(void)) { s_menu = menu; }
 
-static unsigned limit_ms(void)
+unsigned xbox_PadHoldMs(void)
 {
     static int ms = -1;
 
@@ -47,6 +47,25 @@ void xbox_PadHoldReset(unsigned port)
         s_pad[port].state = IDLE;
 }
 
+unsigned xbox_PadHoldProgress(uint64_t now)
+{
+    const uint64_t limit = xbox_PadHoldMs(), from = limit / 3;
+    unsigned port, most = 0;
+
+    for (port = 0; port < XBOX_MAX_CONTROLLERS; port++) {
+        uint64_t since = s_pad[port].since, ms = now > since ? now - since : 0;
+        unsigned done;
+
+        /* Much past the limit, the title has stopped asking for the pad. */
+        if (s_pad[port].state != WAITING || ms <= from || ms > 2 * limit)
+            continue;
+        done = ms >= limit ? 1000 : 1 + (unsigned)((ms - from) * 999 / (limit - from));
+        if (done > most)
+            most = done;
+    }
+    return most;
+}
+
 uint16_t xbox_PadHoldApply(unsigned port, uint16_t buttons, uint64_t now)
 {
     const uint16_t hidden = (uint16_t)(buttons & ~XBOX_GAMEPAD_BACK);
@@ -67,8 +86,8 @@ uint16_t xbox_PadHoldApply(unsigned port, uint16_t buttons, uint64_t now)
     case IDLE:
         if (!down)
             return buttons;
-        s_pad[port].state = menu && limit_ms() ? WAITING : PASSING;
-        s_pad[port].since = now;
+        s_pad[port].since = now;        /* first: xbox_PadHoldProgress() */
+        s_pad[port].state = menu && xbox_PadHoldMs() ? WAITING : PASSING;
         break;
     default:
         break;
@@ -82,7 +101,7 @@ uint16_t xbox_PadHoldApply(unsigned port, uint16_t buttons, uint64_t now)
         }
         if (buttons & XBOX_GAMEPAD_START)
             s_pad[port].state = PASSING;
-        else if (now - s_pad[port].since >= limit_ms())
+        else if (now - s_pad[port].since >= xbox_PadHoldMs())
             s_pad[port].state = menu && menu() ? TAKEN : PASSING;
         else
             return hidden;
