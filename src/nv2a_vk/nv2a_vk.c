@@ -6606,6 +6606,7 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
 
 static int create_device(void)
 {
+    const char *parts;
     VkPhysicalDevice list[16];
     VkQueueFamilyProperties fam[32];
     VkDeviceQueueCreateInfo qi = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
@@ -6684,7 +6685,8 @@ static int create_device(void)
         return 0;
     g.has_border = extra.border;
     g.has_smooth_lines = extra.smooth_lines;
-    g.has_parts = extra.parts;
+    parts = getenv("RECOMP_NV2A_VK_PARTS");
+    g.has_parts = extra.parts && !(parts && strcmp(parts, "0") == 0);
     g.fades = 1;
     g.has_stencil_export = extra.stencil_export;
     g.has_exact_counts = chosen.f.features.occlusionQueryPrecise != 0;

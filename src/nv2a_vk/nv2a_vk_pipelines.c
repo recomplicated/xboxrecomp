@@ -29,6 +29,7 @@ struct Nv2aVkPipeline {
     /* With s.lock: */
     int priority;
     uint32_t batch;             /* compiled ahead, with others (s.batch) */
+    int drawn;                  /* said by drawn_with(); the executor's thread */
     Nv2aVkPipeline *after;      /* in its queue */
     ULONGLONG since;            /* when it was queued, */
     uint32_t since_frame;       /* and s.frame then */
@@ -783,6 +784,18 @@ static VkPipeline at_once(Nv2aVkPipeline *p)
     return p->pipeline;
 }
 
+/* With RECOMP_NV2A_VK_STATS, once for each key: what the list should have. */
+static void drawn_with(uint64_t k)
+{
+    Nv2aVkPipeline *p = s_card.log_slow ? find(k, NULL) : NULL;
+
+    if (p && !p->drawn)
+        fprintf(stderr, "[NV2A-VK] drawn with: %012llX%s\n", (unsigned long long)k,
+                p->batch ? "" : ", not on the list");
+    if (p)
+        p->drawn = 1;
+}
+
 VkPipeline nv2a_vk_pipeline_for(uint64_t k, const GpuDraw *d, Nv2aVkPipeline **instead)
 {
     /* The last draw's, while the key and state are the same: most draws repeat
@@ -797,6 +810,7 @@ VkPipeline nv2a_vk_pipeline_for(uint64_t k, const GpuDraw *d, Nv2aVkPipeline **i
             s_card.stats->specialized_draws++;
         return last.p;
     }
+    drawn_with(k);
     last.k = k;
     last.how = how;
     last.d = *d;
