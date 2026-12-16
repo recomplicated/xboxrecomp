@@ -242,6 +242,8 @@ void nv2a_vk_setting_default(int which)
     ReleaseSRWLockExclusive(&s_lock);
 }
 
+int nv2a_vk_setting_default_is(int which) { return valid(which) ? s_start[which] : 0; }
+
 static void line_read(char *line)
 {
     char *value = strchr(line, '=');

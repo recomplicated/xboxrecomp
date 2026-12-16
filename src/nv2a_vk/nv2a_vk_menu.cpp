@@ -7,7 +7,7 @@
 #include "nv2a_vk_audio.h"
 #include "nv2a_vk_rumble.h"
 #include "imgui.h"
-#include "imgui_internal.h"     // NavInitWindow
+#include "imgui_internal.h"     // NavInitWindow, SetKeyOwner, RenderArrow
 #include <cmath>
 #include <windows.h>
 #include <atomic>
@@ -27,6 +27,7 @@ struct Event { unsigned message; WPARAM w; int x, y; };
 std::atomic<bool> s_open;
 std::atomic<bool> s_focus;      // the window's, while the menu is open
 std::atomic<bool> s_pad_new;    // the pads are the menu's from now on
+std::atomic<bool> s_draft_drop; // opened: nothing is changed yet
 SRWLOCK s_lock = SRWLOCK_INIT;
 Event s_events[256];
 unsigned s_count;
@@ -84,7 +85,8 @@ const Text kText[NV2A_VK_SETTINGS] = {
       "Auto: 16:9 when the game set a widescreen mode, else 4:3.",
       { "Auto", "4:3", "16:9", "Stretched" } },
     { "Widescreen",
-      "The console's widescreen setting, for games that offer it. From the next start.", {} },
+      "The console's widescreen setting, for games that offer it. From the next start.",
+      { "Off", "On" } },
     { "Scaling to the window",
       "How a picture that is not the window's size is fitted to it.",
       { "Nearest", "Linear" } },
@@ -94,7 +96,7 @@ const Text kText[NV2A_VK_SETTINGS] = {
       "Adaptive: as fifo, but a late picture is shown at once and may tear.\n"
       "Off: at once, and may tear.",
       { "Mailbox", "Fifo", "Adaptive", "Off" } },
-    { "Fullscreen", "F11 or Alt+Enter.", {} },
+    { "Fullscreen", "F11 or Alt+Enter.", { "Off", "On" } },
     { "Performance panel", "F10 goes round them.", { "Off", "Line", "Frame graph", "All graphs" } },
     { "Capture saves",
       "How many frames F8 saves, from the next flip on, into one file for nv2a-replay.",
@@ -164,6 +166,139 @@ bool offered(int which, int value)
     return true;
 }
 
+// The Basic tab's settings change only with its Apply button: until then what is
+// chosen is a draft. The other tabs' change at once. In the order of its rows.
+const int kDrafted[] = { NV2A_VK_SET_SCALE, NV2A_VK_SET_AA, NV2A_VK_SET_ALPHA_TEST_AA,
+                         NV2A_VK_SET_SMOOTH, NV2A_VK_SET_ANISO, NV2A_VK_SET_VSYNC,
+                         NV2A_VK_SET_ASPECT, NV2A_VK_SET_FULLSCREEN, NV2A_VK_SET_WIDESCREEN };
+struct Draft {
+    bool set, to_default;       // to_default: and out of the file
+    int value;
+} s_draft[NV2A_VK_SETTINGS];
+
+int shown(int which)
+{
+    return s_draft[which].set ? s_draft[which].value : nv2a_vk_setting_is(which);
+}
+
+bool changed(int which) { return shown(which) != nv2a_vk_setting_is(which); }
+
+void draft(int which, int value)
+{
+    s_draft[which] = { value != nv2a_vk_setting_is(which), false, value };
+}
+
+void drafts_drop(void)
+{
+    for (Draft &d : s_draft)
+        d = {};
+}
+
+void drafts_apply(void)
+{
+    for (int which : kDrafted)
+        if (s_draft[which].set && s_draft[which].to_default)
+            nv2a_vk_setting_default(which);
+        else if (s_draft[which].set)
+            nv2a_vk_setting_choose(which, s_draft[which].value);
+    drafts_drop();
+}
+
+// The next value offered that way; at the end the same, or round to the first.
+int next(int which, int value, int by, bool round)
+{
+    int v;
+
+    for (v = value + by; v >= 0 && nv2a_vk_setting_value(which, v); v += by)
+        if (offered(which, v))
+            return v;
+    return round ? next(which, -1, 1, false) : value;
+}
+
+// What the row under the mouse, or the selected one, is for: drawn below them all.
+struct Help {
+    const char *text, *forced;
+} s_help;
+
+void help_is(const char *text, const char *forced)
+{
+    bool nav = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
+
+    if (ImGui::IsItemHovered() || (nav && !s_help.text))
+        s_help = { text, forced };
+}
+
+const ImVec4 kChanged(1.0f, 0.8f, 0.3f, 1.0f);      // until it is applied
+
+// A row of the Basic tab, as wide as the window, so that up and down on a pad go
+// through them in order. Returns whether it was chosen.
+bool row(const char *name, bool marked, ImVec2 *at)
+{
+    *at = ImGui::GetCursorScreenPos();
+    bool chosen = ImGui::Selectable("##row", false, ImGuiSelectableFlags_None,
+                                    ImVec2(0.0f, ImGui::GetFrameHeight()));
+    const ImVec2 &pad = ImGui::GetStyle().FramePadding;
+
+    ImGui::GetWindowDrawList()->AddText(
+        ImVec2(at->x + pad.x, at->y + pad.y),
+        marked ? ImGui::GetColorU32(kChanged) : ImGui::GetColorU32(ImGuiCol_Text), name);
+    return chosen;
+}
+
+// A setting's: its value between two arrows. Left and right, or a click on that
+// side of the value, go to the next one; A, Enter or a click on its name go round.
+void setting(int which, float left)
+{
+    const char *forced = nv2a_vk_setting_forced(which);
+    int is = shown(which), by = 0;
+    float wide = ImGui::GetContentRegionAvail().x, arrow = ImGui::GetFontSize();
+    char t[64];
+    ImVec2 at;
+
+    ImGui::PushID(which);
+    bool chosen = row(named(which, forced, t), changed(which), &at);
+    ImGuiID id = ImGui::GetItemID();
+    if (ImGui::IsItemFocused()) {
+        const ImGuiKey keys[] = { ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight,
+                                  ImGuiKey_LeftArrow, ImGuiKey_RightArrow };
+        for (int i = 0; i < 4; i++) {
+            ImGui::SetKeyOwner(keys[i], id);        // or they move to another row
+            if (ImGui::IsKeyPressed(keys[i], ImGuiInputFlags_None, id))
+                by = i & 1 ? 1 : -1;
+        }
+    }
+    float middle = at.x + (left + wide) * 0.5f, mouse = ImGui::GetMousePos().x;
+    bool round = chosen && !(ImGui::IsMouseReleased(0) && mouse >= at.x + left);
+    if (chosen)
+        by = round || mouse >= middle ? 1 : -1;
+    if (by)
+        draft(which, next(which, is, by, round));
+    help_is(kText[which].tip, forced);
+    ImGui::PopID();
+
+    ImDrawList *draw = ImGui::GetWindowDrawList();
+    const char *value = label(which, is);
+    float y = at.y + ImGui::GetStyle().FramePadding.y;
+    auto color = [](bool on) { return ImGui::GetColorU32(on ? ImGuiCol_Text : ImGuiCol_TextDisabled); };
+    ImGui::RenderArrow(draw, ImVec2(at.x + left, y), color(next(which, is, -1, false) != is),
+                       ImGuiDir_Left);
+    ImGui::RenderArrow(draw, ImVec2(at.x + wide - arrow, y),
+                       color(next(which, is, 1, false) != is), ImGuiDir_Right);
+    draw->AddText(ImVec2(std::round(middle - ImGui::CalcTextSize(value).x * 0.5f), y),
+                  changed(which) ? ImGui::GetColorU32(kChanged) : color(true), value);
+}
+
+bool action(const char *name, const char *help, bool marked = false)
+{
+    ImVec2 at;
+
+    ImGui::PushID(name);
+    bool chosen = row(name, marked, &at);
+    help_is(help, nullptr);
+    ImGui::PopID();
+    return chosen;
+}
+
 // A row of two(): what it is on the left, what it can be in the rest.
 void choice(int which, bool first = false)
 {
@@ -198,32 +333,19 @@ void choice(int which, bool first = false)
     ImGui::PopID();
 }
 
-void box(int which)
-{
-    const char *forced = nv2a_vk_setting_forced(which);
-    bool on = nv2a_vk_setting_is(which) != 0;
-    char t[64];
-
-    ImGui::TableNextColumn();
-    if (ImGui::Checkbox(named(which, forced, t), &on))
-        nv2a_vk_setting_choose(which, on);
-    tip(which, forced);
-}
-
 bool two(const char *name, float left)
 {
     if (!ImGui::BeginTable(name, 2))
         return false;
-    if (left > 0.0f) {
-        ImGui::TableSetupColumn("what", ImGuiTableColumnFlags_WidthFixed, left);
-        ImGui::TableSetupColumn("is", ImGuiTableColumnFlags_WidthStretch);
-    }
+    ImGui::TableSetupColumn("what", ImGuiTableColumnFlags_WidthFixed, left);
+    ImGui::TableSetupColumn("is", ImGuiTableColumnFlags_WidthStretch);
     return true;
 }
 
 bool alpha_test_aa_used(void)
 {
-    return nv2a_vk_samples_is() > 1;
+    return s_draft[NV2A_VK_SET_AA].set ? s_draft[NV2A_VK_SET_AA].value != 0
+                                       : nv2a_vk_samples_is() > 1;
 }
 
 void status(void)
@@ -304,9 +426,50 @@ const int kAdvanced[] = { NV2A_VK_SET_FILTER, NV2A_VK_SET_SHARP_2D, NV2A_VK_SET_
                           NV2A_VK_SET_FLIP_INTERVAL, NV2A_VK_SET_PANEL, NV2A_VK_SET_CAPTURE_FRAMES,
                           NV2A_VK_SET_CAPTURE_EVERY, -1 };
 
+void basic(float left)
+{
+    float wrap = ImGui::GetContentRegionAvail().x, high = 0.0f;
+    bool any = false;
+    int done, count;
+
+    s_help = {};
+    for (int which : kDrafted) {
+        if (which == NV2A_VK_SET_ALPHA_TEST_AA && !alpha_test_aa_used())
+            continue;
+        setting(which, left);
+        if (which == kDrafted[0])
+            ImGui::SetItemDefaultFocus();       // for the keyboard
+        any = any || changed(which);
+        high = ImMax(high, ImGui::CalcTextSize(kText[which].tip, nullptr, false, wrap).y);
+    }
+    ImGui::Separator();
+    if (action("Apply", "Nothing on this tab changes until then.", any))
+        drafts_apply();
+    if (action("Cancel", "Back to what is in use. Closing the menu does it too."))
+        drafts_drop();
+    if (action("Defaults", "This tab's settings as they are with no nv2a.ini, once applied; an "
+                           "environment variable still wins. Fullscreen stays."))
+        for (const int *which = kBasic; *which >= 0; which++)
+            s_draft[*which] = { true, true, nv2a_vk_setting_default_is(*which) };
+    ImGui::Separator();
+
+    // As high as the longest, and a line for the variable: the window stays as it is.
+    ImVec2 at = ImGui::GetCursorPos();
+    if (s_help.text) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(s_help.text);
+        if (s_help.forced)
+            ImGui::TextDisabled("* %s is set, and wins at the next start.", s_help.forced);
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::SetCursorPos(at);
+    ImGui::Dummy(ImVec2(0.0f, high + ImGui::GetTextLineHeightWithSpacing()));
+    if (nv2a_vk_preparing(&done, &count))
+        ImGui::Text("Compiling shaders, %d of %d: the change follows", done, count);
+}
+
 void defaults(const int *which)
 {
-    ImGui::Spacing();
     if (ImGui::Button("Defaults"))
         for (; *which >= 0; which++)
             nv2a_vk_setting_default(*which);
@@ -322,6 +485,7 @@ void defaults(const int *which)
 // The tabs, in the order they are drawn; the bumpers go round them.
 enum { TAB_BASIC, TAB_ADVANCED, TAB_AUDIO, TAB_DSP, TAB_RUMBLE, TABS };
 int s_tab;              // the open one
+bool s_back;            // B: shut the menu after this picture
 int s_tab_to = -1;      // a bumper's, until it is open
 
 void bumpers(void)
@@ -358,6 +522,10 @@ void window(void)
     float em = ImGui::GetFontSize(), left = em * 11.0f, wide = em * 32.0f;
     bool open = true;
 
+    if (s_draft_drop.exchange(false)) {
+        drafts_drop();
+        ImGui::ClosePopupsOverWindow(nullptr, false);   // of when it was shut
+    }
     if (wide > view->Size.x - em)
         wide = view->Size.x - em;
     ImGui::SetNextWindowPos(ImVec2(em, em), ImGuiCond_Once);
@@ -369,26 +537,7 @@ void window(void)
         bumpers();
         if (ImGui::BeginTabBar("tabs")) {
             if (tab("Basic", TAB_BASIC)) {
-                if (two("rows", left)) {
-                    choice(NV2A_VK_SET_SCALE, true);
-                    choice(NV2A_VK_SET_AA);
-                    if (alpha_test_aa_used())
-                        choice(NV2A_VK_SET_ALPHA_TEST_AA);
-                    choice(NV2A_VK_SET_SMOOTH);
-                    choice(NV2A_VK_SET_ANISO);
-                    choice(NV2A_VK_SET_VSYNC);
-                    choice(NV2A_VK_SET_ASPECT);
-                    ImGui::EndTable();
-                }
-                int done, count;
-                if (nv2a_vk_preparing(&done, &count))
-                    ImGui::Text("Compiling shaders, %d of %d: the change follows", done, count);
-                if (two("boxes", 0.0f)) {
-                    box(NV2A_VK_SET_FULLSCREEN);
-                    box(NV2A_VK_SET_WIDESCREEN);
-                    ImGui::EndTable();
-                }
-                defaults(kBasic);
+                basic(left);
                 ImGui::EndTabItem();
             }
             if (tab("Advanced", TAB_ADVANCED)) {
@@ -409,6 +558,7 @@ void window(void)
                     ImGui::EndTable();
                 }
                 capture_status();
+                ImGui::Spacing();
                 defaults(kAdvanced);
                 ImGui::EndTabItem();
             }
@@ -430,11 +580,45 @@ void window(void)
             ImGui::SetNavCursorVisible(true);
     }
     ImGui::End();
-    if (!open)
+    if (!open || s_back)
         nv2a_vk_menu_show(0);
+    s_back = false;
 }
 
-// The pads, as Dear ImGui's own navigation has them: A chooses, B goes back. The
+// Whether B has something to go back from in Dear ImGui (NavUpdateCancelRequest):
+// a held item, the title bar, a part of the window, a list or a question.
+bool inside(void)
+{
+    const ImGuiContext &g = *ImGui::GetCurrentContext();
+    const ImGuiWindow *w = g.NavWindow;
+
+    return g.ActiveId || g.NavLayer != ImGuiNavLayer_Main || g.OpenPopupStack.Size
+        || (w && w != w->RootWindow && w->RootWindowForNav->ParentWindow);
+}
+
+// B: back, else the Basic tab's Cancel if it is open and changed, else the menu is
+// shut. Returns whether it is Dear ImGui's, until it is let go.
+bool back(bool held)
+{
+    static bool was, theirs;
+
+    if (held && !was) {
+        theirs = inside();
+        if (!theirs) {
+            bool any = false;
+            for (int which : kDrafted)
+                any = any || changed(which);
+            if (s_tab == TAB_BASIC && any)
+                drafts_drop();
+            else
+                s_back = true;
+        }
+    }
+    was = held;
+    return held && theirs;
+}
+
+// The pads, as Dear ImGui's own navigation has them: A chooses, B goes back(). The
 // left stick moves too; Dear ImGui would scroll with it, and the window fits.
 void pads(ImGuiIO &io)
 {
@@ -459,7 +643,8 @@ void pads(ImGuiIO &io)
     digital(ImGuiKey_GamepadDpadLeft, XBOX_GAMEPAD_DPAD_LEFT, p.sThumbLX < -kStick);
     digital(ImGuiKey_GamepadDpadRight, XBOX_GAMEPAD_DPAD_RIGHT, p.sThumbLX > kStick);
     analog(ImGuiKey_GamepadFaceDown, XBOX_BUTTON_A);
-    analog(ImGuiKey_GamepadFaceRight, XBOX_BUTTON_B);
+    io.AddKeyEvent(ImGuiKey_GamepadFaceRight,
+                   back(p.bAnalogButtons[XBOX_BUTTON_B] >= XBOX_ANALOG_BUTTON_THRESHOLD));
     analog(ImGuiKey_GamepadFaceLeft, XBOX_BUTTON_X);
     analog(ImGuiKey_GamepadFaceUp, XBOX_BUTTON_Y);
     analog(ImGuiKey_GamepadL1, XBOX_BUTTON_BLACK);      // the bumpers (xinput_device.c)
@@ -538,6 +723,7 @@ void nv2a_vk_menu_show(int on)
         return;
     s_focus = true;             // F1 and Back held both need it
     s_pad_new = true;
+    s_draft_drop = true;
     xbox_InputSetOverlay(on);
     if (!on) {
         nv2a_vk_rumble_closed();

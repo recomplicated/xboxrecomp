@@ -656,8 +656,12 @@ for one run.
   window's thread hands it the messages (`xbox_FramebufferWindowOnInput()`); the
   title sees no key, mouse or pad meanwhile (`xbox_InputSetOverlay()`). The pads
   are polled for it (`xbox_InputMenuPad()`): D-pad or left stick to move, A to
-  choose, B to go back, the bumpers for the tabs.
-  What a setting does is its tooltip; a `*` is an environment variable that is set.
+  choose, the bumpers for the tabs, B to go back: out of a list, then the Basic
+  tab's changes, then the menu. The Basic tab is one
+  column of rows of its own (`setting()`), for a pad: left and right change the
+  row's value, what it is for is below them all, and nothing changes before Apply.
+  Cancel, or closing the menu, drops it.
+  What a setting does is its tooltip on the other tabs; a `*` is an environment variable that is set.
 - **Text** is 14 pixels high whatever the window's size, and more only on displays
   higher than 1440: the menu and the panel cover a part of the picture.
 

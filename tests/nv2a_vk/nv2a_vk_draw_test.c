@@ -6138,6 +6138,8 @@ static void press(unsigned key)
 #define PAD_B    0x002u
 #define PAD_LB   0x010u
 #define PAD_RB   0x020u
+#define PAD_LEFT  (XBOX_GAMEPAD_DPAD_LEFT << 8)
+#define PAD_RIGHT (XBOX_GAMEPAD_DPAD_RIGHT << 8)
 #define PAD_DOWN (XBOX_GAMEPAD_DPAD_DOWN << 8)
 
 static void press_pad(unsigned button)
@@ -6156,6 +6158,18 @@ static void click(int x, int y)
     menu_pictures();
     s_on_input(WM_LBUTTONUP, 0, MAKELPARAM(x, y));
     menu_pictures();
+}
+
+/* The Basic tab's rows are 31 apart from y 122, a line and three below them. */
+#define ROW(n)  (122 + 31 * (n))
+#define APPLY   (ROW(8) + 6)
+#define CANCEL  (ROW(9) + 6)
+static void click_apply(void) { click(100, APPLY); }
+/* And its first row, for the pad. */
+static void first_row(void)
+{
+    press_pad(PAD_RB);
+    press_pad(PAD_LB);
 }
 
 /* On the first setting of the tab that is open. */
@@ -6206,34 +6220,62 @@ static void test_menu(void)
         CHECK(drawn(0, 100, 800, 400) > 10000);
     }
 
-    /* The first setting (Basic's internal resolution), the one after its value. */
+    /* The first setting (Basic's internal resolution), the one after its value:
+     * not before it is applied. A pad is the menu's only with the focus (lost
+     * above): it moves nothing on here. */
     CHECK(nv2a_vk_scale_is() == 1);
     press(VK_RETURN);
-    press(VK_DOWN);
-    press(VK_RETURN);
-    CHECK(nv2a_vk_scale_is() == 2);
-
-    /* The same with a pad, which is the menu's only with the focus (lost
-     * above); B shuts the list and changes nothing. */
     CHECK(s_pad_shut > 0);
     press_pad(PAD_A);
-    press_pad(PAD_DOWN);
-    press_pad(PAD_A);
+    press_pad(PAD_RIGHT);
+    CHECK(nv2a_vk_scale_is() == 1);
+    click_apply();
     CHECK(nv2a_vk_scale_is() == 2);
+
+    /* With the pad, A too goes to the next; eight down is Apply. */
     CHECK(!s_on_input(WM_SETFOCUS, 0, 0));
+    first_row();
     press_pad(PAD_A);
-    press_pad(PAD_DOWN);
-    press_pad(PAD_B);
     CHECK(nv2a_vk_scale_is() == 2);
-    press_pad(PAD_A);
-    press_pad(PAD_DOWN);
+    for (i = 0; i < 8; i++)
+        press_pad(PAD_DOWN);
     press_pad(PAD_A);
     CHECK(nv2a_vk_scale_is() == 3);
-    nv2a_vk_scale(2);
-    menu_pictures();
+    first_row();                                /* and A goes round, past 4 to 1 */
+    press_pad(PAD_A);
+    press_pad(PAD_A);
+    click_apply();
+    CHECK(nv2a_vk_scale_is() == 1);
 
-    /* The bumpers: the next tab, on its first row (how it is scaled); not
-     * from an open list; back; and round the end and back. */
+    /* Left and right on the row, on a pad and on the keyboard, to its ends. */
+    first_row();
+    for (i = 0; i < 4; i++)
+        press_pad(PAD_RIGHT);
+    CHECK(nv2a_vk_scale_is() == 1);
+    click_apply();
+    CHECK(nv2a_vk_scale_is() == 4);
+    first_row();
+    for (i = 0; i < 4; i++)
+        press(VK_LEFT);
+    press(VK_RIGHT);
+    click_apply();
+    CHECK(nv2a_vk_scale_is() == 2);
+
+    /* Dropped by Cancel, and by closing the menu. */
+    first_row();
+    press_pad(PAD_RIGHT);
+    click(100, CANCEL);
+    click_apply();
+    CHECK(nv2a_vk_scale_is() == 2);
+    first_row();
+    press_pad(PAD_RIGHT);
+    CHECK(s_on_input(WM_KEYDOWN, VK_ESCAPE, 0) && s_on_key(VK_F1) && s_input_overlay == 1);
+    menu_pictures();
+    click_apply();
+    CHECK(nv2a_vk_scale_is() == 2);
+
+    /* The bumpers: the next tab, on its first row (how it is scaled, changed at
+     * once); not from an open list; back; and round the end and back. */
     CHECK(nv2a_vk_present_filter_is() == 0);
     press_pad(PAD_RB);
     press_pad(PAD_A);
@@ -6245,24 +6287,48 @@ static void test_menu(void)
     press_pad(PAD_LB);
     press_pad(PAD_LB);
     press_pad(PAD_RB);
-    press_pad(PAD_A);
-    press_pad(PAD_DOWN);
-    press_pad(PAD_A);
+    press_pad(PAD_RIGHT);
+    click_apply();
     CHECK(nv2a_vk_scale_is() == 3 && nv2a_vk_present_filter_is() == 0);
     nv2a_vk_scale(2);
     menu_pictures();
 
-    /* With the mouse, fullscreen's box and nothing beside it, the edge
-     * smoothing's row and the aspect's, then the Advanced tab's performance panel. */
+    /* B: out of a list, then the menu; with a change, that first. */
+    press_pad(PAD_RB);
+    press_pad(PAD_A);
+    press_pad(PAD_B);
+    CHECK(nv2a_vk_menu_open());
+    press_pad(PAD_B);
+    CHECK(!nv2a_vk_menu_open() && s_input_overlay == 0);
+    CHECK(s_on_key(VK_F1));
+    menu_pictures();
+    press_pad(PAD_LB);
+    press_pad(PAD_RIGHT);
+    press_pad(PAD_B);
+    CHECK(nv2a_vk_menu_open());
+    click_apply();
+    CHECK(nv2a_vk_scale_is() == 2);
+    press_pad(PAD_B);
+    CHECK(!nv2a_vk_menu_open() && s_on_key(VK_F1));
+    menu_pictures();
+
+    /* With the mouse, fullscreen's name, the edge smoothing's left arrow (it is at
+     * its first value) and its right one, and the aspect's, then the Advanced
+     * tab's performance panel. */
     CHECK(s_full == 0);
-    click(220, 322);
+    click(60, ROW(6));
     CHECK(s_full == 0);
-    click(41, 322);
+    click_apply();
     CHECK(s_full == 1);
-    pick_next(189);
+    click(250, ROW(2));
+    click_apply();
+    CHECK(nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_OFF);
+    click(570, ROW(2));
+    click_apply();
     CHECK(nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_FXAA);
     nv2a_vk_present_smooth(NV2A_VK_SMOOTH_OFF);
-    pick_next(285);
+    click(570, ROW(5));
+    click_apply();
     CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_4_3 && nv2a_vk_scale_is() == 2);
     click(108, 91);
     pick_next(253);
@@ -6270,18 +6336,15 @@ static void test_menu(void)
     nv2a_vk_panel_set(NV2A_VK_PANEL_OFF);
     click(48, 91);
 
-    /* What a setting is for, by itself after a while: the aspect's, over the
-     * window's background below its row. */
-    CHECK(unlike(300, 300, 430, 304, 500, 302) == 0);
-    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(50, 285));
-    for (i = 0; i < 20; i++) {
-        Sleep(30);
-        clear(0xFF665544u);
-        flip();
-    }
-    nv2a_vk_wait();
-    WAIT_FOR(unlike(300, 300, 430, 304, 500, 302) > 400);
-    CHECK(unlike(300, 300, 430, 304, 500, 302) > 400);
+    /* What a row is for, below them all while the mouse is on it: the aspect's. */
+    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(790, 800));
+    menu_pictures();
+    WAIT_FOR(unlike(300, 462, 430, 478, 500, 470) == 0);
+    CHECK(unlike(300, 462, 430, 478, 500, 470) == 0);
+    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(50, ROW(5)));
+    menu_pictures();
+    WAIT_FOR(unlike(300, 462, 430, 478, 500, 470) > 100);
+    CHECK(unlike(300, 462, 430, 478, 500, 470) > 100);
 
     CHECK(s_on_input(WM_KEYDOWN, VK_ESCAPE, 0) && s_input_overlay == 0);
     CHECK(!s_on_input(WM_KEYDOWN, VK_ESCAPE, 0));
