@@ -2616,9 +2616,14 @@ static void surface_fill_guest(Surface *s, const VkRect2D *r, uint32_t v)
 /* Whether what is drawn with a depth buffer of this size has several samples:
  * not a texture's, which is square or small, nor what the title gives several
  * samples itself. */
+static int takes_samples(const Nv2aTarget *t, uint32_t w, uint32_t h)
+{
+    return w >= 320 && h >= 200 && w != h && t->aa_sx * t->aa_sy == 1;
+}
+
 static uint32_t samples_for(const Nv2aTarget *t, uint32_t w, uint32_t h)
 {
-    return w >= 320 && h >= 200 && w != h && t->aa_sx * t->aa_sy == 1 ? g.samples : 1;
+    return takes_samples(t, w, h) ? g.samples : 1;
 }
 
 static int zeta_image(Zeta *z, uint32_t samples, uint32_t w, uint32_t h)
@@ -4363,8 +4368,8 @@ static int specialized_start(void)
     return running;
 }
 
-/* 0: not compiled yet. */
-static VkPipeline specialized_for(uint64_t k, const GpuDraw *d, int wait)
+/* Queued if it is new; none: no room or no threads. */
+static Specialized *specialized_find(uint64_t k, const GpuDraw *d, int wait)
 {
     uint32_t w[SPECIALIZED_WORDS], i, n;
     uint64_t hash = k;
@@ -4386,11 +4391,11 @@ static VkPipeline specialized_for(uint64_t k, const GpuDraw *d, int wait)
     }
     if (n == MAX_SPECIALIZED) {
         say_once(18, "too many pipelines of a state's own", MAX_SPECIALIZED);
-        return VK_NULL_HANDLE;
+        return NULL;
     }
     if (!s->hash) {
         if (!wait && !specialized_start())
-            return VK_NULL_HANDLE;
+            return NULL;
         s->hash = hash;
         s->key = k;
         memcpy(s->words, w, sizeof w);
@@ -4406,6 +4411,16 @@ static VkPipeline specialized_for(uint64_t k, const GpuDraw *d, int wait)
             ReleaseSemaphore(s_specialized_ready, 1, NULL);
         }
     }
+    return s;
+}
+
+/* 0: not compiled yet. */
+static VkPipeline specialized_for(uint64_t k, const GpuDraw *d, int wait)
+{
+    Specialized *s = specialized_find(k, d, wait);
+
+    if (!s)
+        return VK_NULL_HANDLE;
     while (wait && s->state == SPECIALIZED_DUE)
         Sleep(1);
     if (s->state == SPECIALIZED_FAILED)
@@ -4674,6 +4689,35 @@ static void prepare_collect(void)
     s_prepare.busy = 0;
     if (specialized_start())            /* they save the cache */
         InterlockedExchange(&s_cache_new, 1);
+}
+
+/* Another quality asked for, until it is drawn: the pipelines the title's frames would
+ * draw with in it (next_draw). Once they are all there, the change stops nothing. */
+#define NEXT_KEYS 256u
+static struct {
+    int on;                             /* its own general pipelines are there */
+    Quality q;
+    uint64_t key[NEXT_KEYS];            /* general ones the frames need beside those */
+    uint32_t count;
+    uint32_t due;                       /* draws of this frame still without their own */
+    uint32_t quiet;                     /* frames without any such */
+    double since;
+} s_next;
+
+static void next_pipeline(uint64_t k, const GpuDraw *d)
+{
+    Specialized *s = s_shader_compile ? specialized_find(k, d, 0) : NULL;
+    uint32_t i;
+
+    if (s && s->state == SPECIALIZED_DUE)
+        s_next.due++;
+    if (any_is_there(k))
+        return;
+    for (i = 0; i < s_next.count; i++)
+        if (s_next.key[i] == k)
+            return;
+    if (s_next.count < NEXT_KEYS)
+        s_next.key[s_next.count++] = k;
 }
 
 int nv2a_vk_preparing(int *done, int *count)
@@ -5697,6 +5741,11 @@ static void batch_state(const Nv2aRawBatch *b)
     dyn_u32(DS_SREF, &g.dyn.sref, r->stencil_ref & 0xFF);
 }
 
+static void flag_samples(GpuDraw *d, uint32_t samples)
+{
+    d->flags = (d->flags & ~(3u << 12)) | log2_of(samples) << 12;
+}
+
 static void surface_state(GpuDraw *d, const Nv2aTarget *t)
 {
     Nv2aVkDepth z = depth_of(t, NULL);
@@ -5705,8 +5754,7 @@ static void surface_state(GpuDraw *d, const Nv2aTarget *t)
         d->flags |= 8;
     if (g.scale > 1)
         d->flags |= g.scale << 16;
-    if (g.many)
-        d->flags |= log2_of(g.samples) << 12;
+    flag_samples(d, g.many ? g.samples : 1);
     d->surface[0] = 2.0f / (float)g.surf->w;
     d->surface[1] = 2.0f / (float)g.surf->h;
     d->surface[2] = (float)(1.0 / nv2a_vk_depth_most(&z));
@@ -5939,7 +5987,17 @@ typedef struct {
     int reciprocal;     /* drawn as 1 over the title's depth (w-buffers) */
 } DrawDepth;
 
-static DrawDepth depth_state(const Nv2aRawBatch *b, const uint32_t fill[2], GpuDraw *d)
+/* What chooses a batch's shaders beside the batch: as it is drawn now, or will be with
+ * another quality. */
+typedef struct {
+    Quality q;
+    int many;                   /* several samples */
+    const Zeta *zeta;           /* the depth buffer, if it has as many */
+    int ahead;                  /* only to compile for */
+} DrawnAs;
+
+static DrawDepth depth_state(const Nv2aRawBatch *b, const uint32_t fill[2], const DrawnAs *as,
+                             GpuDraw *d)
 {
     DrawDepth z = { ((b->regs[0x1D78 / 4] >> 4) & 0xF) == 1, 0, 0 };
     uint32_t i;
@@ -5950,7 +6008,7 @@ static DrawDepth depth_state(const Nv2aRawBatch *b, const uint32_t fill[2], GpuD
     if (z.replace && z.clamp)
         d->flags |= 2048;
     z.reciprocal = by_w(b->regs)
-                   || (zeta_used() && zeta_used()->reciprocal && in_depth(b->state));
+                   || (as->zeta && as->zeta->reciprocal && in_depth(b->state));
     if (!z.reciprocal)
         return z;
     d->flags |= FLAG_RECIPROCAL;
@@ -5963,20 +6021,20 @@ static DrawDepth depth_state(const Nv2aRawBatch *b, const uint32_t fill[2], GpuD
     }
     if (b->regs[offset_on[fill[0]] / 4] & 1)
         d->offset = as_float(b->regs[0x0388 / 4]);
-    if (zeta_used() && !zeta_used()->reciprocal)            /* no depths to replace */
+    if (as->zeta && !as->zeta->reciprocal)                  /* no depths to replace */
         d->flags &= ~FLAG_RECIPROCAL;
     return z;
 }
 
 /* The key's depth shaders: 1 over the depth, the exact depth or neither. */
 static uint64_t depth_key(const Nv2aRawBatch *b, uint32_t topo, const uint32_t fill[2],
-                          const DrawDepth *z, GpuDraw *d)
+                          const DrawDepth *z, const DrawnAs *as, GpuDraw *d)
 {
     uint32_t front = b->regs[offset_on[fill[0]] / 4] & 1;
     uint32_t back = b->regs[offset_on[fill[1]] / 4] & 1;
     uint64_t key = z->replace ? KEY_DEPTH_REPLACE : 0;
 
-    if (s_now.exact && !g.has_exact_depth)
+    if (as->q.exact && !g.has_exact_depth)
         say_once(21, "the card has no double or barycentrics: no exact depth", 0);
     if (z->reciprocal)
         return key | KEY_RECIPROCAL;
@@ -5984,7 +6042,7 @@ static uint64_t depth_key(const Nv2aRawBatch *b, uint32_t topo, const uint32_t f
      * batch.frag adds a polygon offset itself, in steps of a fixed-point depth:
      * not on float depths, nor when only one side is offset. With no depth buffer
      * nothing keeps the depth. */
-    if (!s_now.exact || !g.has_exact_depth || !zeta_used() || topo != TOPO_TRIANGLES
+    if (!as->q.exact || !g.has_exact_depth || !as->zeta || topo != TOPO_TRIANGLES
         || front != back || (front && depth_is_float(b->regs)))
         return key;
     if (front) {
@@ -5995,21 +6053,21 @@ static uint64_t depth_key(const Nv2aRawBatch *b, uint32_t topo, const uint32_t f
 }
 
 /* The key's samples: each shaded, and alpha as coverage; and the logic op. */
-static uint64_t output_key(const Nv2aRawBatch *b, uint32_t topo, int replace, GpuDraw *d,
-                           uint64_t key)
+static uint64_t output_key(const Nv2aRawBatch *b, uint32_t topo, int replace,
+                           const DrawnAs *as, GpuDraw *d, uint64_t key)
 {
     if (g.surf == &s_nothing)
         key |= KEY_NOTHING;
-    if (g.many)
-        key |= (uint64_t)log2_of(g.samples) << KEY_SAMPLES;
-    if (g.many && s_now.each && !g.each_frag)
-        say_once(16, "the card shades no samples: MSAA", g.samples);
-    if (g.many && s_now.each && g.each_frag)
+    if (as->many)
+        key |= (uint64_t)log2_of(as->q.samples) << KEY_SAMPLES;
+    if (as->many && as->q.each && !g.each_frag)
+        say_once(16, "the card shades no samples: MSAA", as->q.samples);
+    if (as->many && as->q.each && g.each_frag)
         key |= KEY_EACH;
-    if (g.many && !replace && topo == TOPO_TRIANGLES && !b->state->blend_enable
+    if (as->many && !replace && topo == TOPO_TRIANGLES && !b->state->blend_enable
         && (d->alpha_func == 0x201 || d->alpha_func == 0x203 || d->alpha_func == 0x204
             || d->alpha_func == 0x206)) {
-        LONG how = s_now.alpha;
+        LONG how = as->q.alpha;
 
         if (how == NV2A_VK_ALPHA_TEST_AA_PIXEL) /* all of it once for a pixel */
             key &= ~KEY_EACH;
@@ -6147,12 +6205,12 @@ static uint32_t surface_before(const VkRect2D *part)
  * may be drawn twice from the one copy; and without dithering, whose pattern is not
  * known. */
 static uint64_t fade(const Nv2aRawBatch *b, GpuDraw *d, uint64_t key, uint32_t topo,
-                     const uint32_t fill[2], const VkRect2D *scissor)
+                     const uint32_t fill[2], const VkRect2D *scissor, const DrawnAs *as)
 {
     const Nv2aRenderState *r = b->state;
     uint32_t by, c = r->blend_color;
 
-    if (!g.fades || (g.surf->cls != C_565 && g.surf->cls != C_1555) || g.many
+    if (!g.fades || (g.surf->cls != C_565 && g.surf->cls != C_1555) || as->many
         || !r->blend_enable || r->blend_src != 1 || r->blend_eq != 0x8006
         || r->blend_dst < 0x8001 || r->blend_dst > 0x8004 || b->index_count > 4
         || topo != TOPO_TRIANGLES || fill[0] != VK_POLYGON_MODE_FILL
@@ -6162,7 +6220,7 @@ static uint64_t fade(const Nv2aRawBatch *b, GpuDraw *d, uint64_t key, uint32_t t
     by = r->blend_dst >= 0x8003 ? (c >> 24) * 0x010101u : c & 0xFFFFFFu;
     if (r->blend_dst == 0x8002 || r->blend_dst == 0x8004)
         by ^= 0xFFFFFFu;
-    d->fade_image = surface_before(scissor);
+    d->fade_image = as->ahead ? 0 : surface_before(scissor);
     if (d->fade_image == UINT32_MAX) {
         d->fade_image = 0;
         return key;
@@ -6172,6 +6230,58 @@ static uint64_t fade(const Nv2aRawBatch *b, GpuDraw *d, uint64_t key, uint32_t t
     return key & ~KEYS_BLENDED;
 }
 
+static int draws_lines(uint32_t topo, const uint32_t fill[2])
+{
+    return topo == TOPO_LINES || fill[0] == VK_POLYGON_MODE_LINE || fill[1] == VK_POLYGON_MODE_LINE;
+}
+
+/* The batch's pipeline, but for how its triangles fill, and what that takes of `d`.
+ * `gpu`: draw_vertices()'. */
+static uint64_t draw_key(const Nv2aRawBatch *b, int gpu, uint32_t topo, const uint32_t fill[2],
+                         const VkRect2D *scissor, const DrawnAs *as, GpuDraw *d)
+{
+    const Nv2aRenderState *r = b->state;
+    DrawDepth z = depth_state(b, fill, as, d);
+    uint64_t key = pipeline_key(topo, write_mask(r->color_mask), r->blend_enable != 0,
+                                r->blend_src, r->blend_dst, r->blend_eq, as->zeta != NULL,
+                                z.clamp, gpu, g.surf->cls,
+                                topo == TOPO_TRIANGLES && (b->regs[0x17C4 / 4] & 1));
+
+    if (gpu == 2)
+        key |= KEY_FIXED;
+    key |= depth_key(b, topo, fill, &z, as, d);
+    key = output_key(b, topo, z.replace, as, d, key);
+    key = fade(b, d, key, topo, fill, scissor, as);
+    /* SET_LINE_SMOOTH_ENABLE: the part of a pixel that is covered scales its
+     * alpha, as in OpenGL and in nxdk_pgraph_tests' Smoothing_control, from
+     * the hardware. Not with SET_ANTI_ALIASING_CONTROL's bit 0. */
+    if (draws_lines(topo, fill) && g.has_smooth_lines && (b->regs[0x0320 / 4] & 1)
+        && !(b->regs[0x1D7C / 4] & 1))
+        key |= KEY_SMOOTH;
+    return key;
+}
+
+/* The batch as the quality asked for will draw it, for next_pipeline(). What is in
+ * neither depth nor several samples now keeps its pixels, as choose_many() starts. */
+static void next_draw(const Nv2aRawBatch *b, int gpu, uint32_t topo, const uint32_t fill[2],
+                      const VkRect2D *scissor, GpuDraw d)
+{
+    DrawnAs as = { s_next.q, 0, g.zeta, 1 };
+    uint64_t key;
+
+    if (g.zeta && as.q.samples > 1 && !g.zeta->alone
+        && takes_samples(b->target, g.zeta->w, g.zeta->h)) {
+        as.many = in_depth(b->state) || g.surf == &s_nothing;
+        if (!as.many)
+            as.zeta = NULL;
+    }
+    flag_samples(&d, as.many ? as.q.samples : 1);       /* not those it is drawn with now */
+    key = draw_key(b, gpu, topo, fill, scissor, &as, &d);
+    next_pipeline(key | (uint64_t)fill[0] << KEY_FILL, &d);
+    if (fill[1] != fill[0])
+        next_pipeline(key | (uint64_t)fill[1] << KEY_FILL, &d);
+}
+
 static int draw(const Nv2aRawBatch *b)
 {
     const Nv2aRenderState *r = b->state;
@@ -6179,7 +6289,7 @@ static int draw(const Nv2aRawBatch *b)
     VkRect2D scissor;
     uint32_t n = b->index_count, indices, topo, i, vertex, fill[2], sides;
     static Nv2aVkVertices plan;
-    DrawDepth z;
+    DrawnAs as;
     uint64_t key;
     int gpu, part;
 
@@ -6203,26 +6313,18 @@ static int draw(const Nv2aRawBatch *b)
         return 1;
     zeta_for_batch(b);
     fill_draw(&d, b);
-    z = depth_state(b, fill, &d);
-    key = pipeline_key(topo, write_mask(r->color_mask), r->blend_enable != 0, r->blend_src,
-                       r->blend_dst, r->blend_eq, zeta_used() != NULL,
-                       z.clamp, gpu, g.surf->cls,
-                       topo == TOPO_TRIANGLES && (b->regs[0x17C4 / 4] & 1));
-    if (gpu == 2)
-        key |= KEY_FIXED;
-    key |= depth_key(b, topo, fill, &z, &d);
-    key = output_key(b, topo, z.replace, &d, key);
-    key = fade(b, &d, key, topo, fill, &scissor);
+    if (s_next.on && !s_prepare.busy)
+        next_draw(b, gpu, topo, fill, &scissor, d);
+    as.q = s_now;
+    as.q.samples = g.samples;
+    as.many = g.many;
+    as.zeta = zeta_used();
+    as.ahead = 0;
+    key = draw_key(b, gpu, topo, fill, &scissor, &as, &d);
     draw_open(b, &plan, indices, fill);
     batch_state(b);
-    if (topo == TOPO_LINES || fill[0] == VK_POLYGON_MODE_LINE || fill[1] == VK_POLYGON_MODE_LINE) {
+    if (draws_lines(topo, fill))
         vkCmdSetLineWidth(g.cmd, line_width(b));
-        /* SET_LINE_SMOOTH_ENABLE: the part of a pixel that is covered scales its
-         * alpha, as in OpenGL and in nxdk_pgraph_tests' Smoothing_control, from
-         * the hardware. Not with SET_ANTI_ALIASING_CONTROL's bit 0. */
-        if (g.has_smooth_lines && (b->regs[0x0320 / 4] & 1) && !(b->regs[0x1D7C / 4] & 1))
-            key |= KEY_SMOOTH;
-    }
     if (!draw_upload(b, gpu, &plan, part, &vertex))
         return 1;
     sides = fill[0] != fill[1] ? 2 : 1;             /* back faces after front ones */
@@ -6331,6 +6433,7 @@ static int clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aRawCl
         float x1 = x0 + (float)cr.rect.extent.width, y1 = y0 + (float)cr.rect.extent.height;
         uint32_t mask = (color & 0x10 ? 1u : 0u) | (color & 0x20 ? 2u : 0u)
                       | (color & 0x40 ? 4u : 0u) | (color & 0x80 ? 8u : 0u), i;
+        uint64_t key;
         GpuDraw d;
 
         if (!scratch(4))
@@ -6352,10 +6455,18 @@ static int clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aRawCl
         begin_rendering();
         count_end();
         fixed_state();
-        if (submit(&d, 4, UINT32_MAX, 6, pipeline_key(TOPO_TRIANGLES, mask, 0, 0, 0, 0,
-                                             zeta_used() != NULL, 0, 0, g.surf->cls, 0)
-                                | (uint64_t)(g.many ? log2_of(g.samples) : 0) << KEY_SAMPLES,
-                   &cr.rect)) {
+        key = pipeline_key(TOPO_TRIANGLES, mask, 0, 0, 0, 0, zeta_used() != NULL, 0, 0,
+                           g.surf->cls, 0);
+        if (s_next.on && !s_prepare.busy) {     /* it keeps its pixels */
+            uint32_t samples = g.many ? s_next.q.samples : 1;
+            GpuDraw next = d;
+
+            flag_samples(&next, samples);
+            next_pipeline(key | (uint64_t)log2_of(samples) << KEY_SAMPLES, &next);
+        }
+        if (g.many)
+            key |= (uint64_t)log2_of(g.samples) << KEY_SAMPLES;
+        if (submit(&d, 4, UINT32_MAX, 6, key, &cr.rect)) {
             surface_drawn(g.surf);
             surface_changed(g.surf);
         }
@@ -6672,24 +6783,69 @@ static int quality_same(const Quality *a, const Quality *b)
         && a->exact == b->exact;
 }
 
-/* Once a flip, where shaders are compiled ahead: another quality is drawn when its
- * own are there, and until then the one before. */
-static void quality_follow(void)
+int nv2a_vk_quality_drawn(void)
 {
     Quality want = quality_wanted();
 
+    return quality_same(&want, &s_now);
+}
+
+/* A scene can draw something only every few frames; and one that goes on changing
+ * must not put the change off for good: the general pipelines are there. */
+#define NEXT_QUIET 15u                  /* frames */
+#define NEXT_MOST_MS 30000.0
+
+/* Once a flip, where shaders are compiled ahead: another quality is drawn when its
+ * general pipelines are there, and those the frames at hand draw with, until then the
+ * one before. */
+static void quality_follow(void)
+{
+    Quality want = quality_wanted();
+    uint32_t i;
+    int late;
+
     prepare_collect();
-    if (s_prepare.busy || quality_same(&want, &s_now))
+    if (s_prepare.busy) {
+        if (!quality_same(&want, &s_prepare.q) && !quality_same(&s_now, &s_prepare.q)) {
+            InterlockedExchange(&s_prepare.taken, (LONG)s_prepare.count);   /* no more */
+            s_next.on = 0;
+            s_prepare.q = s_now;
+        }
         return;
-    if (quality_same(&want, &s_prepare.q)) {
-        s_now = want;
-        fprintf(stderr, "[NV2A-VK] %u samples%s from here on: shaders compiled\n", want.samples,
-                want.each ? ", each shaded" : "");
-    } else {
+    }
+    if (quality_same(&want, &s_now)) {
+        s_next.on = 0;
+        return;
+    }
+    if (!s_next.on || !quality_same(&want, &s_next.q)) {
+        memset(&s_next, 0, sizeof s_next);
+        s_next.on = 1;
+        s_next.q = want;
         s_prepare.count = 0;
         prepare_list(&want);
         prepare_start(&want, 1);
+        return;
     }
+    if (s_next.since == 0.0)
+        s_next.since = now_ms();
+    late = now_ms() - s_next.since > NEXT_MOST_MS;
+    if (s_next.count && !late) {
+        s_prepare.count = 0;
+        for (i = 0; i < s_next.count; i++)
+            prepare_add(s_next.key[i]);
+        prepare_start(&want, 1);
+        s_next.count = s_next.due = s_next.quiet = 0;
+        return;
+    }
+    s_next.quiet = s_next.due ? 0 : s_next.quiet + 1;
+    if (s_next.quiet >= NEXT_QUIET || late) {
+        s_now = want;
+        s_next.on = 0;
+        fprintf(stderr, "[NV2A-VK] %u samples%s%s from here on: shaders compiled%s\n",
+                want.samples, want.each ? ", each shaded" : "",
+                want.exact ? ", exact depth" : "", late ? ", but for some of the scene's" : "");
+    }
+    s_next.due = 0;
 }
 
 /* Before the title starts. */

@@ -6998,11 +6998,58 @@ static int no_vulkan_main(void)
     return 0;
 }
 
-/* A title's run: the general pipelines are there before it starts, and another
- * antialiasing is drawn only once its own are; the last one asked for wins. */
+/* Flips, each after `frame`, until the quality asked for is drawn or for a minute. */
+static int until_drawn(void (*frame)(void))
+{
+    int done, count, i, compiled = 0;
+
+    for (i = 0; i < 6000; i++) {
+        if (frame)
+            frame();
+        flip();
+        compiled |= nv2a_vk_preparing(&done, &count) && count;
+        if (nv2a_vk_quality_drawn())
+            return compiled;
+        Sleep(10);
+    }
+    CHECK(!"drawn within a minute");
+    return compiled;
+}
+
+/* In depth, its alpha tested, then blended: states no other test leaves. */
+static void next_scene(void)
+{
+    clear(0xFF000000u);
+    method(0x030C, 1);
+    method(0x0300, 1);
+    method(0x033C, 0x204);
+    method(0x0340, 0x21);
+    rect(0, 0, 10, 10, 0x80FF8040u);
+    method(0x0300, 0);
+    method(0x0304, 1);
+    method(0x0344, 0x302);
+    method(0x0348, 0x303);
+    rect(20, 0, 30, 10, 0x80FF8040u);
+    method(0x0304, 0);
+    method(0x030C, 0);
+}
+
+/* The same where several samples are kept (takes_samples()). */
+static void next_scene_many(void)
+{
+    many_surface();
+    depths(1);
+    next_scene();
+    depths(0);
+}
+
+/* A title's run: the general pipelines are there before it starts; another quality is
+ * drawn only once its own are there and the scene's, so that no draw waits for one; the
+ * last one asked for wins. */
 static int prepare_main(void)
 {
-    int done = 0, count = 0, i, waited = 0;
+    int done = 0, count = 0;
+    Nv2aVkStats was, st;
 
     if (!memory_init())
         return 2;
@@ -7012,20 +7059,35 @@ static int prepare_main(void)
     }
     nv2a_vk_init_from_env();
     CHECK(!nv2a_vk_preparing(&done, &count) && count > 0 && done == count);
+    setup();
+    next_scene();
+    flip();
+    nv2a_vk_samples(8);                         /* changed again before it is there */
+    flip();
     nv2a_vk_samples(2);
-    nv2a_vk_alpha_test_aa(NV2A_VK_ALPHA_TEST_AA_SAMPLE);        /* compiled behind it */
-    nv2a_vk_exact_depth(!nv2a_vk_exact_depth_is());
-    for (i = 0; i < 6000; i++) {
-        flip();
-        if (nv2a_vk_preparing(&done, &count)) {
-            CHECK(nv2a_vk_compiling(&done, &count) && count > 0);
-            waited++;
-        }
-        else if (i > 10)
-            break;
-        Sleep(10);
-    }
-    CHECK(waited && done == count);
+    CHECK(until_drawn(next_scene));
+    nv2a_vk_exact_depth(1);
+    nv2a_vk_stats(&was);
+    CHECK(until_drawn(next_scene) || !nv2a_vk_exact_depth_can());
+    nv2a_vk_stats(&st);
+    CHECK(st.waits == was.waits);
+    was = st;
+    next_scene();                               /* the first frame with it */
+    flip();
+    nv2a_vk_stats(&st);
+    CHECK(st.waits == was.waits && st.draws - was.draws == 2);
+    CHECK(st.specialized_draws - was.specialized_draws == 2);
+    nv2a_vk_exact_depth(0);                     /* there already */
+    CHECK(!until_drawn(next_scene));
+    nv2a_vk_samples(4);                         /* a state's own are for as many samples */
+    until_drawn(next_scene_many);
+    nv2a_vk_stats(&was);
+    next_scene_many();
+    flip();
+    nv2a_vk_stats(&st);
+    CHECK(st.specialized_pipelines + st.specialized_due
+          == was.specialized_pipelines + was.specialized_due);
+    CHECK(st.specialized_draws - was.specialized_draws == 2);
     if (!s_fail)
         puts("NV2A Vulkan pipelines compiled ahead: ok");
     return s_fail;

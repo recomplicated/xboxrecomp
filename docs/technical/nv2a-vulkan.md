@@ -141,8 +141,10 @@ each is compiled before its first draw, to compare.
   the exact depth too (2026-12-16). 20 other states of blending, surface, topology and
   depth buffer then took it 11 ms at most. `RECOMP_NV2A_VK_PREPARE=0` turns it off.
 - A change of antialiasing, alpha test or exact depth is compiled behind the title, on
-  half the logical processors at the lowest priority, so that a small PC stays playable,
-  and drawn once it is there.
+  half the logical processors at the lowest priority, so that a small PC stays playable.
+  Then the title's draws are looked up as the new setting will draw them (`next_draw()`),
+  and what they lack is compiled, their own pipelines too. The change is drawn once
+  15 frames lack nothing, or after 30 s of a scene that never settles.
 - What is missing all the same the title waits for, as a draw left out can spoil a picture
   it uses for long: `[NV2A-VK] the title waited` says which pipeline and how long.
 - While anything is compiled behind a title's run for longer than 0.3 s, the window

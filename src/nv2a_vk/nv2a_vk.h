@@ -117,10 +117,13 @@ typedef enum {
 void nv2a_vk_shader_compile(Nv2aVkShaderCompile how);
 
 /* Whether the shaders that draw until then are being compiled, how many of how many: in
- * a title's run, before it starts for every antialiasing, and after the alpha test's or
- * the exact depth is changed, which is drawn once they are there (RECOMP_NV2A_VK_PREPARE=0: each
- * at its first draw, as in tools). Any thread. */
+ * a title's run, before it starts, and after the antialiasing, the alpha test's or the
+ * exact depth is changed (RECOMP_NV2A_VK_PREPARE=0: each at its first draw, as in tools).
+ * Any thread. */
 int nv2a_vk_preparing(int *done, int *count);
+/* Whether those settings are drawn as asked for: in a title's run a change waits for its
+ * shaders, those of the title's scene too. Any thread. */
+int nv2a_vk_quality_drawn(void);
 /* Whether any pipeline is being compiled behind a title's run: those, or (*count 0)
  * ones with the title's state. 0 in tools. Any thread. */
 int nv2a_vk_compiling(int *done, int *count);
