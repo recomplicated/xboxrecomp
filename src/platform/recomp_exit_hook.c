@@ -1,23 +1,32 @@
 /*
- * recomp_exit_hook.c - the hook a window runs before ExitProcess
+ * recomp_exit_hook.c - the hooks a window runs before ExitProcess
  * (recomp_exit_hook.h).
  */
 #include "recomp_exit_hook.h"
 
 #include <stddef.h>
 
-/* Set by whichever thread notes the first miss, read by the window thread:
- * an aligned pointer store, so the reader sees the old or the new hook. */
-static recomp_exit_hook_fn volatile s_hook;
+#define HOOKS 4
 
-void recomp_exit_hook_set(recomp_exit_hook_fn fn)
+/* Read by the window's thread: an aligned pointer store, so it sees a hook or
+ * none. */
+static recomp_exit_hook_fn volatile s_hooks[HOOKS];
+
+void recomp_exit_hook_add(recomp_exit_hook_fn fn)
 {
-    s_hook = fn;
+    int i;
+
+    for (i = 0; i < HOOKS; i++)
+        if (s_hooks[i] == NULL) {
+            s_hooks[i] = fn;
+            return;
+        }
 }
 
 void recomp_exit_hook_run(const char *why)
 {
-    recomp_exit_hook_fn fn = s_hook;
-    if (fn != NULL)
-        fn(why);
+    int i;
+
+    for (i = 0; i < HOOKS && s_hooks[i] != NULL; i++)
+        s_hooks[i](why);
 }

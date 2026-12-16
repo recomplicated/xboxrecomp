@@ -29,6 +29,7 @@
 #include "guest_vmem.h"
 #include "guest_guard.h"
 #include "kernel_missing.h"
+#include "recomp_exit_hook.h"
 #include "xbox_memory_layout.h"
 #include "vblank_rate.h"
 #include "nv2a_perf.h"
@@ -2011,6 +2012,7 @@ static void bridge_HalReturnToFirmware(void)
     /* The missing-file summary, for the same reason. On POSIX ExitProcess is
      * exit() and atexit runs after all; the summary prints once either way. */
     xbox_missing_summary("firmware");
+    recomp_exit_hook_run("firmware");         /* before a relaunched title starts */
 
     /* A reboot into the title's own XBE (Xbox Unreal Engine loads each level
      * this way): save the launch data page, restart this executable with
