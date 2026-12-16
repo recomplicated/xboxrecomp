@@ -3965,6 +3965,8 @@ enum { TOPO_TRIANGLES, TOPO_LINES, TOPO_POINTS };
 #define KEY_RECIPROCAL (1ull << 44)             /* the depths drawn are 1 over the title's */
 #define KEY_FIXED  (1ull << 45)                 /* with KEY_PROGRAM: fixed.vert, not program.vert */
 #define KEY_EXACT  (1ull << 46)                 /* the shaders with the exact depth */
+#define KEYS_BLENDED (KEY_BLEND | 0x3Full << KEY_BLEND_SRC | 0x3Full << KEY_BLEND_DST \
+                      | 7ull << KEY_BLEND_OP)
 static uint64_t pipeline_key(uint32_t topo, uint32_t mask, int blend, uint32_t src,
                              uint32_t dst, uint32_t eq, int zeta, int depth_clamp,
                              int program, uint32_t cls, int two_sided)
@@ -5923,9 +5925,10 @@ static uint64_t depth_key(const Nv2aRawBatch *b, uint32_t topo, const uint32_t f
         return key | KEY_RECIPROCAL;
     /* Vulkan's depth bias is lost with the depth the fragment shader writes, so
      * batch.frag adds a polygon offset itself, in steps of a fixed-point depth:
-     * not on float depths, nor when only one side is offset. */
-    if (!s_now.exact || !g.has_exact_depth || topo != TOPO_TRIANGLES || front != back
-        || (front && depth_is_float(b->regs)))
+     * not on float depths, nor when only one side is offset. With no depth buffer
+     * nothing keeps the depth. */
+    if (!s_now.exact || !g.has_exact_depth || !zeta_used() || topo != TOPO_TRIANGLES
+        || front != back || (front && depth_is_float(b->regs)))
         return key;
     if (front) {
         d->offset = as_float(b->regs[0x0388 / 4]);           /* _BIAS: units */
@@ -5967,6 +5970,11 @@ static uint64_t output_key(const Nv2aRawBatch *b, uint32_t topo, int replace, Gp
         else
             say_once(8, "logic op ignored", b->regs[0x17C0 / 4]);
     }
+    /* Nothing is written: how it would blend is no other pipeline. */
+    if (key & KEY_NOTHING)
+        key &= ~(0xFull << KEY_MASK);
+    if (!(key >> KEY_MASK & 0xF))
+        key &= ~KEYS_BLENDED;
     return key;
 }
 
@@ -6104,8 +6112,7 @@ static uint64_t fade(const Nv2aRawBatch *b, GpuDraw *d, uint64_t key, uint32_t t
     }
     d->fade_by = by | (g.surf->cls == C_565 ? 1u << 24 : 0u);
     d->flags |= FLAG_FADED;
-    return key & ~(KEY_BLEND | 0x3Full << KEY_BLEND_SRC | 0x3Full << KEY_BLEND_DST
-                   | 7ull << KEY_BLEND_OP);
+    return key & ~KEYS_BLENDED;
 }
 
 static int draw(const Nv2aRawBatch *b)
