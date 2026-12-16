@@ -2062,8 +2062,18 @@ static void bridge_HalReturnToFirmware(void)
                     SetEnvironmentVariableA("RECOMP_SAVED_DATA",
                                             kept ? saved : NULL);
                 }
+                /* Shown as this one was: without the focus, if so started. */
                 memset(&si, 0, sizeof si);
-                si.cb = sizeof si;
+                GetStartupInfoW(&si);
+                {
+                    const DWORD show = si.dwFlags & STARTF_USESHOWWINDOW;
+                    const WORD mode = si.wShowWindow;
+
+                    memset(&si, 0, sizeof si);
+                    si.cb = sizeof si;
+                    si.dwFlags = show;
+                    si.wShowWindow = show ? mode : 0;
+                }
                 ok = CreateProcessW(NULL, GetCommandLineW(), NULL, NULL, TRUE,
                                     0, NULL, NULL, &si, &pi);
                 if (ok) {
