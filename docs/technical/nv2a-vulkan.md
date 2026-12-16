@@ -133,13 +133,18 @@ each is compiled before its first draw, to compare.
   with the picture stopped: the fragment's program, again for each set of colour
   channels it writes (all, no alpha, only alpha). With any of those compiled, 15 other
   states took 12 to 160 ms. Unoptimised it is 1.6 to 1.8 s, so they are made so.
-- Those few programs are the same for any title: a title's run compiles them on every
-  core before it starts, for every antialiasing, with a window that says so
-  (`nv2a_vk_progress.c`): once about 26 s on an RX 480 with an i7-4790. What is
-  missing after that (the window was closed; another alpha test or exact depth) is
-  compiled behind the title, on half the logical processors at the lowest priority, so that
-  a small PC stays playable, and the change is drawn once it is there.
-  `RECOMP_NV2A_VK_PREPARE=0` turns it off.
+- Those few programs are the same for any title, so a title's run compiles them on every
+  core before it starts, with a window that says so (`nv2a_vk_progress.c`): those the
+  settings can draw with, each vertex shader with each fragment shader
+  (`prepare_list()`, checked by the `nv2a-vk-listed` tests). With the driver's cache
+  empty an RX 480 with an i7-4790 takes 10 s, 20 s with 2x supersampling and 38 s with
+  the exact depth too (2026-12-16). 20 other states of blending, surface, topology and
+  depth buffer then took it 11 ms at most. `RECOMP_NV2A_VK_PREPARE=0` turns it off.
+- A change of antialiasing, alpha test or exact depth is compiled behind the title, on
+  half the logical processors at the lowest priority, so that a small PC stays playable,
+  and drawn once it is there.
+- What is missing all the same the title waits for, as a draw left out can spoil a picture
+  it uses for long: `[NV2A-VK] the title waited` says which pipeline and how long.
 - While anything is compiled behind a title's run for longer than 0.3 s, the window
   says "Compiling shaders..." at the top left, with how many of how many after a
   change (built with Dear ImGui).

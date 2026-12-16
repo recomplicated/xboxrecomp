@@ -7012,13 +7012,6 @@ static int prepare_main(void)
     }
     nv2a_vk_init_from_env();
     CHECK(!nv2a_vk_preparing(&done, &count) && count > 0 && done == count);
-    for (i = 2; i <= 8; i *= 2) {               /* each is there: drawn in three flips */
-        nv2a_vk_samples(i);
-        flip();
-        flip();
-        flip();
-        CHECK(!nv2a_vk_preparing(&done, &count) && count == 0);
-    }
     nv2a_vk_samples(2);
     nv2a_vk_alpha_test_aa(NV2A_VK_ALPHA_TEST_AA_SAMPLE);        /* compiled behind it */
     nv2a_vk_exact_depth(!nv2a_vk_exact_depth_is());
@@ -7035,6 +7028,30 @@ static int prepare_main(void)
     CHECK(waited && done == count);
     if (!s_fail)
         puts("NV2A Vulkan pipelines compiled ahead: ok");
+    return s_fail;
+}
+
+/* Every test's draws with the pipelines that read the state only: one with the same
+ * shaders was compiled before the start, whatever is drawn. The pictures are other
+ * tests' business. */
+static int listed_main(void)
+{
+    Nv2aVkStats st;
+
+    if (!memory_init())
+        return 2;
+    if (!nv2a_vk_init()) {
+        puts("no Vulkan 1.3 device: skipped");
+        return 77;
+    }
+    nv2a_vk_init_from_env();
+    nv2a_vk_copyback(NV2A_VK_COPYBACK_ALWAYS);
+    test_all();
+    nv2a_vk_stats(&st);
+    s_fail = 0;
+    CHECK(st.draws > 300 && st.waits_unlike == 0);
+    if (!s_fail)
+        puts("NV2A Vulkan pipelines listed: ok");
     return s_fail;
 }
 
@@ -7205,6 +7222,10 @@ int main(int argc, char **argv)
                 unsetenv(names[i]);
 #endif
         }
+    }
+    if (s_only && strcmp(s_only, "listed") == 0) {
+        s_only = NULL;
+        return listed_main();
     }
     RUN(test_cache_file);
 #if defined(_WIN32)

@@ -54,6 +54,15 @@ if(XBOXRECOMP_NV2A_VK)
     set_tests_properties(nv2a-vk-prepare PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
         PASS_REGULAR_EXPRESSION "general pipelines ready before the start.*2 samples from here on.*compiled ahead: ok"
         ENVIRONMENT "RECOMP_NV2A_VK=1;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/prepare.cache")
+    # What is compiled ahead for a quality has every shader it draws with.
+    foreach(aa msaa4 ssaa2)
+        foreach(alpha pixel soft sharp sample)
+            set(t ${aa}-${alpha})
+            add_test(NAME nv2a-vk-listed.${t} COMMAND nv2a-vk-draw-test listed)
+            set_tests_properties(nv2a-vk-listed.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
+                ENVIRONMENT "RECOMP_NV2A_VK=1;RECOMP_NV2A_VK_SHADER_COMPILE=off;RECOMP_NV2A_VK_EXACT_DEPTH=on;RECOMP_NV2A_VK_AA=${aa};RECOMP_NV2A_VK_ALPHA_TEST_AA=${alpha};RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/listed.${t}.cache")
+        endforeach()
+    endforeach()
     # RECOMP_NV2A_VK=1 where no driver is found: one line, and the process ends.
     add_test(NAME nv2a-vk-asked-but-absent COMMAND nv2a-vk-draw-test no-vulkan)
     set_tests_properties(nv2a-vk-asked-but-absent PROPERTIES TIMEOUT ${limit}
