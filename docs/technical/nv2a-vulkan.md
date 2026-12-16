@@ -664,7 +664,8 @@ for one run.
   tab's changes, then the menu. The Basic tab is one
   column of rows of its own (`setting()`), for a pad: left and right change the
   row's value, what it is for is below them all, and nothing changes before Apply.
-  Cancel, or closing the menu, drops it.
+  Cancel, or closing the menu, drops it. Its last row, Quit game, asks, then closes
+  the window (`nv2a_vk_present_close()`).
   What a setting does is its tooltip on the other tabs; a `*` is an environment variable that is set.
 - **Text** is 14 pixels high whatever the window's size, and more only on displays
   higher than 1440: the menu and the panel cover a part of the picture.

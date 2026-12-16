@@ -2,6 +2,7 @@
 // are taken on the one that draws, which has the ImGui context.
 #include "nv2a_vk_menu.h"
 #include "nv2a_vk.h"
+#include "nv2a_vk_present.h"
 #include "nv2a_vk_settings.h"
 #include "nv2a_capture.h"
 #include "nv2a_vk_audio.h"
@@ -426,6 +427,29 @@ const int kAdvanced[] = { NV2A_VK_SET_FILTER, NV2A_VK_SET_SHARP_2D, NV2A_VK_SET_
                           NV2A_VK_SET_FLIP_INTERVAL, NV2A_VK_SET_PANEL, NV2A_VK_SET_CAPTURE_FRAMES,
                           NV2A_VK_SET_CAPTURE_EVERY, -1 };
 
+// Over the middle, on the answer that changes nothing. B shuts it too.
+void quit_question(void)
+{
+    const ImGuiViewport *view = ImGui::GetMainViewport();
+    ImVec2 at;
+
+    ImGui::SetNextWindowPos(view->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 18.0f, 0.0f));
+    if (!ImGui::BeginPopup("quit"))
+        return;
+    ImGui::TextWrapped("Quit the game? Anything it has not saved is lost.");
+    ImGui::Separator();
+    ImGui::PushID("no");
+    row("Back to the menu", false, &at);
+    ImGui::SetItemDefaultFocus();
+    ImGui::PopID();
+    ImGui::PushID("yes");
+    if (row("Quit game", false, &at))
+        nv2a_vk_present_close();
+    ImGui::PopID();
+    ImGui::EndPopup();
+}
+
 void basic(float left)
 {
     float wrap = ImGui::GetContentRegionAvail().x, high = 0.0f;
@@ -451,6 +475,10 @@ void basic(float left)
                            "environment variable still wins. Fullscreen stays."))
         for (const int *which = kBasic; *which >= 0; which++)
             s_draft[*which] = { true, true, nv2a_vk_setting_default_is(*which) };
+    ImGui::Separator();
+    if (action("Quit game", "Closes the game. It asks first."))
+        ImGui::OpenPopup("quit");
+    quit_question();
     ImGui::Separator();
 
     // As high as the longest, and a line for the variable: the window stays as it is.

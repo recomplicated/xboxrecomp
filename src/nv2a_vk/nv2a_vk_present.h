@@ -48,6 +48,9 @@ void nv2a_vk_present_drop(int picture);
 int nv2a_vk_present_scale(void);
 int nv2a_vk_present_fill(uint32_t w, uint32_t h);
 
+/* Closes the window, as its own button does: that ends the run. Any thread. */
+void nv2a_vk_present_close(void);
+
 /* Until every picture handed over was shown or passed over. */
 void nv2a_vk_present_wait(void);
 

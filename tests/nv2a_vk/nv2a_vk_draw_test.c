@@ -5563,6 +5563,8 @@ static uint32_t at(uint32_t x, uint32_t y)
 
 #define AWAY (-20000)                           /* on no screen, and never in front */
 
+static volatile LONG s_closed;                  /* WM_CLOSE came; the window stays */
+
 static DWORD WINAPI window_thread(LPVOID opened)
 {
     MSG m;
@@ -5574,7 +5576,10 @@ static DWORD WINAPI window_thread(LPVOID opened)
         s_on_open(s_window);
     SetEvent((HANDLE)opened);
     while (GetMessageA(&m, NULL, 0, 0) > 0)
-        DispatchMessageA(&m);
+        if (m.message == WM_CLOSE)
+            InterlockedIncrement(&s_closed);
+        else
+            DispatchMessageA(&m);
     return 0;
 }
 
@@ -6350,6 +6355,30 @@ static void test_menu(void)
     CHECK(!nv2a_vk_menu_open() && s_on_key(VK_F1));
     menu_pictures();
 
+    /* Quit game, the last row: asks, on the answer that does not; B is that too. */
+    first_row();
+    for (i = 0; i < 11; i++)
+        press_pad(PAD_DOWN);
+    press_pad(PAD_A);
+    press_pad(PAD_A);
+    CHECK(s_closed == 0 && nv2a_vk_menu_open());
+    press_pad(PAD_A);
+    press_pad(PAD_B);
+    CHECK(s_closed == 0 && nv2a_vk_menu_open());
+    press_pad(PAD_A);
+    press_pad(PAD_DOWN);
+    press_pad(PAD_A);
+    WAIT_FOR(s_closed == 1);
+    CHECK(s_closed == 1);
+    first_row();
+    press_pad(PAD_B);
+    CHECK(!nv2a_vk_menu_open() && s_on_key(VK_F1));
+    menu_pictures();
+    /* All of the tab, for the mouse from here on. */
+    SetWindowPos((HWND)s_window, NULL, AWAY, AWAY, 800, 600, SWP_NOACTIVATE | SWP_NOZORDER);
+    WAIT_FOR(s_seen_h == 600);
+    CHECK(s_seen_h == 600);
+
     /* With the mouse, fullscreen's name, the edge smoothing's left arrow (it is at
      * its first value) and its right one, and the aspect's, then the Advanced
      * tab's performance panel. */
@@ -6377,12 +6406,12 @@ static void test_menu(void)
     /* What a row is for, below them all while the mouse is on it: the aspect's. */
     s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(790, 800));
     menu_pictures();
-    WAIT_FOR(unlike(300, 462, 430, 478, 500, 470) == 0);
-    CHECK(unlike(300, 462, 430, 478, 500, 470) == 0);
+    WAIT_FOR(unlike(300, 500, 430, 516, 500, 508) == 0);
+    CHECK(unlike(300, 500, 430, 516, 500, 508) == 0);
     s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(50, ROW(5)));
     menu_pictures();
-    WAIT_FOR(unlike(300, 462, 430, 478, 500, 470) > 100);
-    CHECK(unlike(300, 462, 430, 478, 500, 470) > 100);
+    WAIT_FOR(unlike(300, 500, 430, 516, 500, 508) > 100);
+    CHECK(unlike(300, 500, 430, 516, 500, 508) > 100);
 
     CHECK(s_on_input(WM_KEYDOWN, VK_ESCAPE, 0) && s_input_overlay == 0);
     CHECK(!s_on_input(WM_KEYDOWN, VK_ESCAPE, 0));
@@ -6397,6 +6426,7 @@ static void test_menu(void)
     count = s_seen_count;
     Sleep(200);
     CHECK(s_seen_count == count);               /* and is not drawn again */
+    SetWindowPos((HWND)s_window, NULL, AWAY, AWAY, 800, 480, SWP_NOACTIVATE | SWP_NOZORDER);
     CHECK(s_on_key(VK_F1) && s_input_overlay == 1 && s_on_key(VK_F1) && s_input_overlay == 0);
     CHECK(s_on_key(VK_F1));                     /* open when the output is stopped */
     s_full = 0;

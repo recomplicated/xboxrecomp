@@ -1538,6 +1538,12 @@ static int pad_menu(void)
 }
 #endif
 
+void nv2a_vk_present_close(void)
+{
+    if (p.window)
+        PostMessageA(p.window, WM_CLOSE, 0, 0);
+}
+
 static const char *open_window(void)
 {
     VkWin32SurfaceCreateInfoKHR wi = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
