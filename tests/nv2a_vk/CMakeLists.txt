@@ -17,7 +17,7 @@ include(${V}/nv2a_vk.cmake)
 if(XBOXRECOMP_NV2A_VK)
     add_executable(nv2a-vk-draw-test nv2a_vk_draw_test.c ${K}/nv2a_pb_exec.c
         ${K}/nv2a_vsh_interp.c ${K}/nv2a_combiner.c ${K}/nv2a_perf.c
-        ${K}/guest_guard.c ${K}/nv2a_capture.c)
+        ${K}/guest_guard.c ${K}/nv2a_capture.c ${K}/../platform/recomp_exit_hook.c)
     nv2a_vk_add_to(nv2a-vk-draw-test)
     target_include_directories(nv2a-vk-draw-test PRIVATE ${K} ${K}/..)
     target_compile_definitions(nv2a-vk-draw-test PRIVATE NV2A_PERF_NO_SAMPLER)
@@ -56,6 +56,9 @@ if(XBOXRECOMP_NV2A_VK)
             PASS_REGULAR_EXPRESSION "general pipelines ready before the start.*2 samples from here on.*compiled ahead: ok"
             ENVIRONMENT "RECOMP_NV2A_VK=1;RECOMP_NV2A_VK_COMPILE_ORDER=${order};RECOMP_NV2A_VK_COMPILE_THREADS=1;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/prepare.${order}.cache")
     endforeach()
+    add_test(NAME nv2a-vk-quit COMMAND nv2a-vk-draw-test quit)
+    set_tests_properties(nv2a-vk-quit PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
+        ENVIRONMENT "RECOMP_NV2A_VK=1;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/quit.cache")
     # What is compiled ahead for a quality has every shader it draws with.
     foreach(aa msaa4 ssaa2)
         foreach(alpha pixel soft sharp sample)

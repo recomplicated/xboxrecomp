@@ -22,6 +22,7 @@
 #include "nv2a_vk_present.h"
 #include "nv2a_vk_settings.h"
 #include "nv2a_vk_smooth.h"
+#include "platform/recomp_exit_hook.h"
 #include "../d3d/d3d8_swizzle.h"
 #if defined(_WIN32)
 #include <windows.h>
@@ -95,7 +96,6 @@ void xbox_HostFrameDone(const HostFrame *f)
         s_windowed++;
 }
 void xbox_HostFrameDrawing(const HostFrame *f) { (void)f; }
-void recomp_exit_hook_run(const char *why) { (void)why; }
 static volatile unsigned s_vblanks;
 uint32_t xbox_VblankCount(void) { return s_vblanks; }
 static int s_wide;
@@ -7159,6 +7159,51 @@ static int prepare_main(void)
     return s_fail;
 }
 
+/* The window closed while pipelines are compiled: what is ready is in the file, and
+ * nothing is written again for nothing. */
+static int quit_main(void)
+{
+    const char *path = nv2a_vk_pipeline_cache_path();
+    Nv2aVkStats st;
+    FILE *f;
+    int i;
+
+    remove(path);
+    if (!memory_init())
+        return 2;
+    if (!nv2a_vk_init()) {
+        puts("no Vulkan 1.3 device: skipped");
+        return 77;
+    }
+    nv2a_vk_init_from_env();
+    setup();
+    for (i = 0; i < 1000; i++) {
+        small_and_large(1, 0);
+        flip();
+        nv2a_vk_stats(&st);
+        if (st.specialized_pipelines)
+            break;
+        Sleep(5);
+    }
+    CHECK(i < 1000);
+    recomp_exit_hook_run("window");
+    f = fopen(path, "rb");
+    CHECK(f != NULL);
+    if (f)
+        fclose(f);
+    settle();
+    recomp_exit_hook_run("window");
+    CHECK(remove(path) == 0);
+    recomp_exit_hook_run("window");
+    f = fopen(path, "rb");
+    CHECK(f == NULL);
+    if (f)
+        fclose(f);
+    if (!s_fail)
+        puts("NV2A Vulkan pipelines saved on quitting: ok");
+    return s_fail;
+}
+
 /* Every test's draws with the pipelines that read the state only: one with the same
  * shaders was compiled before the start, whatever is drawn. The pictures are other
  * tests' business. */
@@ -7350,6 +7395,10 @@ int main(int argc, char **argv)
                 unsetenv(names[i]);
 #endif
         }
+    }
+    if (s_only && strcmp(s_only, "quit") == 0) {
+        s_only = NULL;
+        return quit_main();
     }
     if (s_only && strcmp(s_only, "listed") == 0) {
         s_only = NULL;

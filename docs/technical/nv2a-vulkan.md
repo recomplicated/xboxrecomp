@@ -161,7 +161,9 @@ each is compiled before its first draw, to compare.
   settings can draw with, each vertex shader with each fragment shader
   (`quality_list()`, checked by the `nv2a-vk-listed` tests). With the driver's cache
   empty an RX 480 with an i7-4790 takes 55 s (2026-12-16). 20 other states of blending, surface, topology and
-  depth buffer then took it 11 ms at most. `RECOMP_NV2A_VK_PREPARE=0` turns it off.
+  depth buffer then took it 11 ms at most. Closing the window ends the title and saves none: with 12 of
+  76 saved, the RX 480's next start took as long as the first. `RECOMP_NV2A_VK_PREPARE=0`
+  turns it off.
 - A change of antialiasing, alpha test or exact depth is compiled behind the title.
   Then the title's draws are looked up as the new setting will draw them (`next_draw()`),
   and what they lack is compiled, their own pipelines too. The change is drawn once
@@ -173,7 +175,8 @@ each is compiled before its first draw, to compare.
   change (built with Dear ImGui).
 - Compiled pipelines are kept in `nv2a.cache` beside the executable
   (`RECOMP_NV2A_VK_PIPELINE_CACHE=<path>`, or 0), written three seconds after the
-  last one. A driver looks a pipeline up by every byte it is given, those of
+  last one, after a long compile before the start, and when the window is closed or the title
+  ends or relaunches. A driver looks a pipeline up by every byte it is given, those of
   constants no shader reads too: while the general ones were given unset ones, an
   RX 480 compiled them again at each start. With the file, its second start takes
   12 ms for what took 8 to 17 s the first time.

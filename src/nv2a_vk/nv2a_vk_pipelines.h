@@ -143,7 +143,7 @@ void nv2a_vk_pipelines_stats(unsigned *made, unsigned *due);
 /* ---- a title's run: compiled ahead ---------------------------------------- */
 
 /* The general pipelines `q` can draw with, before the title starts, with a window that
- * says so. 0: off, each is compiled when first drawn with. */
+ * says so; closed, it ends the process. 0: off, each is compiled when first drawn with. */
 int nv2a_vk_pipelines_ahead(const Nv2aVkQuality *q);
 
 /* Once a flip, with what is asked for and what is drawn. Another quality is drawn (*drawn

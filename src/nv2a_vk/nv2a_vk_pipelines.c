@@ -7,6 +7,7 @@
 
 #include "nv2a_backend_services.h"
 #include "nv2a_vk_pipeline_cache.h"
+#include "platform/recomp_exit_hook.h"
 #include "nv2a_vk_pipelines.h"
 #include "nv2a_vk_progress.h"
 
@@ -54,7 +55,7 @@ static struct {
     volatile LONG own_due, own_made;
     uint32_t batch;             /* the general ones compiled ahead last: */
     volatile LONG batch_count, batch_done;
-    int unsaved;                /* compiled since the cache's file was written */
+    volatile LONG unsaved;      /* compiled since the cache's file was written */
     int by_pixels;
     uint32_t frame;             /* the last the card was done with */
 } s;
@@ -418,27 +419,36 @@ static void cache_open(void)
     free(data);
 }
 
-/* And for the next. */
-static void cache_save(void)
+/* And for the next, if any is new. Any thread; on return the file has them, whoever
+ * wrote it. Not one still being compiled: the process may be ending. */
+void nv2a_vk_pipeline_cache_flush(void)
 {
     static SRWLOCK saving = SRWLOCK_INIT;
     size_t n = 0;
-    void *data;
+    void *data = NULL;
+    int ok;
 
-    if (!s_cache || !*nv2a_vk_pipeline_cache_path()
-        || vkGetPipelineCacheData(s_card.dev, s_cache, &n, NULL) != VK_SUCCESS)
+    if (!s_cache || !*nv2a_vk_pipeline_cache_path())
         return;
     AcquireSRWLockExclusive(&saving);
-    n += 1u << 20;                      /* others go on adding to it */
-    data = malloc(n);
-    if (data && vkGetPipelineCacheData(s_card.dev, s_cache, &n, data) == VK_SUCCESS
-        && !nv2a_vk_pipeline_cache_write(nv2a_vk_pipeline_cache_path(), data, n))
-        fprintf(stderr, "[NV2A-VK] cannot save %s\n", nv2a_vk_pipeline_cache_path());
-    free(data);
+    if (InterlockedExchange(&s.unsaved, 0)) {
+        ok = vkGetPipelineCacheData(s_card.dev, s_cache, &n, NULL) == VK_SUCCESS;
+        n += 1u << 20;                  /* others go on adding to it */
+        ok = ok && (data = malloc(n)) != NULL
+            && vkGetPipelineCacheData(s_card.dev, s_cache, &n, data) == VK_SUCCESS
+            && nv2a_vk_pipeline_cache_write(nv2a_vk_pipeline_cache_path(), data, n);
+        free(data);
+        if (!ok)
+            fprintf(stderr, "[NV2A-VK] cannot save %s\n", nv2a_vk_pipeline_cache_path());
+    }
     ReleaseSRWLockExclusive(&saving);
 }
 
-void nv2a_vk_pipeline_cache_flush(void) { cache_save(); }
+static void cache_flush_at_exit(const char *why)
+{
+    (void)why;
+    nv2a_vk_pipeline_cache_flush();
+}
 
 /* ---- the queue ------------------------------------------------------------ */
 
@@ -540,7 +550,7 @@ static void make(Nv2aVkPipeline *p)
     p->pipeline = made;
     InterlockedExchange(&p->state, made ? READY : FAILED);
     s.busy--;
-    s.unsaved = 1;
+    InterlockedExchange(&s.unsaved, 1);
     if (p->own) {
         InterlockedDecrement(&s.own_due);
         InterlockedIncrement(&s.own_made);
@@ -566,9 +576,8 @@ static DWORD WINAPI compiler(LPVOID number)
         }
         if (!SleepConditionVariableCS(&s.work, &s.lock, soon ? 10 : mine ? INFINITE : CACHE_QUIET_MS)
             && !mine && !soon && s.unsaved && !s.busy) {
-            s.unsaved = 0;
             LeaveCriticalSection(&s.lock);
-            cache_save();
+            nv2a_vk_pipeline_cache_flush();
             EnterCriticalSection(&s.lock);
         }
     }
@@ -939,10 +948,12 @@ static void batch_drop(void)
     LeaveCriticalSection(&s.lock);
 }
 
+#define WORTH_SAVING_MS 1000u           /* not where all were in the cache */
+
 int nv2a_vk_pipelines_ahead(const Nv2aVkQuality *q)
 {
     const char *e = getenv("RECOMP_NV2A_VK_PREPARE");
-    double from = now_ms();
+    ULONGLONG from = GetTickCount64(), took;
     int all;
 
     if ((e && strcmp(e, "0") == 0) || s_how == NV2A_VK_COMPILE_SYNC)
@@ -953,9 +964,17 @@ int nv2a_vk_pipelines_ahead(const Nv2aVkQuality *q)
     quality_list(q);
     all = nv2a_vk_progress(&s.batch_done, s.batch_count, s_card.props->deviceName);
     threads_allow(threads_behind());
-    fprintf(stderr, "[NV2A-VK] %ld of %ld general pipelines ready before the start, %.0f ms%s\n",
-            (long)s.batch_done, (long)s.batch_count, now_ms() - from,
-            all ? "" : ": the window was closed, the rest follow");
+    took = GetTickCount64() - from;
+    fprintf(stderr, "[NV2A-VK] %ld of %ld general pipelines ready before the start, %llu ms%s\n",
+            (long)s.batch_done, (long)s.batch_count, (unsigned long long)took,
+            all ? "" : ": the window was closed, ending");
+    if (!all) {                         /* a part of them saved: an RX 480 was no faster */
+        fflush(stdout);
+        fflush(stderr);
+        TerminateProcess(GetCurrentProcess(), 0);
+    }
+    if (took >= WORTH_SAVING_MS)
+        nv2a_vk_pipeline_cache_flush();
     return 1;
 }
 
@@ -1048,6 +1067,7 @@ void nv2a_vk_pipelines_start(const Nv2aVkPipelinesCard *card)
     s.allowed = (LONG)threads_behind();
     s.batch = 1;
     cache_open();
+    recomp_exit_hook_add(cache_flush_at_exit);
 }
 
 VkPipelineCache nv2a_vk_pipelines_cache(void) { return s_cache; }

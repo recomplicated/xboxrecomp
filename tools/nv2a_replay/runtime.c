@@ -175,7 +175,6 @@ int xbox_InputFocused(void) { return 1; }
 void xbox_PadHoldHandler(int (*menu)(void)) { (void)menu; }
 unsigned xbox_PadHoldMs(void) { return 0; }
 unsigned xbox_PadHoldProgress(uint64_t now_ms) { (void)now_ms; return 0; }
-void recomp_exit_hook_run(const char *why) { (void)why; }
 int xbox_FramebufferOverlayState(void) { return 0; }
 uint32_t nv2a_hook_palette_snapshot(uint8_t rgb[256 * 3]) { (void)rgb; return 0; }
 void xbox_FramebufferOverlay(uint32_t *rgb) { (void)rgb; }
