@@ -236,6 +236,9 @@ typedef struct {
     unsigned specialized_draws; /* draws with a pipeline of their state's own */
     unsigned specialized_pipelines;     /* such pipelines, */
     unsigned specialized_due;   /* and those still to compile */
+    unsigned waits;             /* in a title's run: draws that waited for a general
+                                 * pipeline to compile; from 10 ms each is logged */
+    unsigned waits_unlike;      /* of those: none with its shaders was there */
     unsigned long long vertex_bytes;    /* copied for those */
     unsigned flushes;           /* submit and wait for the GPU */
     unsigned touches;           /* by the title's CPU, of guarded pages */

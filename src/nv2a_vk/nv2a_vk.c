@@ -4413,6 +4413,38 @@ static VkPipeline specialized_for(uint64_t k, const GpuDraw *d, int wait)
     return s->state == SPECIALIZED_READY ? s->pipeline : VK_NULL_HANDLE;
 }
 
+/* What of a key decides how long a driver takes: the shaders, the channels the
+ * fragment's writes where it is not shared (fragment_part), and whether a depth it
+ * sets is kept. The rest takes one that knows those a few ms. */
+static uint64_t program_of(uint64_t k)
+{
+    uint64_t of = KEY_PROGRAM | KEY_FIXED | KEY_RECIPROCAL | KEY_EXACT | KEY_TWO_SIDED
+                | KEY_DEPTH_REPLACE | KEY_CUTOUT | KEY_EACH | 3ull << KEY_SAMPLES;
+
+    if (!g.has_parts)
+        of |= 0xFull << KEY_MASK | (k & KEY_DEPTH_REPLACE ? KEY_ZETA : 0);
+    return k & of;
+}
+
+/* Compiled ahead in a title's run (prepare_*), and the title waited for this one. */
+static int s_ahead;                     /* RECOMP_NV2A_VK_PREPARE, in a title's run */
+#define WAITED_MS 10.0                  /* and more is said */
+
+static void waited(uint64_t k, double ms)
+{
+    uint32_t i;
+
+    for (i = 0; i < PIPELINES; i++)
+        if (s_pipes[i].key && s_pipes[i].key != k && program_of(s_pipes[i].key) == program_of(k))
+            break;
+    s_stats.waits++;
+    if (i == PIPELINES)
+        s_stats.waits_unlike++;
+    if (i == PIPELINES || ms >= WAITED_MS)
+        fprintf(stderr, "[NV2A-VK] the title waited %.0f ms for general pipeline %012llX%s\n",
+                ms, (unsigned long long)k, i == PIPELINES ? ", and none like it was ahead" : "");
+}
+
 /* One that reads the state. */
 static VkPipeline any_pipeline(uint64_t k)
 {
@@ -4423,8 +4455,11 @@ static VkPipeline any_pipeline(uint64_t k)
             return s_pipes[i].pipeline;
         if (!s_pipes[i].key) {
             int phase = nv2a_perf_phase(NV2A_PERF_PIPELINES);
+            double from = now_ms();
 
             s_pipes[i].pipeline = pipeline_any(k);
+            if (s_ahead)
+                waited(k, now_ms() - from);
             nv2a_perf_phase(phase);
             if (s_pipes[i].pipeline)
                 s_pipes[i].key = k;
@@ -4454,7 +4489,6 @@ static struct {
     volatile LONG behind;               /* the title runs */
     int busy;                           /* not collected yet */
 } s_prepare;
-static int s_ahead;                     /* RECOMP_NV2A_VK_PREPARE, in a title's run */
 
 static void prepare_add(uint64_t k)
 {
