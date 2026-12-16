@@ -165,7 +165,47 @@ typedef struct {
     VkFormat format;
     uint32_t w, h, rows, frame;
     uint64_t number, blit, order;       /* the last of each; blit 0: none */
+    uint64_t queued;                    /* when, in ns */
 } Picture;
+
+/* Where the thread's time with a picture goes, for late(). */
+enum { STEP_WAKE, STEP_WINDOW, STEP_FENCE, STEP_ACQUIRE, STEP_RECORD, STEP_LOCK, STEP_SUBMIT,
+       STEP_PRESENT, STEPS };
+static double s_step_ms[STEPS];
+static uint64_t s_step_at;
+#define LATE_MS      40.0       /* from handed over to presented: said, */
+#define LATE_EACH_MS 250.0      /* so often at most */
+
+static void step(int which)
+{
+    uint64_t now = xbox_HostNowNs();
+
+    s_step_ms[which] = (double)(now - s_step_at) / 1e6;
+    s_step_at = now;
+}
+
+static void late(void)
+{
+    static const char *const name[STEPS] = { "wake", "window", "fence", "acquire", "record",
+                                             "lock", "submit", "present" };
+    static uint64_t said;
+    double all = 0.0;
+    Nv2aVkStats st;
+    char line[256];
+    int i, n = 0;
+
+    for (i = 0; i < STEPS; i++) {
+        all += s_step_ms[i];
+        n += snprintf(line + n, sizeof line - (size_t)n, "%s%s %.1f", i ? ", " : "", name[i],
+                      s_step_ms[i]);
+    }
+    if (all < LATE_MS || (double)(s_step_at - said) / 1e6 < LATE_EACH_MS)
+        return;
+    said = s_step_at;
+    nv2a_vk_stats(&st);
+    fprintf(stderr, "[NV2A-VK] a picture took %.0f ms to the window: %s; %u to compile\n", all,
+            line, st.specialized_due);
+}
 
 typedef struct {
     VkCommandPool pool;
@@ -1159,7 +1199,9 @@ static int show(Picture *pic, int panel, int overlay, int watched)
     Read read;
     int reading, pal, smooth;
 
+    step(STEP_WINDOW);
     vkWaitForFences(p.dev, 1, &s->fence, VK_TRUE, UINT64_MAX);
+    step(STEP_FENCE);
     if (overlay && over_draw(pic))
         from = &p.over;
     if (!from)
@@ -1179,6 +1221,7 @@ static int show(Picture *pic, int panel, int overlay, int watched)
         if (r != VK_ERROR_OUT_OF_DATE_KHR)
             return -1;
     }
+    step(STEP_ACQUIRE);
     note_fill();
     reading = watched && p.can_read && read_make(&read);
     pal = palette_now(s, from);
@@ -1208,11 +1251,15 @@ static int show(Picture *pic, int panel, int overlay, int watched)
     pi.swapchainCount = 1;
     pi.pSwapchains = &p.chain;
     pi.pImageIndices = &i;
+    step(STEP_RECORD);
     nv2a_vk_present_lock(1);
+    step(STEP_LOCK);
     r = vkQueueSubmit(p.queue, 1, &si, s->fence);
+    step(STEP_SUBMIT);
     if (r == VK_SUCCESS)
         r = vkQueuePresentKHR(p.queue, &pi);
     nv2a_vk_present_unlock(1);
+    step(STEP_PRESENT);
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR && r != VK_ERROR_OUT_OF_DATE_KHR)
         return -1;
     ++p.blit;
@@ -1267,6 +1314,7 @@ static Picture *next_picture(void)
         if (!later)
             break;
         later->state = HELD;
+        later->queued = pic->queued;    /* a late thread is seen, not only its last picture */
         pic->state = RETIRED;
         s_stats.passed_over++;
         ReleaseSRWLockExclusive(&s_lock);
@@ -1300,6 +1348,10 @@ static DWORD WINAPI present_thread(LPVOID unused)
             WaitForSingleObject(p.ready, QUIET_MS);
         }
         pic = next_picture();
+        if (pic) {
+            s_step_at = pic->queued;
+            step(STEP_WAKE);
+        }
         ok = xbox_FramebufferWindowHandle() ? window_size(&c, &size) : -1;
         panel = panel_mode();
         overlay = xbox_FramebufferOverlayState();
@@ -1347,8 +1399,10 @@ static DWORD WINAPI present_thread(LPVOID unused)
             filter = nv2a_vk_present_filter_is();
             smooth = nv2a_vk_present_smooth_is();
             ok = show(pic, panel, overlay, (s_watch && count++ % s_watch_every == 0) | shot);
-            if (ok > 0)
+            if (ok > 0) {
                 nv2a_perf_shown(pic->frame);
+                late();
+            }
             at = GetTickCount64();
             was = panel;
         }
@@ -1754,6 +1808,7 @@ void nv2a_vk_present_show(int picture, uint64_t number, uint32_t rows, uint32_t 
     pic->rows = rows ? rows : 1;
     pic->frame = frame;
     pic->order = ++s_order;
+    pic->queued = xbox_HostNowNs();
     pic->state = QUEUED;
     ReleaseSRWLockExclusive(&s_lock);
     SetEvent(p.ready);
