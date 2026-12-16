@@ -39,6 +39,9 @@ int xbox_InputKeyboardPoll(XBOX_INPUT_STATE *state)
     return 0;
 }
 
+int xbox_InputOverlay(void) { return 0; }
+ULONGLONG GetTickCount64(void) { return 0; }
+
 int SDL_SetHint(const char *name, const char *value)
 {
     (void)name;

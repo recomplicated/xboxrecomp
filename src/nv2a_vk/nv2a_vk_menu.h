@@ -1,7 +1,7 @@
 /*
  * The settings (nv2a_vk_settings.h) as a menu over the picture: F1, or Back held
  * on a pad (../input/pad_hold.h). While it is
- * open the keyboard and the mouse are its own; pads still go to the title. Built
+ * open the keyboard, the mouse and the pads are its own. Built
  * with XBOXRECOMP_IMGUI, and drawn where the performance panel is.
  */
 #ifndef NV2A_VK_MENU_H

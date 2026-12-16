@@ -654,8 +654,9 @@ for one run.
   `RECOMP_PAD_MENU_MS`, in a build with `XBOXRECOMP_IMGUI`) is
   drawn in the panel's Dear ImGui context, by the thread that presents. The
   window's thread hands it the messages (`xbox_FramebufferWindowOnInput()`); the
-  title sees no key or mouse meanwhile (`xbox_InputSetOverlay()`), its pads stay
-  its own.
+  title sees no key, mouse or pad meanwhile (`xbox_InputSetOverlay()`). The pads
+  are polled for it (`xbox_InputMenuPad()`): D-pad or left stick to move, A to
+  choose, B to go back, the bumpers for the tabs.
   What a setting does is its tooltip; a `*` is an environment variable that is set.
 - **Text** is 14 pixels high whatever the window's size, and more only on displays
   higher than 1440: the menu and the panel cover a part of the picture.

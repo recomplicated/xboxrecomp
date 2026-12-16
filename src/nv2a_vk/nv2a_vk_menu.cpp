@@ -7,12 +7,15 @@
 #include "nv2a_vk_audio.h"
 #include "nv2a_vk_rumble.h"
 #include "imgui.h"
+#include "imgui_internal.h"     // NavInitWindow
 #include <cmath>
 #include <windows.h>
 #include <atomic>
 #include <cfloat>
 #include <cstdio>
 #include <cstring>
+
+#include "../input/xinput_xbox.h"
 
 extern "C" void xbox_InputSetOverlay(int on);
 extern "C" void xbox_InputKeysClear(void);
@@ -22,6 +25,8 @@ namespace {
 struct Event { unsigned message; WPARAM w; int x, y; };
 
 std::atomic<bool> s_open;
+std::atomic<bool> s_focus;      // the window's, while the menu is open
+std::atomic<bool> s_pad_new;    // the pads are the menu's from now on
 SRWLOCK s_lock = SRWLOCK_INIT;
 Event s_events[256];
 unsigned s_count;
@@ -314,6 +319,39 @@ void defaults(const int *which)
     }
 }
 
+// The tabs, in the order they are drawn; the bumpers go round them.
+enum { TAB_BASIC, TAB_ADVANCED, TAB_AUDIO, TAB_DSP, TAB_RUMBLE, TABS };
+int s_tab;              // the open one
+int s_tab_to = -1;      // a bumper's, until it is open
+
+void bumpers(void)
+{
+    int by = int(ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false))
+           - int(ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false));
+
+    // In a list, on a slider being moved or with X held they are not for tabs.
+    if (!by || ImGui::IsAnyItemActive() || ImGui::IsKeyDown(ImGuiKey_GamepadFaceLeft)
+        || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+        return;
+    s_tab_to = ((s_tab_to < 0 ? s_tab : s_tab_to) + by + TABS) % TABS;
+}
+
+bool tab(const char *name, int which)
+{
+    if (!ImGui::BeginTabItem(name, nullptr,
+                             which == s_tab_to ? ImGuiTabItemFlags_SetSelected : 0))
+        return false;
+    s_tab = which;
+    if (which == s_tab_to) {
+        s_tab_to = -1;
+        ImGui::FocusWindow(ImGui::GetCurrentWindow());
+        ImGui::GetCurrentContext()->NavLayer = ImGuiNavLayer_Main;  // not the title bar
+        ImGui::NavInitWindow(ImGui::GetCurrentWindow(), true);      // on its first row
+        ImGui::SetNavCursorVisible(true);
+    }
+    return true;
+}
+
 void window(void)
 {
     const ImGuiViewport *view = ImGui::GetMainViewport();
@@ -328,8 +366,9 @@ void window(void)
     if (ImGui::Begin("Settings (F1)###settings", &open,
                      ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse)) {
         status();
+        bumpers();
         if (ImGui::BeginTabBar("tabs")) {
-            if (ImGui::BeginTabItem("Basic")) {
+            if (tab("Basic", TAB_BASIC)) {
                 if (two("rows", left)) {
                     choice(NV2A_VK_SET_SCALE, true);
                     choice(NV2A_VK_SET_AA);
@@ -352,7 +391,7 @@ void window(void)
                 defaults(kBasic);
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("Advanced")) {
+            if (tab("Advanced", TAB_ADVANCED)) {
                 if (two("rows", left)) {
                     choice(NV2A_VK_SET_FILTER, true);
                     choice(NV2A_VK_SET_SHARP_2D);
@@ -373,15 +412,15 @@ void window(void)
                 defaults(kAdvanced);
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("Audio")) {
+            if (tab("Audio", TAB_AUDIO)) {
                 nv2a_vk_audio_tab();
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("DSP")) {
+            if (tab("DSP", TAB_DSP)) {
                 nv2a_vk_audio_dsp_tab();
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("Rumble")) {
+            if (tab("Rumble", TAB_RUMBLE)) {
                 nv2a_vk_rumble_tab();
                 ImGui::EndTabItem();
             }
@@ -393,6 +432,38 @@ void window(void)
     ImGui::End();
     if (!open)
         nv2a_vk_menu_show(0);
+}
+
+// The pads, as Dear ImGui's own navigation has them: A chooses, B goes back. The
+// left stick moves too; Dear ImGui would scroll with it, and the window fits.
+void pads(ImGuiIO &io)
+{
+    const int kStick = 16000;
+    bool shut = s_pad_new.exchange(false) || !s_focus;
+    XBOX_GAMEPAD p = {};
+
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+    if (xbox_InputMenuPad(&p, shut))
+        io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    else
+        io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
+
+    auto digital = [&](ImGuiKey k, int bit, bool stick = false) {
+        io.AddKeyEvent(k, (p.wButtons & bit) != 0 || stick);
+    };
+    auto analog = [&](ImGuiKey k, int which) {
+        io.AddKeyEvent(k, p.bAnalogButtons[which] >= XBOX_ANALOG_BUTTON_THRESHOLD);
+    };
+    digital(ImGuiKey_GamepadDpadUp, XBOX_GAMEPAD_DPAD_UP, p.sThumbLY > kStick);
+    digital(ImGuiKey_GamepadDpadDown, XBOX_GAMEPAD_DPAD_DOWN, p.sThumbLY < -kStick);
+    digital(ImGuiKey_GamepadDpadLeft, XBOX_GAMEPAD_DPAD_LEFT, p.sThumbLX < -kStick);
+    digital(ImGuiKey_GamepadDpadRight, XBOX_GAMEPAD_DPAD_RIGHT, p.sThumbLX > kStick);
+    analog(ImGuiKey_GamepadFaceDown, XBOX_BUTTON_A);
+    analog(ImGuiKey_GamepadFaceRight, XBOX_BUTTON_B);
+    analog(ImGuiKey_GamepadFaceLeft, XBOX_BUTTON_X);
+    analog(ImGuiKey_GamepadFaceUp, XBOX_BUTTON_Y);
+    analog(ImGuiKey_GamepadL1, XBOX_BUTTON_BLACK);      // the bumpers (xinput_device.c)
+    analog(ImGuiKey_GamepadR1, XBOX_BUTTON_WHITE);
 }
 
 // The panel's text times this, and what is around it.
@@ -441,6 +512,7 @@ void nv2a_vk_menu_input(void)
             break;
         }
     }
+    pads(io);
 }
 
 void nv2a_vk_menu_draw(void)
@@ -464,6 +536,8 @@ void nv2a_vk_menu_show(int on)
 {
     if (s_open.exchange(on != 0) == (on != 0))
         return;
+    s_focus = true;             // F1 and Back held both need it
+    s_pad_new = true;
     xbox_InputSetOverlay(on);
     if (!on) {
         nv2a_vk_rumble_closed();
@@ -482,6 +556,8 @@ int nv2a_vk_menu_message(unsigned message, uintptr_t w, intptr_t l)
 
     if (!s_open)
         return 0;
+    if (message == WM_SETFOCUS || message == WM_KILLFOCUS)
+        s_focus = message == WM_SETFOCUS;
     switch (message) {
     case WM_KEYDOWN:
         if (w == VK_ESCAPE) {

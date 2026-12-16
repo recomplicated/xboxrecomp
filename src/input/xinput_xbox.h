@@ -109,7 +109,14 @@ BOOL xbox_InputIsConnected(DWORD dwPort);
  */
 DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILITIES *pCaps);
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+/* For the host's menu, which polls it itself while it is open (the title
+ * gets nothing from the pads then): every pad the title reads, as one.
+ * Shut, nothing, and what is held is not passed until released (pad_gate.h):
+ * for its first call after opening, and without the focus. Returns whether
+ * there is a pad. One thread. */
+int xbox_InputMenuPad(XBOX_GAMEPAD *out, int shut);
+#else
 /* The POSIX SDL presenter owns event pumping while its main-thread window is
  * active, and keeps SDL alive at shutdown while controller handles are open. */
 void xbox_InputSetMainPump(int on);

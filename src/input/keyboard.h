@@ -122,7 +122,8 @@ int  xbox_InputKeyboardPoll(XBOX_INPUT_STATE *out);
 
 /* Non-zero while an overlay drawn on the game's window (a host-side
  * settings menu) has the keyboard and mouse: the keys read as released and
- * the mouse layer (RECOMP_MKB) lets go of the pointer. Pads are unaffected. */
+ * the mouse layer (RECOMP_MKB) lets go of the pointer. The pads read as
+ * untouched too; the menu reads them by xbox_InputMenuPad(). */
 void xbox_InputSetOverlay(int on);
 int  xbox_InputOverlay(void);
 

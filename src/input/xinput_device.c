@@ -13,6 +13,7 @@
 #include "xinput_xbox.h"
 #include "keyboard.h"
 #include "mkb_input.h"
+#include "pad_gate.h"
 #include "pad_hold.h"
 #include "rumble_map.h"
 #include <stdlib.h>
@@ -50,6 +51,16 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
     pState->dwPacketNumber = kb.dwPacketNumber;
 }
 
+/* What the title gets of the pad on this port: Back once it is known not to
+ * be held for the menu, and nothing while the menu is open. */
+static void title_pad(DWORD port, XBOX_GAMEPAD *pad)
+{
+    static XboxPadGate gate[XBOX_MAX_CONTROLLERS];
+
+    pad->wButtons = xbox_PadHoldApply(port, pad->wButtons, GetTickCount64());
+    xbox_PadGate(&gate[port], pad, xbox_InputOverlay());
+}
+
 /* ======================================================================== */
 #if defined(_WIN32)
 /* ====================  XInput backend  ================================== */
@@ -71,6 +82,32 @@ void xbox_InputInit(void)
         DWORD result = XInputGetState(i, &state);
         g_controller_connected[i] = (result == ERROR_SUCCESS);
     }
+}
+
+/* An XInput pad in the Xbox's layout. */
+static void from_xinput(const XINPUT_GAMEPAD *xi, XBOX_GAMEPAD *out)
+{
+    out->wButtons = xi->wButtons & 0x00FF;
+
+    out->bAnalogButtons[XBOX_BUTTON_A] =
+        (xi->wButtons & XINPUT_GAMEPAD_A) ? 255 : 0;
+    out->bAnalogButtons[XBOX_BUTTON_B] =
+        (xi->wButtons & XINPUT_GAMEPAD_B) ? 255 : 0;
+    out->bAnalogButtons[XBOX_BUTTON_X] =
+        (xi->wButtons & XINPUT_GAMEPAD_X) ? 255 : 0;
+    out->bAnalogButtons[XBOX_BUTTON_Y] =
+        (xi->wButtons & XINPUT_GAMEPAD_Y) ? 255 : 0;
+    out->bAnalogButtons[XBOX_BUTTON_BLACK] =
+        (xi->wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) ? 255 : 0;
+    out->bAnalogButtons[XBOX_BUTTON_WHITE] =
+        (xi->wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 255 : 0;
+    out->bAnalogButtons[XBOX_BUTTON_LTRIGGER] = xi->bLeftTrigger;
+    out->bAnalogButtons[XBOX_BUTTON_RTRIGGER] = xi->bRightTrigger;
+
+    out->sThumbLX = xi->sThumbLX;
+    out->sThumbLY = xi->sThumbLY;
+    out->sThumbRX = xi->sThumbRX;
+    out->sThumbRY = xi->sThumbRY;
 }
 
 DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
@@ -104,28 +141,8 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
 
     memset(pState, 0, sizeof(XBOX_INPUT_STATE));
     pState->dwPacketNumber = xi_state.dwPacketNumber;
-    pState->Gamepad.wButtons =
-        xbox_PadHoldApply(dwPort, xi_state.Gamepad.wButtons & 0x00FF, GetTickCount64());
-
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_A] =
-        (xi_state.Gamepad.wButtons & XINPUT_GAMEPAD_A) ? 255 : 0;
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_B] =
-        (xi_state.Gamepad.wButtons & XINPUT_GAMEPAD_B) ? 255 : 0;
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_X] =
-        (xi_state.Gamepad.wButtons & XINPUT_GAMEPAD_X) ? 255 : 0;
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_Y] =
-        (xi_state.Gamepad.wButtons & XINPUT_GAMEPAD_Y) ? 255 : 0;
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_BLACK] =
-        (xi_state.Gamepad.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) ? 255 : 0;
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_WHITE] =
-        (xi_state.Gamepad.wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 255 : 0;
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_LTRIGGER] = xi_state.Gamepad.bLeftTrigger;
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] = xi_state.Gamepad.bRightTrigger;
-
-    pState->Gamepad.sThumbLX = xi_state.Gamepad.sThumbLX;
-    pState->Gamepad.sThumbLY = xi_state.Gamepad.sThumbLY;
-    pState->Gamepad.sThumbRX = xi_state.Gamepad.sThumbRX;
-    pState->Gamepad.sThumbRY = xi_state.Gamepad.sThumbRY;
+    from_xinput(&xi_state.Gamepad, &pState->Gamepad);
+    title_pad(dwPort, &pState->Gamepad);
 
     if (dwPort == 0)
         keyboard_merge(pState);
@@ -156,6 +173,35 @@ BOOL xbox_InputIsConnected(DWORD dwPort)
 {
     if (dwPort >= XBOX_MAX_CONTROLLERS) return FALSE;
     return g_controller_connected[dwPort];
+}
+
+int xbox_InputMenuPad(XBOX_GAMEPAD *out, int shut)
+{
+    static XboxPadGate gate;
+    int any = 0, i;
+    DWORD port;
+
+    memset(out, 0, sizeof *out);
+    for (port = 0; port < XBOX_MAX_CONTROLLERS; port++) {
+        XINPUT_STATE xi;
+        XBOX_GAMEPAD pad;
+
+        /* Asking for a pad that is not there is slow. */
+        if (!g_controller_connected[port] || XInputGetState(port, &xi) != ERROR_SUCCESS)
+            continue;
+        any = 1;
+        from_xinput(&xi.Gamepad, &pad);
+        out->wButtons |= pad.wButtons;
+        for (i = 0; i < 8; i++)
+            if (pad.bAnalogButtons[i] > out->bAnalogButtons[i])
+                out->bAnalogButtons[i] = pad.bAnalogButtons[i];
+        if (abs(pad.sThumbLX) > abs(out->sThumbLX)) out->sThumbLX = pad.sThumbLX;
+        if (abs(pad.sThumbLY) > abs(out->sThumbLY)) out->sThumbLY = pad.sThumbLY;
+        if (abs(pad.sThumbRX) > abs(out->sThumbRX)) out->sThumbRX = pad.sThumbRX;
+        if (abs(pad.sThumbRY) > abs(out->sThumbRY)) out->sThumbRY = pad.sThumbRY;
+    }
+    xbox_PadGate(&gate, out, shut);
+    return any;
 }
 
 DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILITIES *pCaps)
@@ -324,7 +370,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_BACK))       btn |= XBOX_GAMEPAD_BACK;
     if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSTICK))  btn |= XBOX_GAMEPAD_LEFT_THUMB;
     if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSTICK)) btn |= XBOX_GAMEPAD_RIGHT_THUMB;
-    pState->Gamepad.wButtons = xbox_PadHoldApply(dwPort, btn, GetTickCount64());
+    pState->Gamepad.wButtons = btn;
 
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_A] =
         SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A) ? 255 : 0;
@@ -354,6 +400,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     pState->Gamepad.sThumbRY =
         (SHORT)(-1 - SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTY));
     SDL_UnlockJoysticks();
+    title_pad(dwPort, &pState->Gamepad);
 
     if (dwPort == 0)
         keyboard_merge(pState);

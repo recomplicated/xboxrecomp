@@ -28,6 +28,7 @@
 #if defined(XBOXRECOMP_IMGUI)
 #include "nv2a_vk_panel.h"
 #include "nv2a_vk_menu.h"
+#include "../../src/input/xinput_xbox.h"
 #endif
 #else
 #include <sys/mman.h>
@@ -128,6 +129,21 @@ void xbox_FramebufferWindowOnInput(int (*fn)(unsigned message, uintptr_t w, intp
 static int s_input_overlay = -1, s_keys_cleared;
 void xbox_InputSetOverlay(int on) { s_input_overlay = on; }
 void xbox_InputKeysClear(void) { s_keys_cleared++; }
+/* The menu's pad: the buttons held, in bAnalogButtons' order, then the D-pad's. */
+static volatile unsigned s_pad, s_pad_shut;
+int xbox_InputMenuPad(XBOX_GAMEPAD *out, int shut)
+{
+    int i;
+
+    memset(out, 0, sizeof *out);
+    s_pad_shut += shut != 0;
+    if (shut)
+        return 1;
+    for (i = 0; i < 8; i++)
+        out->bAnalogButtons[i] = s_pad >> i & 1 ? 255 : 0;
+    out->wButtons = (WORD)(s_pad >> 8);
+    return 1;
+}
 static int (*s_pad_menu)(void);
 void xbox_PadHoldHandler(int (*menu)(void)) { s_pad_menu = menu; }
 /* The video overlay: a rectangle over what has the key's colour. */
@@ -6118,6 +6134,20 @@ static void press(unsigned key)
     menu_pictures();
 }
 
+#define PAD_A    0x001u
+#define PAD_B    0x002u
+#define PAD_LB   0x010u
+#define PAD_RB   0x020u
+#define PAD_DOWN (XBOX_GAMEPAD_DPAD_DOWN << 8)
+
+static void press_pad(unsigned button)
+{
+    s_pad = button;
+    menu_pictures();
+    s_pad = 0;
+    menu_pictures();
+}
+
 static void click(int x, int y)
 {
     s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(x, y));
@@ -6182,6 +6212,45 @@ static void test_menu(void)
     press(VK_DOWN);
     press(VK_RETURN);
     CHECK(nv2a_vk_scale_is() == 2);
+
+    /* The same with a pad, which is the menu's only with the focus (lost
+     * above); B shuts the list and changes nothing. */
+    CHECK(s_pad_shut > 0);
+    press_pad(PAD_A);
+    press_pad(PAD_DOWN);
+    press_pad(PAD_A);
+    CHECK(nv2a_vk_scale_is() == 2);
+    CHECK(!s_on_input(WM_SETFOCUS, 0, 0));
+    press_pad(PAD_A);
+    press_pad(PAD_DOWN);
+    press_pad(PAD_B);
+    CHECK(nv2a_vk_scale_is() == 2);
+    press_pad(PAD_A);
+    press_pad(PAD_DOWN);
+    press_pad(PAD_A);
+    CHECK(nv2a_vk_scale_is() == 3);
+    nv2a_vk_scale(2);
+    menu_pictures();
+
+    /* The bumpers: the next tab, on its first row (how it is scaled); not
+     * from an open list; back; and round the end and back. */
+    CHECK(nv2a_vk_present_filter_is() == 0);
+    press_pad(PAD_RB);
+    press_pad(PAD_A);
+    press_pad(PAD_RB);
+    press_pad(PAD_DOWN);
+    press_pad(PAD_A);
+    CHECK(nv2a_vk_present_filter_is() == 1 && nv2a_vk_scale_is() == 2);
+    nv2a_vk_present_filter(0);
+    press_pad(PAD_LB);
+    press_pad(PAD_LB);
+    press_pad(PAD_RB);
+    press_pad(PAD_A);
+    press_pad(PAD_DOWN);
+    press_pad(PAD_A);
+    CHECK(nv2a_vk_scale_is() == 3 && nv2a_vk_present_filter_is() == 0);
+    nv2a_vk_scale(2);
+    menu_pictures();
 
     /* With the mouse, fullscreen's box and nothing beside it, the edge
      * smoothing's row and the aspect's, then the Advanced tab's performance panel. */

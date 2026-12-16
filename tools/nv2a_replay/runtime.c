@@ -168,6 +168,7 @@ void xbox_FramebufferWindowOnOpen(void (*fn)(void *hwnd)) { (void)fn; }
 void xbox_FramebufferWindowOnInput(int (*fn)(unsigned message, uintptr_t w, intptr_t l)) { (void)fn; }
 void xbox_InputSetOverlay(int on) { (void)on; }
 void xbox_InputKeysClear(void) {}
+int xbox_InputMenuPad(void *out, int shut) { (void)out; (void)shut; return 0; }
 void xbox_PadHoldHandler(int (*menu)(void)) { (void)menu; }
 void recomp_exit_hook_run(const char *why) { (void)why; }
 int xbox_FramebufferOverlayState(void) { return 0; }
