@@ -5661,8 +5661,10 @@ static void test_settings(void)
     remove(s_ini);
     nv2a_vk_settings_load_from(s_ini);
     for (i = 0; i < NV2A_VK_SETTINGS; i++)      /* the defaults */
-        CHECK(nv2a_vk_setting_name(i) && nv2a_vk_setting_is(i)
-              == (i == NV2A_VK_SET_ALPHA_TEST_AA ? 2 : i == NV2A_VK_SET_SCALE
+        CHECK(nv2a_vk_setting_name(i) && nv2a_vk_setting_is(i) == nv2a_vk_setting_default_is(i)
+              && nv2a_vk_setting_is(i)
+              == (i == NV2A_VK_SET_ALPHA_TEST_AA ? 2 : i == NV2A_VK_SET_SCALE ? 3
+                  : i == NV2A_VK_SET_ANISO ? 4 : i == NV2A_VK_SET_SMOOTH
                   || i == NV2A_VK_SET_WIDESCREEN || i == NV2A_VK_SET_FILTER || i == NV2A_VK_SET_VSYNC
                   || i == NV2A_VK_SET_SHARP_2D));
     CHECK(s_console_wide == 1 && !ini_is(""));
@@ -5670,6 +5672,28 @@ static void test_settings(void)
     for (v = 0; nv2a_vk_setting_value(NV2A_VK_SET_SCALE, v); v++)
         ;
     CHECK(v == NV2A_VK_SCALES + 1 && !nv2a_vk_setting_value(NV2A_VK_SET_SCALE, -1));
+
+    /* They are kept with the first that is chosen, and come back. */
+    CHECK(nv2a_vk_scale_is() == 3 && nv2a_vk_anisotropy_is() == 16
+          && nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_FXAA);
+    nv2a_vk_setting_choose(NV2A_VK_SET_ASPECT, 2);
+    CHECK(ini_is("scale=3\nanisotropy=16\naspect=16:9\nedge_smoothing=fxaa\n"));
+    nv2a_vk_setting_choose(NV2A_VK_SET_SCALE, 1);
+    nv2a_vk_setting_choose(NV2A_VK_SET_SMOOTH, 0);
+    nv2a_vk_setting_default(NV2A_VK_SET_SCALE);
+    nv2a_vk_setting_default(NV2A_VK_SET_SMOOTH);
+    nv2a_vk_setting_default(NV2A_VK_SET_ASPECT);
+    CHECK(nv2a_vk_scale_is() == 3 && nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_FXAA
+          && nv2a_vk_aspect_is() == NV2A_VK_ASPECT_AUTO);
+    CHECK(ini_is("scale=3\nanisotropy=16\nedge_smoothing=fxaa\n"));
+    /* A file without them leaves what is built in. */
+    nv2a_vk_scale(1);
+    nv2a_vk_anisotropy(1);
+    nv2a_vk_present_smooth(NV2A_VK_SMOOTH_OFF);
+    ini_write("");
+    nv2a_vk_settings_load_from(s_ini);
+    CHECK(nv2a_vk_scale_is() == 1 && nv2a_vk_anisotropy_is() == 1
+          && nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_OFF);
 
     /* What is chosen is done, and kept; what is not, is not written. */
     nv2a_vk_setting_choose(NV2A_VK_SET_SCALE, 3);
@@ -5737,6 +5761,7 @@ static void test_settings(void)
     nv2a_vk_scale(2);
     nv2a_vk_settings_load_from(s_ini);
     CHECK(nv2a_vk_scale_is() == 2 && s_console_wide == -1);
+    CHECK(nv2a_vk_setting_default_is(NV2A_VK_SET_SCALE) != 3);
     CHECK(!strcmp(nv2a_vk_setting_forced(NV2A_VK_SET_SCALE), "RECOMP_NV2A_VK_SCALE"));
     CHECK(!strcmp(nv2a_vk_setting_forced(NV2A_VK_SET_WIDESCREEN), "RECOMP_VIDEO"));
     CHECK(!nv2a_vk_setting_forced(NV2A_VK_SET_ASPECT));
@@ -5754,6 +5779,7 @@ static void test_settings(void)
     _putenv_s("RECOMP_NV2A_VK_SETTINGS", "0");
     nv2a_vk_settings_load();
     CHECK(s_console_wide == 1);
+    CHECK(nv2a_vk_scale_is() == 1);
     nv2a_vk_setting_choose(NV2A_VK_SET_FILTER, 0);
     CHECK(ini_is("scale=1\nwidescreen=on\nfilter=linear\nfullscreen=on\n"));
     _putenv_s("RECOMP_NV2A_VK_SETTINGS", "");
@@ -6164,6 +6190,7 @@ static void click(int x, int y)
 #define ROW(n)  (122 + 31 * (n))
 #define APPLY   (ROW(8) + 6)
 #define CANCEL  (ROW(9) + 6)
+#define DEFAULTS (ROW(10) + 6)
 static void click_apply(void) { click(100, APPLY); }
 /* And its first row, for the pad. */
 static void first_row(void)
@@ -6291,6 +6318,17 @@ static void test_menu(void)
     click_apply();
     CHECK(nv2a_vk_scale_is() == 3 && nv2a_vk_present_filter_is() == 0);
     nv2a_vk_scale(2);
+    menu_pictures();
+
+    /* Defaults, once applied. */
+    click(100, DEFAULTS);
+    CHECK(nv2a_vk_scale_is() == 2);
+    click_apply();
+    CHECK(nv2a_vk_scale_is() == 3 && nv2a_vk_anisotropy_is() == 16
+          && nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_FXAA);
+    nv2a_vk_scale(2);
+    nv2a_vk_anisotropy(1);
+    nv2a_vk_present_smooth(NV2A_VK_SMOOTH_OFF);
     menu_pictures();
 
     /* B: out of a list, then the menu; with a change, that first. */

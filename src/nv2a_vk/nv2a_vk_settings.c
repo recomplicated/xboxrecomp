@@ -143,6 +143,25 @@ static int s_full, s_panel, s_windowed; /* as last seen */
 static int s_start[NV2A_VK_SETTINGS];   /* before the first file was read */
 static int s_started;
 
+/* A player's, where what is built in is the console's: with no file yet, and
+ * for nv2a_vk_setting_default(). They are then in the file like the chosen. */
+static const struct { int which, value; } kPlayer[] = {
+    { NV2A_VK_SET_SCALE, 3 },           /* 3x */
+    { NV2A_VK_SET_ANISO, 4 },           /* 16x */
+    { NV2A_VK_SET_SMOOTH, 1 } };          /* fxaa */
+#define PLAYERS (int)(sizeof kPlayer / sizeof *kPlayer)
+
+/* As s_saved; 0: what is built in. */
+static int player(int which)
+{
+    int i;
+
+    for (i = 0; i < PLAYERS; i++)
+        if (kPlayer[i].which == which)
+            return kPlayer[i].value + 1;
+    return 0;
+}
+
 static int valid(int which) { return which >= 0 && which < NV2A_VK_SETTINGS; }
 
 const char *nv2a_vk_setting_name(int which) { return valid(which) ? k[which].name : NULL; }
@@ -229,20 +248,25 @@ void nv2a_vk_setting_default(int which)
 {
     if (!valid(which))
         return;
-    k[which].set(s_start[which]);
+    k[which].set(nv2a_vk_setting_default_is(which));
     if (which == NV2A_VK_SET_PANEL)
         s_panel = panel_is();           /* or the poll saves it again */
     if (which == NV2A_VK_SET_FULLSCREEN)
         s_full = full_is();
     AcquireSRWLockExclusive(&s_lock);
-    if (s_saved[which]) {
-        s_saved[which] = 0;
+    if (s_saved[which] != player(which)) {
+        s_saved[which] = player(which);
         save();
     }
     ReleaseSRWLockExclusive(&s_lock);
 }
 
-int nv2a_vk_setting_default_is(int which) { return valid(which) ? s_start[which] : 0; }
+int nv2a_vk_setting_default_is(int which)
+{
+    if (!valid(which))
+        return 0;
+    return player(which) && !nv2a_vk_setting_forced(which) ? player(which) - 1 : s_start[which];
+}
 
 static void line_read(char *line)
 {
@@ -276,6 +300,9 @@ void nv2a_vk_settings_load_from(const char *path)
         while (fgets(line, sizeof line, f))
             line_read(line);
         fclose(f);
+    } else if (s_path[0]) {
+        for (i = 0; i < NV2A_VK_SETTINGS; i++)
+            s_saved[i] = player(i);
     }
     ReleaseSRWLockExclusive(&s_lock);
     for (i = 0; !s_started && i < NV2A_VK_SETTINGS; i++)

@@ -420,8 +420,8 @@ void capture_status(void)
 
 // A tab's settings for its Defaults button; fullscreen stays as it is.
 const int kBasic[] = { NV2A_VK_SET_SCALE, NV2A_VK_SET_AA, NV2A_VK_SET_ALPHA_TEST_AA,
-                       NV2A_VK_SET_ANISO, NV2A_VK_SET_VSYNC, NV2A_VK_SET_ASPECT,
-                       NV2A_VK_SET_WIDESCREEN, -1 };
+                       NV2A_VK_SET_SMOOTH, NV2A_VK_SET_ANISO, NV2A_VK_SET_VSYNC,
+                       NV2A_VK_SET_ASPECT, NV2A_VK_SET_WIDESCREEN, -1 };
 const int kAdvanced[] = { NV2A_VK_SET_FILTER, NV2A_VK_SET_SHARP_2D, NV2A_VK_SET_EXACT_DEPTH,
                           NV2A_VK_SET_FLIP_INTERVAL, NV2A_VK_SET_PANEL, NV2A_VK_SET_CAPTURE_FRAMES,
                           NV2A_VK_SET_CAPTURE_EVERY, -1 };

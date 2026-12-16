@@ -627,10 +627,14 @@ renderer has no w-buffer.
 exact depth,
 the picture's aspect ratio, the console's widescreen setting, the window's filter
 and vsync, fullscreen, and the performance panel's mode, in `nv2a.ini` beside
-the executable. Only what was chosen is written. A setting's environment variable
+the executable. Only what was chosen is written, and the defaults: with no such
+file yet, and after the menu's Defaults, a scale of 3, FXAA and an anisotropy of 16,
+the rest as built in. A file without one of them leaves it as built in (1, off, the
+title's). A setting's environment variable
 wins over the file; what is chosen while the title runs wins over both, and is
 saved. Tools and tests, which call
 `nv2a_vk_init()` themselves, read none; scripted runs set `RECOMP_NV2A_VK_SETTINGS=0`.
+Both have what is built in, not those defaults.
 Widescreen is what the title is told when it starts, so it is the next start's.
 It is on unless chosen off (with no file too); `RECOMP_VIDEO=0` gives 4:3
 for one run.

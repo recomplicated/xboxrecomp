@@ -21,7 +21,8 @@ enum {
 };
 
 /* Reads and applies it: RECOMP_NV2A_VK_SETTINGS's file, or this one. Once the
- * rasteriser is up, before the title asks for its video settings. */
+ * rasteriser is up, before the title asks for its video settings. A file that is
+ * not there yet gives the defaults below; none at all, what is built in. */
 void nv2a_vk_settings_load(void);
 void nv2a_vk_settings_load_from(const char *path);
 
@@ -30,8 +31,8 @@ const char *nv2a_vk_setting_name(int which);
 const char *nv2a_vk_setting_value(int which, int value);
 int  nv2a_vk_setting_is(int which);
 void nv2a_vk_setting_choose(int which, int value);
-/* Back to what it was before the file was read (built in, or its environment
- * variable), and out of the file. */
+/* Back to what it is with no file: 3x, FXAA and 16x anisotropy, and the others
+ * as built in. Its environment variable still wins. */
 void nv2a_vk_setting_default(int which);
 int  nv2a_vk_setting_default_is(int which);
 /* Its environment variable, if that is set: it wins at the next start too. */
