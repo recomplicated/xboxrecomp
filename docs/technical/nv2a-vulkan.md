@@ -118,12 +118,27 @@ a bundled GLSL compiler is not planned.
 
 The fragment's is specialised too (`state.glsl`): what decides its program can be
 constants of the pipeline, which the driver folds. Such a pipeline takes about
-280 ms to compile and a frame of the first title has 36, so threads at the lowest
-priority, half the logical processors, compile them, and the pipeline that reads the
-state draws until one is there: the same picture, but for a level or two in a
-byte of a million. `RECOMP_NV2A_VK_SHADER_COMPILE=off` turns that off; with `sync`
+280 ms to compile and a frame of the first title has 36, so a thread
+compiles them, and the pipeline that reads the state draws until one is there: the same
+picture, but for a level or two in a byte of a million. `RECOMP_NV2A_VK_SHADER_COMPILE=off` turns that off; with `sync`
 each is compiled before its first draw, to compare.
 
+- `nv2a_vk_pipelines.c` has all of it: one table of both kinds, one queue, one group of
+  threads. What is drawn now and lacks its own goes first, then the general ones a setting
+  needs, then what the scene will need once that setting is drawn. This and the numbers
+  of threads are Dolphin's, as a base to measure changes against.
+- One change: of what is drawn now, those that shade the most pixels are compiled first
+  (`frame_shaded()` counts them for each draw that waits for its own), not in the order
+  they came. A few that cover the screen take most of a frame's GPU time. With an empty
+  cache an RX 480's GPU took over 12 ms a frame for 3 s at a race's start, not 6 s, with
+  no more threads (one run each, 2026-12-16).
+- While the title runs all but three of the logical processors compile, four at most, and
+  before it starts all but two: Dolphin's "Automatic" numbers. With four on an RX 480 with
+  an i7-4790 pictures reached the window over 50 ms late in 55 of 124 s of compiling, with
+  two in 64 of 212, with one in 11 of 246 (2026-12-16), all at the title's own priority. They now run below it,
+  which is not Dolphin's.
+- To compare: `RECOMP_NV2A_VK_COMPILE_THREADS`, `RECOMP_NV2A_VK_COMPILE_PRIORITY=normal|lowest`
+  and `RECOMP_NV2A_VK_COMPILE_ORDER=arrival`.
 - The combiners' registers are no array: indexed by the state it is in memory,
   and was nine tenths of a frame's GPU time at a high resolution.
 - The pipelines that read the state share their fragment part
@@ -133,15 +148,14 @@ each is compiled before its first draw, to compare.
   with the picture stopped: the fragment's program, again for each set of colour
   channels it writes (all, no alpha, only alpha). With any of those compiled, 15 other
   states took 12 to 160 ms. Unoptimised it is 1.6 to 1.8 s, so they are made so.
-- Those few programs are the same for any title, so a title's run compiles them on every
-  core before it starts, with a window that says so (`nv2a_vk_progress.c`): those the
+- Those few programs are the same for any title, so a title's run compiles them
+  before it starts, with a window that says so (`nv2a_vk_progress.c`): those the
   settings can draw with, each vertex shader with each fragment shader
-  (`prepare_list()`, checked by the `nv2a-vk-listed` tests). With the driver's cache
+  (`quality_list()`, checked by the `nv2a-vk-listed` tests). With the driver's cache
   empty an RX 480 with an i7-4790 takes 10 s, 20 s with 2x supersampling and 38 s with
   the exact depth too (2026-12-16). 20 other states of blending, surface, topology and
   depth buffer then took it 11 ms at most. `RECOMP_NV2A_VK_PREPARE=0` turns it off.
-- A change of antialiasing, alpha test or exact depth is compiled behind the title, on
-  half the logical processors at the lowest priority, so that a small PC stays playable.
+- A change of antialiasing, alpha test or exact depth is compiled behind the title.
   Then the title's draws are looked up as the new setting will draw them (`next_draw()`),
   and what they lack is compiled, their own pipelines too. The change is drawn once
   15 frames lack nothing, or after 30 s of a scene that never settles.

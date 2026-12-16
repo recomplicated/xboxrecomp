@@ -18,6 +18,7 @@
 #include "guest_guard.h"
 #include "nv2a_vk.h"
 #include "nv2a_vk_pipeline_cache.h"
+#include "nv2a_vk_pipelines.h"
 #include "nv2a_vk_present.h"
 #include "nv2a_vk_settings.h"
 #include "nv2a_vk_smooth.h"
@@ -7043,6 +7044,66 @@ static void next_scene_many(void)
     depths(0);
 }
 
+/* Five states a few pixels large, then one as large as the surface: alpha tests. */
+static void small_and_large(int with_small, uint32_t blended)
+{
+    static const uint32_t func[5] = { 0x201, 0x202, 0x203, 0x205, 0x206 };
+    uint32_t i;
+
+    main_surface();
+    method(0x0300, 1);
+    method(0x0304, blended);
+    method(0x0340, 0x21);
+    for (i = 0; with_small && i < 5; i++) {
+        method(0x033C, func[i]);
+        rect((float)(4 * i), 0, (float)(4 * i + 2), 2, 0x80FF8040u);
+    }
+    method(0x033C, 0x207);
+    rect(0, 0, W, H, 0x80FF8040u);
+    method(0x0304, 0);
+    method(0x0300, 0);
+}
+
+/* Until no state's own pipeline is to come. */
+static void settle(void)
+{
+    Nv2aVkStats st;
+    int i;
+
+    for (i = 0; i < 1000; i++) {
+        flip();
+        nv2a_vk_stats(&st);
+        if (!st.specialized_due)
+            return;
+        Sleep(10);
+    }
+    CHECK(!"settled");
+}
+
+/* The state that covers the most is compiled first, though queued last, however long a
+ * frame takes. */
+static void test_large_first(uint32_t blended, DWORD frame_ms)
+{
+    Nv2aVkStats was, st;
+    int i;
+
+    flip();
+    nv2a_vk_stats(&was);
+    for (i = 0; i < 1000; i++) {
+        small_and_large(1, blended);
+        flip();
+        nv2a_vk_stats(&st);
+        if (st.specialized_pipelines != was.specialized_pipelines)
+            break;
+        Sleep(frame_ms);
+    }
+    CHECK(was.specialized_due == 0 && i < 1000);
+    nv2a_vk_stats(&was);
+    small_and_large(0, blended);
+    nv2a_vk_stats(&st);
+    CHECK(st.draws - was.draws == 1 && st.specialized_draws - was.specialized_draws == 1);
+}
+
 /* A title's run: the general pipelines are there before it starts; another quality is
  * drawn only once its own are there and the scene's, so that no draw waits for one; the
  * last one asked for wins. */
@@ -7088,6 +7149,11 @@ static int prepare_main(void)
     CHECK(st.specialized_pipelines + st.specialized_due
           == was.specialized_pipelines + was.specialized_due);
     CHECK(st.specialized_draws - was.specialized_draws == 2);
+    if (nv2a_vk_pipelines_by_pixels()) {
+        test_large_first(0, 5);
+        settle();
+        test_large_first(1, 120);
+    }
     if (!s_fail)
         puts("NV2A Vulkan pipelines compiled ahead: ok");
     return s_fail;

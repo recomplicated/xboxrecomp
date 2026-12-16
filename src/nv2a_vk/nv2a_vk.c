@@ -28,13 +28,12 @@
 #include "nv2a_vk.h"
 #include "nv2a_vk_api.h"
 #include "nv2a_vk_pipeline_cache.h"
-#include "nv2a_vk_progress.h"
+#include "nv2a_vk_pipelines.h"
 #include "nv2a_vk_present.h"
 #include "nv2a_vk_settings.h"
 #include "nv2a_vk_tex.h"
 #include "nv2a_vk_vtx.h"
 #include "nv2a_vk_spirv.h"
-
 
 #define SLOTS_2D   8192u
 #define SLOTS_3D   512u
@@ -45,41 +44,11 @@
 #define COUNTS     4096u        /* visibility queries, a power of two */
 #define ANSWERS    8192u        /* reports in flight, a power of two: two to a query */
 
-/* ---- the shaders' view of a batch (shaders/draw.glsl) ------------------- */
-
-typedef struct {
-    uint32_t kind, image, smp, flags;
-    float    scale[2], lum[2], bump[4];
-} GpuStage;
-
-typedef struct {
-    float    surface[4];
-    uint32_t color_icw[8], alpha_icw[8], color_ocw[8], alpha_ocw[8];
-    uint32_t factor0[8], factor1[8];
-    uint32_t final0, final1, final_c0, final_c1;
-    uint32_t control, stage_program, other_stage, clip_plane;
-    uint32_t flags, alpha_func, alpha_ref, fog_color;
-    uint32_t fog_mode;
-    float    fog0, fog1;
-    uint32_t dot_mapping;
-    float    eye[3];
-    uint32_t shadow_func;
-    float    range[2], offset, offset_factor;
-    uint32_t fade_image, fade_by, unused[2];
-    GpuStage stage[4];
-} GpuDraw;
-
-typedef char gpu_draw_is_512_bytes[sizeof(GpuDraw) == 512 ? 1 : -1];
-typedef char vertex_is_176_bytes[sizeof(Nv2aVshOutput) == 176 ? 1 : -1];
-
 /* ---- state -------------------------------------------------------------- */
 
 typedef struct { uint32_t block; VkDeviceSize at, bytes; } Mem;
 
 typedef struct { VkImage image; VkImageView view; Mem mem; } Image;
-
-/* How a surface's pixels are kept (s_classes). */
-enum { C_8888, C_565, C_1555, C_8, C_88, CLASSES };
 
 #define MAX_VIEWS 4
 typedef struct { uint32_t key, slot; VkImageView view; } SurfaceView;
@@ -170,21 +139,12 @@ typedef struct Texture {
 } Texture;
 
 typedef struct { uint32_t key[4]; VkSampler sampler; } Sampler;
-typedef struct { uint64_t key; VkPipeline pipeline; } Pipeline;
 
-/* A pipeline whose fragment program has the state's words as constants. */
-#define SPECIALIZED_WORDS 50u
-enum { SPECIALIZED_DUE = 0, SPECIALIZED_READY, SPECIALIZED_FAILED };
-typedef struct {
-    uint64_t hash, key;         /* hash 0: free */
-    uint32_t words[SPECIALIZED_WORDS];
-    VkPipeline pipeline;        /* once it is READY */
-    volatile LONG state;
-} Specialized;
 typedef struct { Image img; uint32_t kind, slot; } Retired;
 
 /* What belongs to a frame until the GPU is done with it. */
 #define MAX_FRAMES 3
+#define SHADED 512u             /* draws of a frame whose pixels are counted */
 typedef struct {
     VkCommandPool pool;
     VkCommandBuffer list[FRAME_SUBMITS][2];     /* up and cmd of each submission */
@@ -192,6 +152,9 @@ typedef struct {
     int open;                   /* and its last one is still to come */
     VkFence fence;
     VkQueryPool clock;          /* two timestamps a submission; or none */
+    VkQueryPool shaded;         /* pixels shaded with pipelines that read the state; or none */
+    Nv2aVkPipeline *shaded_for[SHADED];    /* what each was drawn in place of */
+    uint32_t shaded_count;
     uint32_t perf;              /* nv2a_perf_frame_open() when it began */
     int submitted;              /* all of it */
     Retired *retired;
@@ -210,6 +173,7 @@ static struct {
     int has_parts;              /* pipelines can be made of them */
     int fades;                  /* surfaces of 16 bits in the shader: fade() */
     int has_logic_ops;
+    int has_shaded_counts;              /* fragment shaders run, by draw */
     int has_sample_shading;
     int view_ok[NV2A_VK_VIEWS];
     int draw_ok[NV2A_VK_VIEWS];         /* and drawn into */
@@ -245,13 +209,10 @@ static struct {
     uint64_t recorded_ns;       /* when what is recording now began */
     uint32_t recorded_draws;    /* draws in it */
     int rhythm_capped;          /* this frame's slots for the rhythm are used */
-    VkShaderModule vert, prog, frag, depth_frag, rearrange_vert, place_frag, cutout_frag;
-    VkShaderModule depths_frag, w_vert, w_prog, fixed, w_fixed;
+    Nv2aVkShaders sh;                   /* those the title's draws use; then our passes' */
+    VkShaderModule rearrange_vert, place_frag, depths_frag;
     VkShaderModule zeta_frag;           /* with stencils, if has_stencil_export */
     int has_stencil_export;
-    VkShaderModule each_frag, each_depth_frag;  /* run for each sample; 0: no such card */
-    VkShaderModule x_vert, x_prog, x_fixed, x_frag, x_depth_frag, x_cutout_frag;
-    VkShaderModule x_each_frag, x_each_depth_frag;  /* the above, with the exact depth */
     int has_exact_depth;                /* the card can (double, barycentrics) */
     int textures_via_ram;
     uint32_t scale;                     /* what is drawn is larger than the title's:
@@ -272,7 +233,6 @@ static struct {
     Zeta    *zeta;
     Surface *bound_surf;        /* what rendering is open on */
     Zeta    *bound_zeta;
-    VkPipelineCache cache;
     VkPipeline bound_pipe;
     GpuDraw  last_draw;
     uint32_t last_index;
@@ -290,10 +250,9 @@ static volatile LONG s_aniso = 1;       /* likewise */
 static volatile LONG s_samples = 1, s_shade_samples;
 static volatile LONG s_alpha_test_aa = NV2A_VK_ALPHA_TEST_AA_SHARP;
 static volatile LONG s_exact_depth;    /* as asked for */
-/* Of those, what chooses shaders, as drawn now: what is asked for, once its shaders
- * are compiled where they are compiled ahead (prepare_*). The samples are g.samples. */
-typedef struct { uint32_t samples; LONG each, alpha, exact; } Quality;
-static Quality s_now = { 1, 0, NV2A_VK_ALPHA_TEST_AA_SHARP, 0 };
+/* Of those, what chooses shaders, as drawn now: what is asked for, once its shaders are
+ * there in a title's run. The samples are g.samples. */
+static Nv2aVkQuality s_now = { 1, 0, NV2A_VK_ALPHA_TEST_AA_SHARP, 0 };
 static volatile LONG s_sharp_2d = 1;    /* likewise */
 static volatile LONG s_picture;         /* the last shown: its scale and size */
 static volatile LONG s_aspect = NV2A_VK_ASPECT_AUTO;
@@ -312,20 +271,9 @@ static uint32_t *s_free_slots[4], s_free_count[4];
 
 static Sampler s_samplers[SAMPLERS];
 static uint32_t s_sampler_count;
+static int s_ahead;                     /* a title's run, with pipelines compiled ahead */
 
-#define PIPELINES 1024u
-static Pipeline s_pipes[PIPELINES];
-
-/* The executor's thread adds them, in the order of s_specialized_list; the compiling
- * threads only fill in the pipeline. */
-#define MAX_SPECIALIZED 4096u
-static Specialized s_specialized[MAX_SPECIALIZED], *s_specialized_list[MAX_SPECIALIZED];
-static volatile LONG s_shader_compile = NV2A_VK_COMPILE_ASYNC;
-static volatile LONG s_specialized_count, s_specialized_taken, s_specialized_done;
-static uint32_t s_specialized_queued;
-static HANDLE s_specialized_ready;
-
-static Quality quality_wanted(void);
+static Nv2aVkQuality quality_wanted(void);
 
 static double now_ms(void) { return (double)xbox_HostNowNs() / 1e6; }
 
@@ -819,6 +767,8 @@ static void begin_recording(void)
             vkCmdResetQueryPool(g.up, g.f->clock, 0, 2 * FRAME_SUBMITS);
         vkCmdWriteTimestamp2(g.up, VK_PIPELINE_STAGE_2_NONE, g.f->clock, 2 * g.f->used);
     }
+    if (g.f->shaded && !g.f->used)
+        vkCmdResetQueryPool(g.up, g.f->shaded, 0, SHADED);
     g.recording = 1;
     g.bound_pipe = VK_NULL_HANDLE;
     g.last_valid = 0;
@@ -911,6 +861,20 @@ static void frame_clock(Frame *f)
     nv2a_perf_gpu(f->perf, ms);
 }
 
+/* What general pipelines shaded in a frame the GPU is done with. */
+static void frame_shaded(Frame *f)
+{
+    uint64_t v[SHADED];
+    uint32_t n = f->shaded_count;
+
+    f->shaded_count = 0;
+    if (n && vkGetQueryPoolResults(g.dev, f->shaded, 0, n, n * sizeof v[0], v, sizeof v[0],
+                                   VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+        n = 0;
+    if (f->shaded)
+        nv2a_vk_pipelines_shaded(f->shaded_for, v, n);
+}
+
 /* Until the GPU is done with a frame; what it kept alive goes. */
 static void frame_wait(Frame *f)
 {
@@ -927,6 +891,7 @@ static void frame_wait(Frame *f)
         s_stats.wait_ms += now_ms() - from;
         vkResetFences(g.dev, 1, &f->fence);
         frame_clock(f);
+        frame_shaded(f);
         f->submitted = 0;
     }
     f->used = 0;
@@ -1117,7 +1082,6 @@ static uint32_t class_of(uint32_t color)
 }
 
 /* Blue is in the red channel, where Vulkan's formats of one and two have it. */
-static int blue_first(uint32_t cls) { return cls == C_8 || cls == C_88; }
 
 static VkFormat view_format(Nv2aVkTexView v)
 {
@@ -2036,7 +2000,7 @@ static VkPipeline picture_pipeline(VkPipeline *made, VkFormat format, VkShaderMo
     ci.layout = g.layout;
     phase = nv2a_perf_phase(NV2A_PERF_PIPELINES);
     from = slow_begin();
-    if (vkCreateGraphicsPipelines(g.dev, g.cache, 1, &ci, NULL, made) != VK_SUCCESS)
+    if (vkCreateGraphicsPipelines(g.dev, nv2a_vk_pipelines_cache(), 1, &ci, NULL, made) != VK_SUCCESS)
         say_once(10, "cannot make a pipeline", format);
     slow_end(NV2A_VK_SLOW_PIPELINE, from);
     nv2a_perf_phase(phase);
@@ -2062,15 +2026,6 @@ static VkPipeline place_pipeline(VkFormat format, uint32_t samples)
     made[n].pipe = VK_NULL_HANDLE;
     picture_pipeline(&made[n].pipe, format, g.place_frag, samples);
     return made[n++].pipe;
-}
-
-static uint32_t log2_of(uint32_t v)
-{
-    uint32_t n = 0;
-
-    while (v >> (n + 1))
-        n++;
-    return n;
 }
 
 /* The same memory, laid out differently: every pixel of one is a pixel of the
@@ -3873,48 +3828,7 @@ static uint32_t sampler_for(uint32_t address, uint32_t control0, uint32_t filter
     return s_sampler_count++;
 }
 
-/* ---- pipelines ---------------------------------------------------------- */
-
-static VkBlendFactor blend_factor(uint32_t f)
-{
-    switch (f) {
-    case 0x0000: return VK_BLEND_FACTOR_ZERO;
-    case 0x0001: return VK_BLEND_FACTOR_ONE;
-    case 0x0300: return VK_BLEND_FACTOR_SRC_COLOR;
-    case 0x0301: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
-    case 0x0302: return VK_BLEND_FACTOR_SRC_ALPHA;
-    case 0x0303: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    case 0x0304: return VK_BLEND_FACTOR_DST_ALPHA;
-    case 0x0305: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
-    case 0x0306: return VK_BLEND_FACTOR_DST_COLOR;
-    case 0x0307: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
-    case 0x0308: return VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
-    case 0x8001: return VK_BLEND_FACTOR_CONSTANT_COLOR;
-    case 0x8002: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
-    case 0x8003: return VK_BLEND_FACTOR_CONSTANT_ALPHA;
-    case 0x8004: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
-    default:     return VK_BLEND_FACTOR_ONE;
-    }
-}
-
-/* A surface with no alpha reads as 1. */
-static VkBlendFactor without_alpha(VkBlendFactor f)
-{
-    return f == VK_BLEND_FACTOR_DST_ALPHA ? VK_BLEND_FACTOR_ONE
-         : f == VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA
-           || f == VK_BLEND_FACTOR_SRC_ALPHA_SATURATE ? VK_BLEND_FACTOR_ZERO : f;
-}
-
-static VkBlendOp blend_op(uint32_t eq)
-{
-    switch (eq) {
-    case 0x800A: return VK_BLEND_OP_SUBTRACT;
-    case 0x800B: return VK_BLEND_OP_REVERSE_SUBTRACT;
-    case 0x8007: return VK_BLEND_OP_MIN;
-    case 0x8008: return VK_BLEND_OP_MAX;
-    default:     return VK_BLEND_OP_ADD;
-    }
-}
+/* ---- state as Vulkan names it ------------------------------------------- */
 
 static VkCompareOp compare_op(uint32_t f)
 {
@@ -3944,842 +3858,12 @@ static VkStencilOp stencil_op(uint32_t op)
     }
 }
 
-enum { TOPO_TRIANGLES, TOPO_LINES, TOPO_POINTS };
-
-/* What Vulkan bakes into a pipeline, as a key. Bit 0 is always set: 0 is no key.
- * The numbers without a 1ull are where a field of several bits starts. */
-#define KEY_TOPO   1                            /* two bits: TOPO_* */
-#define KEY_ZETA   (1ull << 3)                  /* a depth buffer */
-#define KEY_DEPTH_CLAMP (1ull << 4)
-#define KEY_MASK   5                            /* four bits: the colour write mask */
-#define KEY_BLEND  (1ull << 9)
-#define KEY_BLEND_SRC 10                        /* six bits: VkBlendFactor */
-#define KEY_BLEND_DST 16                        /* six bits: VkBlendFactor */
-#define KEY_BLEND_OP 22                         /* three bits: VkBlendOp */
-#define KEY_PROGRAM (1ull << 25)                /* the title's vertex program, on the card */
-#define KEY_CLASS  26                           /* three bits: the colour surface's class */
-#define KEY_TWO_SIDED (1ull << 29)              /* back faces have colours of their own */
-#define KEY_FILL 30                             /* two bits: how triangles fill (fill_mode) */
-#define KEY_SMOOTH (1ull << 32)                 /* lines, by how much is covered */
-#define KEY_LOGIC  33                           /* one bit, and four of VkLogicOp */
-#define KEY_DEPTH_REPLACE (1ull << 38)          /* the fragment's program sets it */
-#define KEY_SAMPLES 39                          /* two bits: log2 of them */
-#define KEY_CUTOUT (1ull << 41)                 /* alpha says which are covered */
-#define KEY_EACH   (1ull << 42)                 /* the fragment's program runs for each */
-#define KEY_NOTHING (1ull << 43)                /* no colour surface */
-#define KEY_RECIPROCAL (1ull << 44)             /* the depths drawn are 1 over the title's */
-#define KEY_FIXED  (1ull << 45)                 /* with KEY_PROGRAM: fixed.vert, not program.vert */
-#define KEY_EXACT  (1ull << 46)                 /* the shaders with the exact depth */
-#define KEYS_BLENDED (KEY_BLEND | 0x3Full << KEY_BLEND_SRC | 0x3Full << KEY_BLEND_DST \
-                      | 7ull << KEY_BLEND_OP)
-static uint64_t pipeline_key(uint32_t topo, uint32_t mask, int blend, uint32_t src,
-                             uint32_t dst, uint32_t eq, int zeta, int depth_clamp,
-                             int program, uint32_t cls, int two_sided)
-{
-    uint64_t k = 1u | (uint64_t)topo << KEY_TOPO | (zeta ? KEY_ZETA : 0u)
-               | (depth_clamp ? KEY_DEPTH_CLAMP : 0u) | (program ? KEY_PROGRAM : 0u)
-               | (uint64_t)cls << KEY_CLASS | (two_sided ? KEY_TWO_SIDED : 0u);
-
-    if (blue_first(cls))
-        mask = (mask & ~5u) | (mask & 4u) >> 2 | (mask & 1u) << 2;
-    if (cls == C_1555)                          /* the bit is not alpha's */
-        mask &= 7u;
-    k |= (uint64_t)mask << KEY_MASK;
-    if (blend) {
-        VkBlendFactor from = blend_factor(src), to = blend_factor(dst);
-
-        if (cls == C_1555) {
-            from = without_alpha(from);
-            to = without_alpha(to);
-        }
-        k |= KEY_BLEND | (uint64_t)from << KEY_BLEND_SRC | (uint64_t)to << KEY_BLEND_DST
-           | (uint64_t)blend_op(eq) << KEY_BLEND_OP;
-    }
-    return k;
-}
-
-#define FLAG_RECIPROCAL (1u << 24)
-#define FLAG_BY_W       (1u << 25)
-#define FLAG_RANGE      (1u << 26)
-#define FLAG_FADED      (1u << 27)
-
-/* The state's words, in the order of state.glsl's constants; 0 where they decide
- * nothing, so that fewer differ. */
-static void specialized_words(const GpuDraw *d, uint32_t *w)
-{
-    uint32_t i, n = d->control & 0xF, planes = 0, earlier = 0, vectors = 0, depths = 0;
-
-    memset(w, 0, SPECIALIZED_WORDS * sizeof *w);
-    for (i = 0; i < 4; i++) {
-        uint32_t mode = (d->stage_program >> (5 * i)) & 0x1F;
-
-        planes |= mode == 5;
-        earlier |= mode == 6 || mode == 7 || (mode >= 9 && mode <= 18);
-        vectors |= (mode >= 9 && mode <= 14) || mode == 17 || mode == 18;
-        w[42 + i] = d->stage[i].kind;
-        w[46 + i] = d->stage[i].flags;
-        depths |= d->stage[i].flags & 4;
-    }
-    w[1] = d->stage_program & 0xFFFFF;
-    w[2] = earlier ? d->other_stage & 0xFF0000 : 0;
-    w[3] = planes ? d->clip_plane & 0xFFFF : 0;
-    w[4] = d->flags & 0xFEFD;               /* the fragment's program's bits */
-    for (i = 0; i < 20; i += 5)
-        if (((d->stage_program >> i) & 0x1F) == 10)
-            w[4] |= d->flags & FLAG_RECIPROCAL;
-    w[4] |= d->flags & (FLAG_RANGE | FLAG_FADED);
-    w[5] = d->alpha_func;
-    w[8] = vectors ? d->dot_mapping & 0x777 : 0;
-    w[9] = depths ? d->shadow_func & 7 : 0;
-    if (!(d->flags & 1))
-        return;
-    if (n > 8)
-        n = 8;
-    w[0] = n | (d->control & 0x11100);
-    w[6] = d->final0;
-    w[7] = d->final1;
-    memcpy(&w[10], d->color_icw, n * 4);
-    memcpy(&w[18], d->alpha_icw, n * 4);
-    memcpy(&w[26], d->color_ocw, n * 4);
-    memcpy(&w[34], d->alpha_ocw, n * 4);
-}
-
-/* The fragment shader, or the vertex shader, a key draws with. */
-static VkShaderModule shader_for(uint64_t k, int fragment)
-{
-    if (fragment && (k & KEY_EXACT)) {
-        if (k & KEY_EACH)
-            return k & KEY_DEPTH_REPLACE ? g.x_each_depth_frag : g.x_each_frag;
-        if (k & KEY_DEPTH_REPLACE)
-            return g.x_depth_frag;
-        return k & KEY_CUTOUT ? g.x_cutout_frag : g.x_frag;
-    }
-    if (fragment) {
-        if (k & KEY_EACH)
-            return k & KEY_DEPTH_REPLACE ? g.each_depth_frag : g.each_frag;
-        if (k & KEY_DEPTH_REPLACE)
-            return g.depth_frag;
-        return k & KEY_CUTOUT ? g.cutout_frag : g.frag;
-    }
-    if (k & KEY_EXACT) {
-        if (k & KEY_FIXED)
-            return g.x_fixed;
-        return k & KEY_PROGRAM ? g.x_prog : g.x_vert;
-    }
-    if (k & KEY_FIXED)
-        return k & KEY_RECIPROCAL ? g.w_fixed : g.fixed;
-    if (k & KEY_RECIPROCAL)
-        return k & KEY_PROGRAM ? g.w_prog : g.w_vert;
-    return k & KEY_PROGRAM ? g.prog : g.vert;
-}
-
-/* With the state's words, or for any state: all of it (PART_ALL), what shades the
- * fragments or what else there is, with the part that shades them. Any thread. */
-enum { PART_ALL = 0, PART_FRAGMENT, PART_REST };
-static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkPipeline with)
-{
-    static const VkPrimitiveTopology topologies[3] = {
-        VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
-        VK_PRIMITIVE_TOPOLOGY_POINT_LIST
-    };
-    static const VkDynamicState dynamic[] = {
-        VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
-        VK_DYNAMIC_STATE_BLEND_CONSTANTS, VK_DYNAMIC_STATE_CULL_MODE,
-        VK_DYNAMIC_STATE_FRONT_FACE, VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
-        VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
-        VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE, VK_DYNAMIC_STATE_DEPTH_BIAS,
-        VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP,
-        VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
-        VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_LINE_WIDTH
-    };
-    VkPipelineShaderStageCreateInfo st[2];
-    VkVertexInputBindingDescription vb = { 0, sizeof(Nv2aVshOutput),
-                                           VK_VERTEX_INPUT_RATE_VERTEX };
-    VkVertexInputAttributeDescription va[11];
-    VkPipelineVertexInputStateCreateInfo vi =
-        { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
-    VkPipelineInputAssemblyStateCreateInfo ia =
-        { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
-    VkPipelineViewportStateCreateInfo vp =
-        { VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
-    VkPipelineRasterizationStateCreateInfo rs =
-        { VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
-    VkPipelineRasterizationLineStateCreateInfoEXT ls =
-        { VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO_EXT };
-    VkPipelineMultisampleStateCreateInfo ms =
-        { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
-    VkPipelineDepthStencilStateCreateInfo ds =
-        { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
-    VkPipelineColorBlendAttachmentState at;
-    VkPipelineColorBlendStateCreateInfo cb =
-        { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
-    VkPipelineDynamicStateCreateInfo dy =
-        { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
-    VkPipelineRenderingCreateInfo rc = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
-    VkGraphicsPipelineLibraryCreateInfoEXT lib =
-        { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT };
-    VkPipelineLibraryCreateInfoKHR use = { VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR };
-    VkGraphicsPipelineCreateInfo ci = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
-    VkPipeline out = VK_NULL_HANDLE;
-    uint32_t constants[2 + SPECIALIZED_WORDS];
-    VkSpecializationMapEntry entry[2 + SPECIALIZED_WORDS];
-    /* No more bytes than are set: drivers look a pipeline up by all of them. */
-    uint32_t count = words ? 2 + SPECIALIZED_WORDS : 2;
-    VkSpecializationInfo si = { count, entry, count * sizeof *constants, constants };
-    VkResult made;
-    double from;
-    uint32_t i;
-
-    constants[0] = (k & KEY_TWO_SIDED) != 0;
-    constants[1] = words != NULL;
-    if (words)
-        memcpy(&constants[2], words, SPECIALIZED_WORDS * sizeof *words);
-    for (i = 0; i < si.mapEntryCount; i++) {
-        entry[i].constantID = i;
-        entry[i].offset = i * 4;
-        entry[i].size = 4;
-    }
-    memset(st, 0, sizeof st);
-    for (i = 0; i < 2; i++) {
-        st[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-        st[i].stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
-        st[i].module = shader_for(k, i);
-        st[i].pName = "main";
-        st[i].pSpecializationInfo = &si;
-    }
-    for (i = 0; i < 11; i++) {
-        va[i].location = i;
-        va[i].binding = 0;
-        va[i].format = VK_FORMAT_R32G32B32A32_SFLOAT;
-        va[i].offset = i * 16;
-    }
-    if (!(k & KEY_PROGRAM)) {           /* program.vert reads the buffer itself */
-        vi.vertexBindingDescriptionCount = 1;
-        vi.pVertexBindingDescriptions = &vb;
-        vi.vertexAttributeDescriptionCount = 11;
-        vi.pVertexAttributeDescriptions = va;
-    }
-    ia.topology = topologies[(k >> KEY_TOPO) & 3];
-    vp.viewportCount = vp.scissorCount = 1;
-    rs.depthClampEnable = (k & KEY_DEPTH_CLAMP) != 0;
-    rs.polygonMode = (VkPolygonMode)((k >> KEY_FILL) & 3);
-    if (k & KEY_SMOOTH) {
-        ls.lineRasterizationMode = VK_LINE_RASTERIZATION_MODE_RECTANGULAR_SMOOTH_EXT;
-        rs.pNext = &ls;
-    }
-    rs.lineWidth = 1.0f;
-    ms.rasterizationSamples = (VkSampleCountFlagBits)(1u << ((k >> KEY_SAMPLES) & 3));
-    ms.sampleShadingEnable = (k & KEY_EACH) != 0;
-    ms.minSampleShading = 1.0f;
-    memset(&at, 0, sizeof at);
-    at.colorWriteMask = (VkColorComponentFlags)((k >> KEY_MASK) & 0xF);
-    if (k & KEY_BLEND) {
-        at.blendEnable = VK_TRUE;
-        at.srcColorBlendFactor = at.srcAlphaBlendFactor = (VkBlendFactor)((k >> KEY_BLEND_SRC) & 0x3F);
-        at.dstColorBlendFactor = at.dstAlphaBlendFactor = (VkBlendFactor)((k >> KEY_BLEND_DST) & 0x3F);
-        at.colorBlendOp = at.alphaBlendOp = (VkBlendOp)((k >> KEY_BLEND_OP) & 7);
-    }
-    cb.attachmentCount = (k & KEY_NOTHING) == 0;
-    cb.pAttachments = &at;
-    cb.logicOpEnable = (k >> KEY_LOGIC) & 1;
-    cb.logicOp = (VkLogicOp)((k >> (KEY_LOGIC + 1)) & 0xF);
-    dy.dynamicStateCount = sizeof dynamic / sizeof dynamic[0];
-    dy.pDynamicStates = dynamic;
-    rc.colorAttachmentCount = (k & KEY_NOTHING) == 0;
-    rc.pColorAttachmentFormats = &s_classes[(k >> KEY_CLASS) & 7].format;
-    if (k & KEY_ZETA)
-        rc.depthAttachmentFormat = rc.stencilAttachmentFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
-    ci.pNext = &rc;
-    ci.stageCount = 2;
-    ci.pStages = st;
-    ci.pVertexInputState = &vi;
-    ci.pInputAssemblyState = &ia;
-    ci.pViewportState = &vp;
-    ci.pRasterizationState = &rs;
-    ci.pMultisampleState = &ms;
-    ci.pDepthStencilState = &ds;
-    ci.pColorBlendState = &cb;
-    ci.pDynamicState = &dy;
-    ci.layout = g.layout;
-    if (part != PART_ALL) {
-        lib.flags = VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT;
-        rc.pNext = &lib;
-        ci.stageCount = 1;
-        if (part == PART_FRAGMENT) {
-            ci.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
-            ci.pStages = &st[1];
-        } else {
-            lib.flags = VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT
-                      | VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT
-                      | VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT;
-            lib.pNext = &use;
-            use.libraryCount = 1;
-            use.pLibraries = &with;
-        }
-    }
-    /* Whole, one that reads the state takes a driver up to 12 s (RX 480), a seventh
-     * of it unoptimised. It draws only until the state's own is compiled. */
-    if (!words && part == PART_ALL && s_shader_compile == NV2A_VK_COMPILE_ASYNC)
-        ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
-    from = now_ms();
-    made = vkCreateGraphicsPipelines(g.dev, g.cache, 1, &ci, NULL, &out);
-    if (s_draw_clock && now_ms() - from >= 100.0)
-        fprintf(stderr, "[NV2A-VK] a slow pipeline: %012llX%s, part %d, %.0f ms\n",
-                (unsigned long long)k, words ? " of a state's own" : "", part, now_ms() - from);
-    return made == VK_SUCCESS ? out : VK_NULL_HANDLE;
-}
-
-/* Those that read the state differ in little a fragment's program sees: they share
- * it, where the card can, as it takes half a second to compile. */
-static VkPipeline fragment_part(uint64_t of)
-{
-    static struct { uint64_t key; VkPipeline pipeline; volatile LONG made; } shared[128];
-    static SRWLOCK lock = SRWLOCK_INIT;
-    uint32_t i;
-    int mine;
-
-    AcquireSRWLockExclusive(&lock);
-    for (i = 0; shared[i].key && shared[i].key != (of | 1); i++)
-        ;                               /* there are fewer of them */
-    mine = !shared[i].key;
-    shared[i].key = of | 1;
-    ReleaseSRWLockExclusive(&lock);
-    if (mine) {
-        shared[i].pipeline = pipeline_part(of | 1, NULL, PART_FRAGMENT, VK_NULL_HANDLE);
-        InterlockedExchange(&shared[i].made, 1);
-    }
-    while (!shared[i].made)             /* another thread is at it */
-        Sleep(1);
-    return shared[i].pipeline;
-}
-
-/* Any thread. */
-static VkPipeline pipeline_any(uint64_t k)
-{
-    VkPipeline with = VK_NULL_HANDLE, out = VK_NULL_HANDLE;
-
-    if (g.has_parts)
-        with = fragment_part(k & (KEY_TWO_SIDED | 3ull << KEY_SAMPLES | KEY_DEPTH_REPLACE
-                                  | KEY_CUTOUT | KEY_EACH | KEY_EXACT));
-    if (with)
-        out = pipeline_part(k, NULL, PART_REST, with);
-    return out ? out : pipeline_part(k, NULL, PART_ALL, VK_NULL_HANDLE);
-}
-
-static void specialized_make(Specialized *s)
-{
-    s->pipeline = pipeline_part(s->key, s->words, PART_ALL, VK_NULL_HANDLE);
-    InterlockedExchange(&s->state, s->pipeline ? SPECIALIZED_READY : SPECIALIZED_FAILED);
-    InterlockedIncrement(&s_specialized_done);
-}
-
-/* The card's compiled pipelines, from the last time. */
-static void cache_open(void)
-{
-    VkPipelineCacheCreateInfo ci = { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
-    Nv2aVkPipelineCacheOf of = { g.props.vendorID, g.props.deviceID, { 0 } };
-    void *data;
-
-    memcpy(of.uuid, g.props.pipelineCacheUUID, sizeof of.uuid);
-    data = nv2a_vk_pipeline_cache_read(nv2a_vk_pipeline_cache_path(), &of, &ci.initialDataSize);
-    ci.pInitialData = data;
-    if (vkCreatePipelineCache(g.dev, &ci, NULL, &g.cache) != VK_SUCCESS)
-        g.cache = VK_NULL_HANDLE;
-    free(data);
-}
-
-/* And for the next. */
-static void cache_save(void)
-{
-    size_t n = 0;
-    void *data;
-
-    if (!g.cache || !*nv2a_vk_pipeline_cache_path()
-        || vkGetPipelineCacheData(g.dev, g.cache, &n, NULL) != VK_SUCCESS)
-        return;
-    n += 1u << 20;                      /* others go on adding to it */
-    data = malloc(n);
-    if (data && vkGetPipelineCacheData(g.dev, g.cache, &n, data) == VK_SUCCESS
-        && !nv2a_vk_pipeline_cache_write(nv2a_vk_pipeline_cache_path(), data, n))
-        fprintf(stderr, "[NV2A-VK] cannot save %s\n", nv2a_vk_pipeline_cache_path());
-    free(data);
-}
-
-#define CACHE_QUIET_MS 3000             /* nothing compiled for so long: saved */
-static volatile LONG s_cache_new;
-static SRWLOCK saving = SRWLOCK_INIT;
-
-void nv2a_vk_pipeline_cache_flush(void)
-{
-    AcquireSRWLockExclusive(&saving);
-    cache_save();
-    ReleaseSRWLockExclusive(&saving);
-}
-
-static DWORD WINAPI specialized_thread(LPVOID unused)
-{
-    (void)unused;
-    for (;;) {                          /* one for each */
-        if (WaitForSingleObject(s_specialized_ready, CACHE_QUIET_MS) == WAIT_OBJECT_0) {
-            specialized_make(s_specialized_list[InterlockedIncrement(&s_specialized_taken) - 1]);
-            InterlockedExchange(&s_cache_new, 1);
-        } else if (s_specialized_done == s_specialized_count
-                   && TryAcquireSRWLockExclusive(&saving)) {
-            if (InterlockedExchange(&s_cache_new, 0))
-                cache_save();
-            ReleaseSRWLockExclusive(&saving);
-        }
-    }
-}
-
-/* How many threads compile while the title runs, behind everything else: half
- * the logical processors. */
-static uint32_t threads_behind(void)
-{
-    SYSTEM_INFO si;
-
-    GetSystemInfo(&si);
-    return si.dwNumberOfProcessors > 1 ? si.dwNumberOfProcessors / 2 : 1;
-}
-
-/* 0: there are no threads. */
-static int specialized_start(void)
-{
-    static int tried, running;
-    uint32_t i, n = threads_behind();
-
-    if (tried)
-        return running;
-    tried = 1;
-    s_specialized_ready = CreateSemaphoreA(NULL, 0, MAX_SPECIALIZED, NULL);
-    if (!s_specialized_ready)
-        return 0;
-    for (i = 0; i < n; i++) {
-        HANDLE th = CreateThread(NULL, 0, specialized_thread, NULL, 0, NULL);
-
-        if (!th)
-            break;
-        SetThreadPriority(th, THREAD_PRIORITY_LOWEST);
-        CloseHandle(th);
-        running++;
-    }
-    if (!running)
-        say_once(17, "no thread to compile with", 0);
-    return running;
-}
-
-/* Queued if it is new; none: no room or no threads. */
-static Specialized *specialized_find(uint64_t k, const GpuDraw *d, int wait)
-{
-    uint32_t w[SPECIALIZED_WORDS], i, n;
-    uint64_t hash = k;
-    Specialized *s;
-
-    specialized_words(d, w);
-    for (i = 0; i < SPECIALIZED_WORDS; i++) {
-        hash = (hash ^ w[i]) * 0x9E3779B97F4A7C15ull;
-        hash ^= hash >> 29;
-    }
-    hash |= 1;
-    i = (uint32_t)(hash >> 40) % MAX_SPECIALIZED;
-    for (n = 0; n < MAX_SPECIALIZED; n++, i = (i + 1) % MAX_SPECIALIZED) {
-        s = &s_specialized[i];
-        if (!s->hash)
-            break;
-        if (s->hash == hash && s->key == k && !memcmp(s->words, w, sizeof w))
-            break;
-    }
-    if (n == MAX_SPECIALIZED) {
-        say_once(18, "too many pipelines of a state's own", MAX_SPECIALIZED);
-        return NULL;
-    }
-    if (!s->hash) {
-        if (!wait && !specialized_start())
-            return NULL;
-        s->hash = hash;
-        s->key = k;
-        memcpy(s->words, w, sizeof w);
-        if (wait) {
-            int phase = nv2a_perf_phase(NV2A_PERF_PIPELINES);
-
-            InterlockedIncrement(&s_specialized_count);
-            specialized_make(s);
-            nv2a_perf_phase(phase);
-        } else {
-            s_specialized_list[s_specialized_queued++] = s;
-            InterlockedIncrement(&s_specialized_count);
-            ReleaseSemaphore(s_specialized_ready, 1, NULL);
-        }
-    }
-    return s;
-}
-
-/* 0: not compiled yet. */
-static VkPipeline specialized_for(uint64_t k, const GpuDraw *d, int wait)
-{
-    Specialized *s = specialized_find(k, d, wait);
-
-    if (!s)
-        return VK_NULL_HANDLE;
-    while (wait && s->state == SPECIALIZED_DUE)
-        Sleep(1);
-    if (s->state == SPECIALIZED_FAILED)
-        say_once(19, "cannot make a pipeline of a state's own", (uint32_t)k);
-    return s->state == SPECIALIZED_READY ? s->pipeline : VK_NULL_HANDLE;
-}
-
-/* What of a key decides how long a driver takes: the shaders and, where the fragment's
- * is not shared (fragment_part), the channels it writes, how many the surface has and
- * whether a depth it sets is kept. An RX 480 that knows those takes 10 ms for the rest. */
-static uint64_t program_of(uint64_t k)
-{
-    uint64_t of = KEY_PROGRAM | KEY_FIXED | KEY_RECIPROCAL | KEY_EXACT | KEY_TWO_SIDED
-                | KEY_DEPTH_REPLACE | KEY_CUTOUT | KEY_EACH | 3ull << KEY_SAMPLES;
-
-    if (!g.has_parts) {
-        of |= 0xFull << KEY_MASK | (k & KEY_DEPTH_REPLACE ? KEY_ZETA : 0);
-        if ((k >> KEY_CLASS & 7) == C_8 || (k >> KEY_CLASS & 7) == C_88)
-            of |= 7ull << KEY_CLASS;
-    }
-    return k & of;
-}
-
-/* Compiled ahead in a title's run (prepare_*), and the title waited for this one. */
-static int s_ahead;                     /* RECOMP_NV2A_VK_PREPARE, in a title's run */
-#define WAITED_MS 10.0                  /* and more is said */
-
-static void waited(uint64_t k, double ms)
-{
-    const uint64_t channels = 0xFull << KEY_MASK | 7ull << KEY_CLASS;
-    uint64_t of = program_of(k);
-    int like = 0, shaders = 0;
-    uint32_t i;
-
-    for (i = 0; i < PIPELINES; i++)
-        if (s_pipes[i].key && s_pipes[i].key != k) {
-            uint64_t other = program_of(s_pipes[i].key);
-
-            like |= other == of;
-            shaders |= ((other ^ of) & ~channels) == 0;
-        }
-    s_stats.waits++;
-    if (!shaders)
-        s_stats.waits_unlike++;
-    if (!like || ms >= WAITED_MS)
-        fprintf(stderr, "[NV2A-VK] the title waited %.0f ms for general pipeline %012llX%s\n",
-                ms, (unsigned long long)k, like ? "" : ", and none like it was ahead");
-}
-
-/* One that reads the state. */
-static VkPipeline any_pipeline(uint64_t k)
-{
-    uint32_t i = (uint32_t)((k * 0x9E3779B97F4A7C15ull) >> 54) % PIPELINES, n;
-
-    for (n = 0; n < PIPELINES; n++, i = (i + 1) % PIPELINES) {
-        if (s_pipes[i].key == k)
-            return s_pipes[i].pipeline;
-        if (!s_pipes[i].key) {
-            int phase = nv2a_perf_phase(NV2A_PERF_PIPELINES);
-            double from = now_ms();
-
-            s_pipes[i].pipeline = pipeline_any(k);
-            if (s_ahead)
-                waited(k, now_ms() - from);
-            nv2a_perf_phase(phase);
-            if (s_pipes[i].pipeline)
-                s_pipes[i].key = k;
-            else
-                say_once(6, "cannot make a pipeline", (uint32_t)k);
-            return s_pipes[i].pipeline;
-        }
-    }
-    say_once(7, "too many pipelines", PIPELINES);
-    return VK_NULL_HANDLE;
-}
-
-/* ---- the pipelines that read the state, compiled ahead ------------------- */
-
-/* What takes long is one of a few programs whatever the title (program_of). One
- * pipeline of each that the quality can draw with, before the title starts, leaves the
- * driver's cache the long part of all the others. Another quality's are compiled behind
- * the title, and it is drawn once they are there. */
-#define PREPARED 512u
-static struct {
-    Quality q;
-    uint64_t key[PREPARED];
-    VkPipeline made[PREPARED];
-    uint32_t count;
-    volatile LONG taken, done, threads;
-    volatile LONG behind;               /* the title runs */
-    int busy;                           /* not collected yet */
-} s_prepare;
-
-static int any_is_there(uint64_t k)
-{
-    uint32_t i = (uint32_t)((k * 0x9E3779B97F4A7C15ull) >> 54) % PIPELINES, n;
-
-    for (n = 0; n < PIPELINES && s_pipes[i].key; n++, i = (i + 1) % PIPELINES)
-        if (s_pipes[i].key == k)
-            return 1;
-    return 0;
-}
-
-static void prepare_add(uint64_t k)
-{
-    uint32_t i;
-
-    for (i = 0; i < s_prepare.count; i++)
-        if (s_prepare.key[i] == k)
-            return;
-    if (any_is_there(k))
-        return;
-    if (s_prepare.count < PREPARED)
-        s_prepare.key[s_prepare.count++] = k;
-    else
-        say_once(100, "too many pipelines to compile ahead", PREPARED);
-}
-
-/* For the channels written: all, all but alpha, only alpha and none. Another choice is
- * rare, and logged as waited for. */
-static void prepare_channels(uint64_t k)
-{
-    static const uint32_t masks[4] = { 0xF, 0x7, 0x8, 0 };
-    uint32_t i;
-
-    for (i = 0; i < (g.has_parts ? 1u : 4u); i++)
-        prepare_add(k | (uint64_t)masks[i] << KEY_MASK);
-}
-
-/* Every program output_key() and depth_key() can ask for with these vertices. */
-static void prepare_fragments(uint64_t k, const Quality *q)
-{
-    uint64_t many = k | (uint64_t)log2_of(q->samples) << KEY_SAMPLES;
-    uint64_t each = q->each && g.each_frag ? KEY_EACH : 0;
-
-    prepare_channels(k);
-    prepare_channels(k | KEY_DEPTH_REPLACE);
-    if (q->samples == 1)
-        return;
-    prepare_channels(many | each);
-    prepare_channels(many | each | KEY_DEPTH_REPLACE);
-    if (q->alpha == NV2A_VK_ALPHA_TEST_AA_PIXEL)
-        prepare_channels(many);
-    else if (q->alpha == NV2A_VK_ALPHA_TEST_AA_SAMPLE && g.each_frag)
-        prepare_channels(many | KEY_EACH);
-    else if (!each)
-        prepare_channels(many | KEY_CUTOUT);
-}
-
-/* Into surfaces of one and two channels, as plainly as titles do. */
-static void prepare_small(uint64_t k)
-{
-    prepare_add(k | 0xFull << KEY_MASK | (uint64_t)C_8 << KEY_CLASS);
-    prepare_add(k | 0xFull << KEY_MASK | (uint64_t)C_88 << KEY_CLASS);
-}
-
-static void prepare_list(const Quality *q)
-{
-    const uint64_t any = 1 | KEY_ZETA | (uint64_t)C_8888 << KEY_CLASS;
-    const uint64_t many = (uint64_t)log2_of(q->samples) << KEY_SAMPLES;
-    const uint64_t depths[3] = { 0, KEY_RECIPROCAL, KEY_EXACT };
-    uint32_t fixed, depth, topo;
-
-    for (fixed = 0; fixed < 2; fixed++) {
-        uint64_t k = any | KEY_PROGRAM | (fixed ? KEY_FIXED : 0);
-
-        for (depth = 0; depth < (q->exact && g.has_exact_depth ? 3u : 2u); depth++) {
-            prepare_fragments(k | depths[depth], q);
-            prepare_fragments(k | depths[depth] | KEY_TWO_SIDED, q);
-            if (!g.has_parts && depths[depth] != KEY_RECIPROCAL) {
-                prepare_small(k | depths[depth]);
-                prepare_small(k | depths[depth] | many | (many && q->each && g.each_frag ? KEY_EACH : 0));
-            }
-        }
-        for (topo = TOPO_LINES; topo <= TOPO_POINTS; topo++)
-            prepare_add(k | (uint64_t)topo << KEY_TOPO | 0xFull << KEY_MASK);
-    }
-    prepare_channels(any);              /* clear()'s, of some channels */
-    prepare_channels(any | many);
-}
-
 static int samples_can(uint32_t n)
 {
     const VkPhysicalDeviceLimits *l = &g.props.limits;
 
     return (l->framebufferColorSampleCounts & l->framebufferDepthSampleCounts
             & l->framebufferStencilSampleCounts & n) != 0;
-}
-
-/* `number` from 1; 0: on the caller's thread, whose priority is its own. */
-static DWORD WINAPI prepare_thread(LPVOID number)
-{
-    uint32_t mine = (uint32_t)(uintptr_t)number;
-    int lowest = 0;
-    LONG i;
-
-    for (;;) {
-        if (mine && s_prepare.behind && !lowest) {
-            if (mine > threads_behind())
-                break;
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-            lowest = 1;
-        }
-        if ((i = InterlockedIncrement(&s_prepare.taken) - 1) >= (LONG)s_prepare.count)
-            break;
-        s_prepare.made[i] = pipeline_any(s_prepare.key[i]);
-        InterlockedIncrement(&s_prepare.done);
-    }
-    InterlockedDecrement(&s_prepare.threads);
-    return 0;
-}
-
-/* Those added since the last were collected. `behind`: while the title runs; else on
- * all cores. */
-static void prepare_start(const Quality *q, int behind)
-{
-    SYSTEM_INFO si;
-    uint32_t i, n;
-
-    memset(s_prepare.made, 0, sizeof s_prepare.made);
-    s_prepare.behind = behind;
-    s_prepare.q = *q;
-    s_prepare.taken = s_prepare.done = 0;
-    s_prepare.busy = 1;
-    GetSystemInfo(&si);
-    n = behind ? threads_behind() : si.dwNumberOfProcessors;
-    for (i = 0; i < n && i < s_prepare.count; i++) {
-        HANDLE th;
-
-        InterlockedIncrement(&s_prepare.threads);
-        th = CreateThread(NULL, 0, prepare_thread, (LPVOID)(uintptr_t)(i + 1), 0, NULL);
-        if (!th) {
-            InterlockedDecrement(&s_prepare.threads);
-            break;
-        }
-        CloseHandle(th);
-    }
-    if (!i && s_prepare.count) {        /* no thread: here */
-        InterlockedIncrement(&s_prepare.threads);
-        prepare_thread(NULL);
-    }
-}
-
-/* Once all are made, for any_pipeline() to find. On the executor's thread, or before
- * there is one. */
-static void prepare_collect(void)
-{
-    uint32_t i, n, at;
-
-    if (!s_prepare.busy || s_prepare.threads)
-        return;
-    for (i = 0; i < s_prepare.count; i++) {
-        uint64_t k = s_prepare.key[i];
-
-        at = (uint32_t)((k * 0x9E3779B97F4A7C15ull) >> 54) % PIPELINES;
-        for (n = 0; n < PIPELINES && s_pipes[at].key && s_pipes[at].key != k; n++)
-            at = (at + 1) % PIPELINES;
-        if (!s_prepare.made[i] || n == PIPELINES)
-            continue;
-        if (s_pipes[at].key)
-            vkDestroyPipeline(g.dev, s_prepare.made[i], NULL);  /* drawn with meanwhile */
-        else
-            s_pipes[at].pipeline = s_prepare.made[i];
-        s_pipes[at].key = k;
-    }
-    s_prepare.busy = 0;
-    if (specialized_start())            /* they save the cache */
-        InterlockedExchange(&s_cache_new, 1);
-}
-
-/* Another quality asked for, until it is drawn: the pipelines the title's frames would
- * draw with in it (next_draw). Once they are all there, the change stops nothing. */
-#define NEXT_KEYS 256u
-static struct {
-    int on;                             /* its own general pipelines are there */
-    Quality q;
-    uint64_t key[NEXT_KEYS];            /* general ones the frames need beside those */
-    uint32_t count;
-    uint32_t due;                       /* draws of this frame still without their own */
-    uint32_t quiet;                     /* frames without any such */
-    double since;
-} s_next;
-
-static void next_pipeline(uint64_t k, const GpuDraw *d)
-{
-    Specialized *s = s_shader_compile ? specialized_find(k, d, 0) : NULL;
-    uint32_t i;
-
-    if (s && s->state == SPECIALIZED_DUE)
-        s_next.due++;
-    if (any_is_there(k))
-        return;
-    for (i = 0; i < s_next.count; i++)
-        if (s_next.key[i] == k)
-            return;
-    if (s_next.count < NEXT_KEYS)
-        s_next.key[s_next.count++] = k;
-}
-
-int nv2a_vk_preparing(int *done, int *count)
-{
-    *done = (int)s_prepare.done;
-    *count = (int)s_prepare.count;
-    return s_prepare.busy;
-}
-
-int nv2a_vk_compiling(int *done, int *count)
-{
-    if (!s_ahead)
-        return 0;
-    if (nv2a_vk_preparing(done, count))
-        return 1;
-    *done = *count = 0;
-    return s_specialized_done != s_specialized_count;
-}
-
-static VkPipeline pipeline_for(uint64_t k, const GpuDraw *d)
-{
-    /* The last draw's, while the key and state are the same: most draws repeat
-     * it. Not one it fell back to while its own was compiling. */
-    static struct { uint64_t k; LONG how; GpuDraw d; VkPipeline p; int specialized; } last;
-    LONG how = s_shader_compile;
-    VkPipeline p;
-
-    if (last.p && last.k == k && last.how == how && memcmp(&last.d, d, sizeof *d) == 0) {
-        if (last.specialized)
-            s_stats.specialized_draws++;
-        return last.p;
-    }
-    p = how ? specialized_for(k, d, how == NV2A_VK_COMPILE_SYNC) : VK_NULL_HANDLE;
-    last.specialized = p != VK_NULL_HANDLE;
-    if (p)
-        s_stats.specialized_draws++;
-    else
-        p = any_pipeline(k);
-    last.p = how && !last.specialized ? VK_NULL_HANDLE : p;
-    last.k = k;
-    last.how = how;
-    last.d = *d;
-    return p;
-}
-
-void nv2a_vk_shader_compile(Nv2aVkShaderCompile how)
-{
-    if ((int)how >= 0 && how < NV2A_VK_COMPILE_MODES)
-        InterlockedExchange(&s_shader_compile, how);
-}
-
-static void shader_compile_named(const char *e)
-{
-    static const char *const names[NV2A_VK_COMPILE_MODES] = { "off", "async", "sync" };
-    int i;
-
-    for (i = 0; i < NV2A_VK_COMPILE_MODES; i++)
-        if (strcmp(e, names[i]) == 0) {
-            nv2a_vk_shader_compile((Nv2aVkShaderCompile)i);
-            return;
-        }
-    fprintf(stderr, "[NV2A-VK] no shader compile %s: off, async or sync\n", e);
 }
 
 /* ---- drawing ------------------------------------------------------------ */
@@ -5588,9 +4672,11 @@ static int submit(const GpuDraw *d, uint32_t verts, uint32_t vertex, uint32_t in
     VkRect2D clip = scaled_rect(scissor);
     VkDeviceSize vbytes = (VkDeviceSize)verts * sizeof(Nv2aVshOutput);
     VkDeviceSize ibytes = (VkDeviceSize)indices * 4, at, vat, iat, dat;
-    VkPipeline pipe = pipeline_for(key, d);
+    Nv2aVkPipeline *instead;
+    VkPipeline pipe = nv2a_vk_pipeline_for(key, d, &instead);
     uint32_t push[2];
     uint8_t *map;
+    int count;
 
     if (!pipe)
         return 0;
@@ -5629,8 +4715,15 @@ static int submit(const GpuDraw *d, uint32_t verts, uint32_t vertex, uint32_t in
         vkCmdBindIndexBuffer(g.cmd, g.stream, 0, VK_INDEX_TYPE_UINT32);
         g.dyn.known |= DS_INDEX;
     }
+    count = instead && g.f->shaded && g.f->shaded_count < SHADED;
+    if (count) {
+        g.f->shaded_for[g.f->shaded_count] = instead;
+        vkCmdBeginQuery(g.cmd, g.f->shaded, g.f->shaded_count, 0);
+    }
     vkCmdDrawIndexed(g.cmd, indices, 1, (uint32_t)(iat / 4),
                      verts ? (int32_t)(vat / sizeof(Nv2aVshOutput)) : 0, 0);
+    if (count)
+        vkCmdEndQuery(g.cmd, g.f->shaded, g.f->shaded_count++);
     return 1;
 }
 
@@ -5990,7 +5083,7 @@ typedef struct {
 /* What chooses a batch's shaders beside the batch: as it is drawn now, or will be with
  * another quality. */
 typedef struct {
-    Quality q;
+    Nv2aVkQuality q;
     int many;                   /* several samples */
     const Zeta *zeta;           /* the depth buffer, if it has as many */
     int ahead;                  /* only to compile for */
@@ -6060,9 +5153,9 @@ static uint64_t output_key(const Nv2aRawBatch *b, uint32_t topo, int replace,
         key |= KEY_NOTHING;
     if (as->many)
         key |= (uint64_t)log2_of(as->q.samples) << KEY_SAMPLES;
-    if (as->many && as->q.each && !g.each_frag)
+    if (as->many && as->q.each && !g.sh.each_frag)
         say_once(16, "the card shades no samples: MSAA", as->q.samples);
-    if (as->many && as->q.each && g.each_frag)
+    if (as->many && as->q.each && g.sh.each_frag)
         key |= KEY_EACH;
     if (as->many && !replace && topo == TOPO_TRIANGLES && !b->state->blend_enable
         && (d->alpha_func == 0x201 || d->alpha_func == 0x203 || d->alpha_func == 0x204
@@ -6071,7 +5164,7 @@ static uint64_t output_key(const Nv2aRawBatch *b, uint32_t topo, int replace,
 
         if (how == NV2A_VK_ALPHA_TEST_AA_PIXEL) /* all of it once for a pixel */
             key &= ~KEY_EACH;
-        else if (how == NV2A_VK_ALPHA_TEST_AA_SAMPLE && g.each_frag)
+        else if (how == NV2A_VK_ALPHA_TEST_AA_SAMPLE && g.sh.each_frag)
             key |= KEY_EACH;
         else if (!(key & KEY_EACH))
             key |= KEY_CUTOUT;
@@ -6242,7 +5335,7 @@ static uint64_t draw_key(const Nv2aRawBatch *b, int gpu, uint32_t topo, const ui
 {
     const Nv2aRenderState *r = b->state;
     DrawDepth z = depth_state(b, fill, as, d);
-    uint64_t key = pipeline_key(topo, write_mask(r->color_mask), r->blend_enable != 0,
+    uint64_t key = nv2a_vk_pipeline_key(topo, write_mask(r->color_mask), r->blend_enable != 0,
                                 r->blend_src, r->blend_dst, r->blend_eq, as->zeta != NULL,
                                 z.clamp, gpu, g.surf->cls,
                                 topo == TOPO_TRIANGLES && (b->regs[0x17C4 / 4] & 1));
@@ -6261,12 +5354,12 @@ static uint64_t draw_key(const Nv2aRawBatch *b, int gpu, uint32_t topo, const ui
     return key;
 }
 
-/* The batch as the quality asked for will draw it, for next_pipeline(). What is in
+/* The batch as the quality asked for will draw it, for nv2a_vk_quality_look(). What is in
  * neither depth nor several samples now keeps its pixels, as choose_many() starts. */
-static void next_draw(const Nv2aRawBatch *b, int gpu, uint32_t topo, const uint32_t fill[2],
+static void next_draw(const Nv2aVkQuality *q, const Nv2aRawBatch *b, int gpu, uint32_t topo, const uint32_t fill[2],
                       const VkRect2D *scissor, GpuDraw d)
 {
-    DrawnAs as = { s_next.q, 0, g.zeta, 1 };
+    DrawnAs as = { *q, 0, g.zeta, 1 };
     uint64_t key;
 
     if (g.zeta && as.q.samples > 1 && !g.zeta->alone
@@ -6277,9 +5370,9 @@ static void next_draw(const Nv2aRawBatch *b, int gpu, uint32_t topo, const uint3
     }
     flag_samples(&d, as.many ? as.q.samples : 1);       /* not those it is drawn with now */
     key = draw_key(b, gpu, topo, fill, scissor, &as, &d);
-    next_pipeline(key | (uint64_t)fill[0] << KEY_FILL, &d);
+    nv2a_vk_quality_look(key | (uint64_t)fill[0] << KEY_FILL, &d);
     if (fill[1] != fill[0])
-        next_pipeline(key | (uint64_t)fill[1] << KEY_FILL, &d);
+        nv2a_vk_quality_look(key | (uint64_t)fill[1] << KEY_FILL, &d);
 }
 
 static int draw(const Nv2aRawBatch *b)
@@ -6313,8 +5406,8 @@ static int draw(const Nv2aRawBatch *b)
         return 1;
     zeta_for_batch(b);
     fill_draw(&d, b);
-    if (s_next.on && !s_prepare.busy)
-        next_draw(b, gpu, topo, fill, &scissor, d);
+    if (nv2a_vk_quality_next())
+        next_draw(nv2a_vk_quality_next(), b, gpu, topo, fill, &scissor, d);
     as.q = s_now;
     as.q.samples = g.samples;
     as.many = g.many;
@@ -6455,14 +5548,14 @@ static int clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aRawCl
         begin_rendering();
         count_end();
         fixed_state();
-        key = pipeline_key(TOPO_TRIANGLES, mask, 0, 0, 0, 0, zeta_used() != NULL, 0, 0,
+        key = nv2a_vk_pipeline_key(TOPO_TRIANGLES, mask, 0, 0, 0, 0, zeta_used() != NULL, 0, 0,
                            g.surf->cls, 0);
-        if (s_next.on && !s_prepare.busy) {     /* it keeps its pixels */
-            uint32_t samples = g.many ? s_next.q.samples : 1;
+        if (nv2a_vk_quality_next()) {           /* it keeps its pixels */
+            uint32_t samples = g.many ? nv2a_vk_quality_next()->samples : 1;
             GpuDraw next = d;
 
             flag_samples(&next, samples);
-            next_pipeline(key | (uint64_t)log2_of(samples) << KEY_SAMPLES, &next);
+            nv2a_vk_quality_look(key | (uint64_t)log2_of(samples) << KEY_SAMPLES, &next);
         }
         if (g.many)
             key |= (uint64_t)log2_of(g.samples) << KEY_SAMPLES;
@@ -6766,9 +5859,9 @@ static uint32_t samples_wanted(void)
     return n;
 }
 
-static Quality quality_wanted(void)
+static Nv2aVkQuality quality_wanted(void)
 {
-    Quality q;
+    Nv2aVkQuality q;
 
     q.samples = samples_wanted();
     q.each = s_shade_samples;
@@ -6777,99 +5870,11 @@ static Quality quality_wanted(void)
     return q;
 }
 
-static int quality_same(const Quality *a, const Quality *b)
-{
-    return a->samples == b->samples && a->each == b->each && a->alpha == b->alpha
-        && a->exact == b->exact;
-}
-
 int nv2a_vk_quality_drawn(void)
 {
-    Quality want = quality_wanted();
+    Nv2aVkQuality want = quality_wanted();
 
-    return quality_same(&want, &s_now);
-}
-
-/* A scene can draw something only every few frames; and one that goes on changing
- * must not put the change off for good: the general pipelines are there. */
-#define NEXT_QUIET 15u                  /* frames */
-#define NEXT_MOST_MS 30000.0
-
-/* Once a flip, where shaders are compiled ahead: another quality is drawn when its
- * general pipelines are there, and those the frames at hand draw with, until then the
- * one before. */
-static void quality_follow(void)
-{
-    Quality want = quality_wanted();
-    uint32_t i;
-    int late;
-
-    prepare_collect();
-    if (s_prepare.busy) {
-        if (!quality_same(&want, &s_prepare.q) && !quality_same(&s_now, &s_prepare.q)) {
-            InterlockedExchange(&s_prepare.taken, (LONG)s_prepare.count);   /* no more */
-            s_next.on = 0;
-            s_prepare.q = s_now;
-        }
-        return;
-    }
-    if (quality_same(&want, &s_now)) {
-        s_next.on = 0;
-        return;
-    }
-    if (!s_next.on || !quality_same(&want, &s_next.q)) {
-        memset(&s_next, 0, sizeof s_next);
-        s_next.on = 1;
-        s_next.q = want;
-        s_prepare.count = 0;
-        prepare_list(&want);
-        prepare_start(&want, 1);
-        return;
-    }
-    if (s_next.since == 0.0)
-        s_next.since = now_ms();
-    late = now_ms() - s_next.since > NEXT_MOST_MS;
-    if (s_next.count && !late) {
-        s_prepare.count = 0;
-        for (i = 0; i < s_next.count; i++)
-            prepare_add(s_next.key[i]);
-        prepare_start(&want, 1);
-        s_next.count = s_next.due = s_next.quiet = 0;
-        return;
-    }
-    s_next.quiet = s_next.due ? 0 : s_next.quiet + 1;
-    if (s_next.quiet >= NEXT_QUIET || late) {
-        s_now = want;
-        s_next.on = 0;
-        fprintf(stderr, "[NV2A-VK] %u samples%s%s from here on: shaders compiled%s\n",
-                want.samples, want.each ? ", each shaded" : "",
-                want.exact ? ", exact depth" : "", late ? ", but for some of the scene's" : "");
-    }
-    s_next.due = 0;
-}
-
-/* Before the title starts. */
-static void prepare_first(void)
-{
-    const char *e = getenv("RECOMP_NV2A_VK_PREPARE");
-    double from = now_ms();
-    int all;
-
-    if ((e && strcmp(e, "0") == 0) || s_shader_compile == NV2A_VK_COMPILE_SYNC)
-        return;
-    s_ahead = 1;
-    s_now = quality_wanted();
-    g.samples = s_now.samples;          /* nothing is drawn yet */
-    prepare_list(&s_now);
-    prepare_start(&s_now, 0);
-    all = nv2a_vk_progress(&s_prepare.done, (LONG)s_prepare.count, g.props.deviceName);
-    while (all && s_prepare.threads)
-        Sleep(1);
-    s_prepare.behind = 1;
-    fprintf(stderr, "[NV2A-VK] %ld of %u general pipelines ready before the start, %.0f ms%s\n",
-            (long)s_prepare.done, s_prepare.count, now_ms() - from,
-            all ? "" : ": the window was closed, the rest follow");
-    prepare_collect();
+    return nv2a_vk_quality_same(&want, &s_now);
 }
 
 void nv2a_vk_alpha_test_aa(Nv2aVkAlphaTestAa how)
@@ -6956,8 +5961,11 @@ static void present(const Nv2aPresent *p)
     g.frame++;
     textures_trim();
     scale = scale_wanted();
-    if (s_ahead)
-        quality_follow();
+    if (s_ahead) {
+        Nv2aVkQuality want = quality_wanted();
+
+        nv2a_vk_quality_follow(&want, &s_now);
+    }
     samples = s_ahead ? s_now.samples : samples_wanted();
     if ((g.scale != scale || g.samples != samples) && !g.lost)
         rescale(scale, samples);
@@ -7570,6 +6578,7 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
     want->f.features.logicOp = have.f.features.logicOp;
     want->f.features.wideLines = have.f.features.wideLines;
     want->f.features.largePoints = have.f.features.largePoints;
+    want->f.features.pipelineStatisticsQuery = have.f.features.pipelineStatisticsQuery;
     want->f.features.occlusionQueryPrecise = have.f.features.occlusionQueryPrecise;
     if (extra->border) {
         want->border.customBorderColors = VK_TRUE;
@@ -7679,6 +6688,7 @@ static int create_device(void)
     g.fades = 1;
     g.has_stencil_export = extra.stencil_export;
     g.has_exact_counts = chosen.f.features.occlusionQueryPrecise != 0;
+    g.has_shaded_counts = chosen.f.features.pipelineStatisticsQuery != 0;
     g.has_logic_ops = chosen.f.features.logicOp;
     g.has_sample_shading = chosen.f.features.sampleRateShading;
     g.has_exact_depth = extra.exact;
@@ -7822,65 +6832,65 @@ static int create_shaders(void)
 
     ci.codeSize = sizeof nv2a_vk_vert_spv;
     ci.pCode = nv2a_vk_vert_spv;
-    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.vert) != VK_SUCCESS)
+    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.sh.vert) != VK_SUCCESS)
         return 0;
     ci.codeSize = sizeof nv2a_vk_prog_spv;
     ci.pCode = nv2a_vk_prog_spv;
-    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.prog) != VK_SUCCESS)
+    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.sh.prog) != VK_SUCCESS)
         return 0;
     ci.codeSize = sizeof nv2a_vk_w_vert_spv;
     ci.pCode = nv2a_vk_w_vert_spv;
-    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.w_vert) != VK_SUCCESS)
+    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.sh.w_vert) != VK_SUCCESS)
         return 0;
     ci.codeSize = sizeof nv2a_vk_w_prog_spv;
     ci.pCode = nv2a_vk_w_prog_spv;
-    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.w_prog) != VK_SUCCESS)
+    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.sh.w_prog) != VK_SUCCESS)
         return 0;
     ci.codeSize = sizeof nv2a_vk_fixed_spv;
     ci.pCode = nv2a_vk_fixed_spv;
-    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.fixed) != VK_SUCCESS)
+    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.sh.fixed) != VK_SUCCESS)
         return 0;
     ci.codeSize = sizeof nv2a_vk_w_fixed_spv;
     ci.pCode = nv2a_vk_w_fixed_spv;
-    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.w_fixed) != VK_SUCCESS)
+    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.sh.w_fixed) != VK_SUCCESS)
         return 0;
     ci.codeSize = sizeof nv2a_vk_frag_spv;
     ci.pCode = nv2a_vk_frag_spv;
-    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.frag) != VK_SUCCESS)
+    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.sh.frag) != VK_SUCCESS)
         return 0;
     ci.codeSize = sizeof nv2a_vk_depth_frag_spv;
     ci.pCode = nv2a_vk_depth_frag_spv;
-    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.depth_frag) != VK_SUCCESS)
+    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.sh.depth_frag) != VK_SUCCESS)
         return 0;
     ci.codeSize = sizeof nv2a_vk_cutout_frag_spv;
     ci.pCode = nv2a_vk_cutout_frag_spv;
-    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.cutout_frag) != VK_SUCCESS)
+    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.sh.cutout_frag) != VK_SUCCESS)
         return 0;
     if (g.has_sample_shading) {
         ci.codeSize = sizeof nv2a_vk_each_frag_spv;
         ci.pCode = nv2a_vk_each_frag_spv;
-        if (vkCreateShaderModule(g.dev, &ci, NULL, &g.each_frag) != VK_SUCCESS)
+        if (vkCreateShaderModule(g.dev, &ci, NULL, &g.sh.each_frag) != VK_SUCCESS)
             return 0;
         ci.codeSize = sizeof nv2a_vk_each_depth_frag_spv;
         ci.pCode = nv2a_vk_each_depth_frag_spv;
-        if (vkCreateShaderModule(g.dev, &ci, NULL, &g.each_depth_frag) != VK_SUCCESS)
+        if (vkCreateShaderModule(g.dev, &ci, NULL, &g.sh.each_depth_frag) != VK_SUCCESS)
             return 0;
     }
     if (g.has_exact_depth) {
         static const struct { const uint32_t *code; size_t size; VkShaderModule *to; } x[] = {
-            { nv2a_vk_x_vert_spv, sizeof nv2a_vk_x_vert_spv, &g.x_vert },
-            { nv2a_vk_x_prog_spv, sizeof nv2a_vk_x_prog_spv, &g.x_prog },
-            { nv2a_vk_x_fixed_spv, sizeof nv2a_vk_x_fixed_spv, &g.x_fixed },
-            { nv2a_vk_x_frag_spv, sizeof nv2a_vk_x_frag_spv, &g.x_frag },
-            { nv2a_vk_x_depth_frag_spv, sizeof nv2a_vk_x_depth_frag_spv, &g.x_depth_frag },
-            { nv2a_vk_x_cutout_frag_spv, sizeof nv2a_vk_x_cutout_frag_spv, &g.x_cutout_frag },
-            { nv2a_vk_x_each_frag_spv, sizeof nv2a_vk_x_each_frag_spv, &g.x_each_frag },
+            { nv2a_vk_x_vert_spv, sizeof nv2a_vk_x_vert_spv, &g.sh.x_vert },
+            { nv2a_vk_x_prog_spv, sizeof nv2a_vk_x_prog_spv, &g.sh.x_prog },
+            { nv2a_vk_x_fixed_spv, sizeof nv2a_vk_x_fixed_spv, &g.sh.x_fixed },
+            { nv2a_vk_x_frag_spv, sizeof nv2a_vk_x_frag_spv, &g.sh.x_frag },
+            { nv2a_vk_x_depth_frag_spv, sizeof nv2a_vk_x_depth_frag_spv, &g.sh.x_depth_frag },
+            { nv2a_vk_x_cutout_frag_spv, sizeof nv2a_vk_x_cutout_frag_spv, &g.sh.x_cutout_frag },
+            { nv2a_vk_x_each_frag_spv, sizeof nv2a_vk_x_each_frag_spv, &g.sh.x_each_frag },
             { nv2a_vk_x_each_depth_frag_spv, sizeof nv2a_vk_x_each_depth_frag_spv,
-              &g.x_each_depth_frag } };
+              &g.sh.x_each_depth_frag } };
         size_t j;
 
         for (j = 0; j < sizeof x / sizeof *x; j++) {
-            if (x[j].to == &g.x_each_frag && !g.has_sample_shading)
+            if (x[j].to == &g.sh.x_each_frag && !g.has_sample_shading)
                 break;                          /* and the last */
             ci.codeSize = x[j].size;
             ci.pCode = x[j].code;
@@ -7944,9 +6954,37 @@ static int create_commands(void)
             if (vkCreateQueryPool(g.dev, &qi, NULL, &f->clock) != VK_SUCCESS)
                 f->clock = VK_NULL_HANDLE;
         }
+        if (g.has_shaded_counts && nv2a_vk_pipelines_by_pixels()) {
+            VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+
+            qi.queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS;
+            qi.queryCount = SHADED;
+            qi.pipelineStatistics = VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT;
+            if (vkCreateQueryPool(g.dev, &qi, NULL, &f->shaded) != VK_SUCCESS)
+                f->shaded = VK_NULL_HANDLE;
+        }
     }
     frame_use(0);
     return 1;
+}
+
+static void pipelines_start(void)
+{
+    Nv2aVkPipelinesCard card = { 0 };
+    uint32_t i;
+
+    card.dev = g.dev;
+    card.props = &g.props;
+    card.layout = g.layout;
+    for (i = 0; i < CLASSES; i++)
+        card.formats[i] = s_classes[i].format;
+    card.sh = g.sh;
+    card.has_parts = g.has_parts;
+    card.has_exact_depth = g.has_exact_depth;
+    card.counts_pixels = g.f->shaded != VK_NULL_HANDLE;
+    card.log_slow = s_draw_clock;
+    card.stats = &s_stats;
+    nv2a_vk_pipelines_start(&card);
 }
 
 static const Nv2aBackend s_table = {
@@ -7974,11 +7012,11 @@ static const char *start(void)
         return failed;
     nv2a_backend_register(&s_table);
     g.frame = 1;
-    cache_open();
     nv2a_vk_present_start(g.instance, g.phys, g.dev, g.family, g.show_queue,
                           g.show_queue == g.queue, g.timeline);
     e = getenv("RECOMP_NV2A_VK_STATS");
     s_draw_clock = e && strcmp(e, "0") != 0;
+    pipelines_start();
     e = getenv("RECOMP_NV2A_SUBMIT_AGE_US");
     {
         long long us = e ? atoll(e) : SUBMIT_AGE_US_DEFAULT;
@@ -8018,7 +7056,7 @@ static const char *start(void)
         alpha_test_aa_named(e);
     e = getenv("RECOMP_NV2A_VK_SHADER_COMPILE");
     if (e)
-        shader_compile_named(e);
+        nv2a_vk_shader_compile_named(e);
     e = getenv("RECOMP_NV2A_VK_COPYBACK");
     if (e && strcmp(e, "never") == 0)
         g.copyback = NV2A_VK_COPYBACK_NEVER;
@@ -8058,7 +7096,10 @@ void nv2a_vk_init_from_env(void)
         _Exit(1);
     }
     nv2a_vk_settings_load();
-    prepare_first();
+    s_now = quality_wanted();
+    s_ahead = nv2a_vk_pipelines_ahead(&s_now);
+    if (s_ahead)
+        g.samples = s_now.samples;      /* nothing is drawn yet */
 }
 
 void nv2a_vk_textures_via_ram(int on) { g.textures_via_ram = on; }
@@ -8094,6 +7135,5 @@ int nv2a_vk_fade(int on)
 void nv2a_vk_stats(Nv2aVkStats *out)
 {
     *out = s_stats;
-    out->specialized_pipelines = (unsigned)s_specialized_done;
-    out->specialized_due = (unsigned)(s_specialized_count - s_specialized_done);
+    nv2a_vk_pipelines_stats(&out->specialized_pipelines, &out->specialized_due);
 }
