@@ -79,6 +79,8 @@ enum { TOPO_TRIANGLES, TOPO_LINES, TOPO_POINTS };
 #define KEY_EXACT  (1ull << 46)                 /* the shaders with the exact depth */
 #define KEYS_BLENDED (KEY_BLEND | 0x3Full << KEY_BLEND_SRC | 0x3Full << KEY_BLEND_DST \
                       | 7ull << KEY_BLEND_OP)
+/* Set at each draw: no pipeline has them. */
+#define KEYS_AT_A_DRAW (KEYS_BLENDED | 0xFull << KEY_MASK)
 /* With the title's numbers for the blending. */
 uint64_t nv2a_vk_pipeline_key(uint32_t topo, uint32_t mask, int blend, uint32_t src,
                               uint32_t dst, uint32_t eq, int zeta, int depth_clamp,

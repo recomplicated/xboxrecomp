@@ -12,7 +12,7 @@
 #include "nv2a_vk_progress.h"
 
 #define OWN_WORDS 50u
-#define PIPELINES 5120u
+#define PIPELINES 8192u
 #define OWN_MOST  4096u         /* of those, the states' own */
 
 /* What is drawn now lacks its own; then what any draw may need; then what a quality
@@ -229,7 +229,9 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkP
         VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE, VK_DYNAMIC_STATE_DEPTH_BIAS,
         VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP,
         VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
-        VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_LINE_WIDTH
+        VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_LINE_WIDTH,
+        VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT,
+        VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT, VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT
     };
     VkPipelineShaderStageCreateInfo st[2];
     VkVertexInputBindingDescription vb = { 0, sizeof(Nv2aVshOutput),
@@ -311,13 +313,6 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkP
     ms.sampleShadingEnable = (k & KEY_EACH) != 0;
     ms.minSampleShading = 1.0f;
     memset(&at, 0, sizeof at);
-    at.colorWriteMask = (VkColorComponentFlags)((k >> KEY_MASK) & 0xF);
-    if (k & KEY_BLEND) {
-        at.blendEnable = VK_TRUE;
-        at.srcColorBlendFactor = at.srcAlphaBlendFactor = (VkBlendFactor)((k >> KEY_BLEND_SRC) & 0x3F);
-        at.dstColorBlendFactor = at.dstAlphaBlendFactor = (VkBlendFactor)((k >> KEY_BLEND_DST) & 0x3F);
-        at.colorBlendOp = at.alphaBlendOp = (VkBlendOp)((k >> KEY_BLEND_OP) & 7);
-    }
     cb.attachmentCount = (k & KEY_NOTHING) == 0;
     cb.pAttachments = &at;
     cb.logicOpEnable = (k >> KEY_LOGIC) & 1;
@@ -516,6 +511,27 @@ static Nv2aVkPipeline *most_pixels(Nv2aVkPipeline *p)
     return best ? best : other;
 }
 
+static uint64_t program_of(uint64_t k);
+
+/* The first whose program no thread is compiling: after that it takes 10 ms, beside it
+ * as long as the other. */
+static Nv2aVkPipeline *first_apart(Nv2aVkPipeline *p)
+{
+    uint64_t making[65];                /* the most threads, and the executor's */
+    uint32_t i, n = 0;
+
+    for (i = 0; s.busy && i < PIPELINES && n < 65; i++)
+        if (s_pipes[i].hash && !s_pipes[i].own && s_pipes[i].state == MAKING)
+            making[n++] = program_of(s_pipes[i].key);
+    for (; p; p = p->after) {
+        for (i = 0; i < n && making[i] != program_of(p->key); i++)
+            ;
+        if (i == n)
+            break;
+    }
+    return p;
+}
+
 /* The next to compile, or NULL; *soon: there will be one shortly. */
 static Nv2aVkPipeline *take(int *soon)
 {
@@ -527,6 +543,9 @@ static Nv2aVkPipeline *take(int *soon)
 
         if (p && i == FOR_A_DRAW && s.by_pixels) {
             p = most_pixels(p);
+            *soon = !p;
+        } else if (p && i == GENERAL) {
+            p = first_apart(p);
             *soon = !p;
         }
         if (p) {
@@ -683,9 +702,11 @@ static void need(Nv2aVkPipeline *p)
 static Nv2aVkPipeline *find(uint64_t key, const uint32_t *words)
 {
     static int said;
-    uint64_t hash = key * 0x9E3779B97F4A7C15ull;
+    uint64_t hash;
     uint32_t i, n;
 
+    key &= ~KEYS_AT_A_DRAW;
+    hash = key * 0x9E3779B97F4A7C15ull;
     hash ^= hash >> 29;
     for (i = 0; words && i < OWN_WORDS; i++) {
         hash = (hash ^ words[i]) * 0x9E3779B97F4A7C15ull;
@@ -726,18 +747,17 @@ static Nv2aVkPipeline *find_own(uint64_t key, const GpuDraw *d)
 /* ---- drawing -------------------------------------------------------------- */
 
 /* What of a key decides how long a driver takes: the shaders and, where the fragment's
- * is not shared (fragment_part), the channels it writes, how many the surface has (with
- * one or two, how they are blended too) and whether a depth it sets is kept. An RX 480
- * that knows those takes 10 ms for the rest. */
+ * is not shared (fragment_part), a surface of one or two channels and whether a depth it
+ * sets is kept. An RX 480 that knows those takes 10 ms for the rest. */
 static uint64_t program_of(uint64_t k)
 {
     uint64_t of = KEY_PROGRAM | KEY_FIXED | KEY_RECIPROCAL | KEY_EXACT | KEY_TWO_SIDED
                 | KEY_DEPTH_REPLACE | KEY_CUTOUT | KEY_EACH | 3ull << KEY_SAMPLES;
 
     if (!s_card.has_parts) {
-        of |= 0xFull << KEY_MASK | (k & KEY_DEPTH_REPLACE ? KEY_ZETA : 0);
+        of |= k & KEY_DEPTH_REPLACE ? KEY_ZETA : 0;
         if ((k >> KEY_CLASS & 7) == C_8 || (k >> KEY_CLASS & 7) == C_88)
-            of |= 7ull << KEY_CLASS | KEYS_BLENDED;
+            of |= 7ull << KEY_CLASS;
     }
     return k & of;
 }
@@ -746,7 +766,6 @@ static uint64_t program_of(uint64_t k)
 #define WAITED_MS 10.0                  /* and more is said */
 static void waited(const Nv2aVkPipeline *p, double ms)
 {
-    const uint64_t channels = 0xFull << KEY_MASK | 7ull << KEY_CLASS | KEYS_BLENDED;
     uint64_t of = program_of(p->key);
     int like = 0, shaders = 0;
     uint32_t i;
@@ -756,7 +775,7 @@ static void waited(const Nv2aVkPipeline *p, double ms)
             uint64_t other = program_of(s_pipes[i].key);
 
             like |= other == of;
-            shaders |= ((other ^ of) & ~channels) == 0;
+            shaders |= ((other ^ of) & ~(7ull << KEY_CLASS)) == 0;
         }
     s_card.stats->waits++;
     if (!shaders)
@@ -790,7 +809,7 @@ static void drawn_with(uint64_t k)
     Nv2aVkPipeline *p = s_card.log_slow ? find(k, NULL) : NULL;
 
     if (p && !p->drawn)
-        fprintf(stderr, "[NV2A-VK] drawn with: %012llX%s\n", (unsigned long long)k,
+        fprintf(stderr, "[NV2A-VK] drawn with: %012llX%s\n", (unsigned long long)p->key,
                 p->batch ? "" : ", not on the list");
     if (p)
         p->drawn = 1;
@@ -876,48 +895,67 @@ static void ahead(uint64_t k)
         queue(p, GENERAL);
 }
 
-/* For the channels written: all, all but alpha, only alpha and none. Another choice is
- * rare, and logged as waited for. */
-static void ahead_channels(uint64_t k)
-{
-    static const uint32_t masks[4] = { 0xF, 0x7, 0x8, 0 };
-    uint32_t i;
-
-    for (i = 0; i < (s_card.has_parts ? 1u : 4u); i++)
-        ahead(k | (uint64_t)masks[i] << KEY_MASK);
-}
-
 /* Every program output_key() and depth_key() can ask for with these vertices. */
 static void ahead_fragments(uint64_t k, const Nv2aVkQuality *q)
 {
     uint64_t many = k | (uint64_t)log2_of(q->samples) << KEY_SAMPLES;
     uint64_t each = q->each && s_card.sh.each_frag ? KEY_EACH : 0;
 
-    ahead_channels(k);
-    ahead_channels(k | KEY_DEPTH_REPLACE);
+    ahead(k);
+    ahead(k | KEY_DEPTH_REPLACE);
     if (q->samples == 1)
         return;
-    ahead_channels(many | each);
-    ahead_channels(many | each | KEY_DEPTH_REPLACE);
+    ahead(many | each);
+    ahead(many | each | KEY_DEPTH_REPLACE);
     if (q->alpha == NV2A_VK_ALPHA_TEST_AA_PIXEL)
-        ahead_channels(many);
+        ahead(many);
     else if (q->alpha == NV2A_VK_ALPHA_TEST_AA_SAMPLE && s_card.sh.each_frag)
-        ahead_channels(many | KEY_EACH);
+        ahead(many | KEY_EACH);
     else if (!each)
-        ahead_channels(many | KEY_CUTOUT);
+        ahead(many | KEY_CUTOUT);
 }
 
-/* Into surfaces of one and two channels, as plainly as titles do. */
+/* The rest is for cards that compile every pipeline whole: what ten titles drew with in
+ * play (2026-12-16). Once its program is there each takes an RX 480 10 ms, but a scene that
+ * starts asks for many in one frame. What a title lacks, RECOMP_NV2A_VK_STATS says
+ * (drawn_with()). */
+
+/* Over the scene: lines, smooth ones too, points, and only depth. */
+static void ahead_scene(uint64_t k)
+{
+    const uint64_t lines = (uint64_t)TOPO_LINES << KEY_TOPO;
+
+    ahead(k | lines);
+    ahead(k | lines | KEY_SMOOTH);
+    ahead(k | (uint64_t)TOPO_POINTS << KEY_TOPO);
+    ahead(k | KEY_NOTHING);
+}
+
+/* Into surfaces of one and two channels. */
 static void ahead_small(uint64_t k)
 {
-    ahead(k | 0xFull << KEY_MASK | (uint64_t)C_8 << KEY_CLASS);
-    ahead(k | 0xFull << KEY_MASK | (uint64_t)C_88 << KEY_CLASS);
+    k &= ~(7ull << KEY_CLASS);
+    ahead(k | (uint64_t)C_8 << KEY_CLASS);
+    ahead(k | (uint64_t)C_88 << KEY_CLASS);
 }
 
+/* Into pictures, with no depth buffer. */
+static void ahead_pictures(uint64_t k)
+{
+    k &= ~(KEY_ZETA | 7ull << KEY_CLASS);
+    ahead(k);
+    if (k & KEY_FIXED)
+        return;
+    ahead(k | (uint64_t)C_565 << KEY_CLASS);
+    ahead(k | (uint64_t)C_1555 << KEY_CLASS);
+}
+
+/* What a quality draws with. */
 static void quality_list(const Nv2aVkQuality *q)
 {
-    const uint64_t any = 1 | KEY_ZETA | (uint64_t)C_8888 << KEY_CLASS;
+    const uint64_t any = 1 | KEY_ZETA;  /* and C_8888, which is 0 */
     const uint64_t many = (uint64_t)log2_of(q->samples) << KEY_SAMPLES;
+    const uint64_t each = many && q->each && s_card.sh.each_frag ? KEY_EACH : 0;
     const uint64_t depths[3] = { 0, KEY_RECIPROCAL, KEY_EXACT };
     uint32_t fixed, depth, topo;
 
@@ -927,16 +965,24 @@ static void quality_list(const Nv2aVkQuality *q)
         for (depth = 0; depth < (q->exact && s_card.has_exact_depth ? 3u : 2u); depth++) {
             ahead_fragments(k | depths[depth], q);
             ahead_fragments(k | depths[depth] | KEY_TWO_SIDED, q);
-            if (!s_card.has_parts && depths[depth] != KEY_RECIPROCAL) {
-                ahead_small(k | depths[depth]);
-                ahead_small(k | depths[depth] | many | (many && q->each && s_card.sh.each_frag ? KEY_EACH : 0));
+            if (s_card.has_parts || depths[depth] == KEY_RECIPROCAL)
+                continue;
+            ahead_small(k | depths[depth]);
+            ahead_scene(k | depths[depth] | many | each);
+            if (many) {                 /* its surfaces of one sample */
+                ahead_small(k | depths[depth] | many | each);
+                ahead_scene(k | depths[depth]);
             }
+            if (!fixed)                 /* a scene of 16 bits, as Fable's */
+                ahead_fragments(k | depths[depth] | (uint64_t)C_1555 << KEY_CLASS, q);
         }
+        if (!s_card.has_parts)
+            ahead_pictures(k);
         for (topo = TOPO_LINES; topo <= TOPO_POINTS; topo++)
-            ahead(k | (uint64_t)topo << KEY_TOPO | 0xFull << KEY_MASK);
+            ahead(k | (uint64_t)topo << KEY_TOPO);
     }
-    ahead_channels(any);              /* clear()'s, of some channels */
-    ahead_channels(any | many);
+    ahead(any);                         /* clear()'s */
+    ahead(any | many);
 }
 
 static int preparing(void) { return s.batch_done < s.batch_count; }

@@ -53,7 +53,9 @@
     F(vkCmdSetDepthBiasEnable) F(vkCmdSetDepthBias) \
     F(vkCmdSetStencilTestEnable) F(vkCmdSetStencilOp) \
     F(vkCmdSetStencilCompareMask) F(vkCmdSetStencilWriteMask) \
-    F(vkCmdSetStencilReference)
+    F(vkCmdSetStencilReference) \
+    F(vkCmdSetColorBlendEnableEXT) F(vkCmdSetColorBlendEquationEXT) \
+    F(vkCmdSetColorWriteMaskEXT)
 
 #define NV2A_VK_DECLARE(name) extern PFN_##name name;
 extern PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr;

@@ -242,6 +242,7 @@ static struct {
         float    blend[4], bias[3];
         uint32_t cull, front, ztest, zwrite, zop, bias_on;
         uint32_t stest, sop, scmp, swrite, sref;
+        uint64_t output;        /* KEYS_AT_A_DRAW */
         VkRect2D scissor;
     } dyn;
 } g = { .scale = 1, .samples = 1, .copyback = NV2A_VK_COPYBACK_NEVER };
@@ -4607,7 +4608,8 @@ enum {
     DS_BLEND = 1u << 0, DS_CULL = 1u << 1, DS_FRONT = 1u << 2, DS_ZTEST = 1u << 3,
     DS_ZWRITE = 1u << 4, DS_ZOP = 1u << 5, DS_BIAS_ON = 1u << 6, DS_BIAS = 1u << 7,
     DS_STEST = 1u << 8, DS_SOP = 1u << 9, DS_SCMP = 1u << 10, DS_SWRITE = 1u << 11,
-    DS_SREF = 1u << 12, DS_SCISSOR = 1u << 13, DS_INDEX = 1u << 14
+    DS_SREF = 1u << 12, DS_SCISSOR = 1u << 13, DS_INDEX = 1u << 14,
+    DS_OUTPUT = 1u << 15
 };
 
 /* Nonzero: `slot` already holds `v`; else it does from now. */
@@ -4665,6 +4667,24 @@ static void dyn_stencil_op(VkStencilOp fail, VkStencilOp pass, VkStencilOp zfail
                                 | (uint32_t)zfail << 16 | (uint32_t)cmp << 24);
 }
 
+/* What of the key no pipeline has. */
+static void dyn_output(uint64_t key)
+{
+    VkBool32 on = (key & KEY_BLEND) != 0;
+    VkColorComponentFlags mask = (VkColorComponentFlags)(key >> KEY_MASK & 0xF);
+    VkColorBlendEquationEXT e;
+
+    key &= KEYS_AT_A_DRAW;
+    if (dyn_same(DS_OUTPUT, &g.dyn.output, &key, sizeof key))
+        return;
+    e.srcColorBlendFactor = e.srcAlphaBlendFactor = (VkBlendFactor)(key >> KEY_BLEND_SRC & 0x3F);
+    e.dstColorBlendFactor = e.dstAlphaBlendFactor = (VkBlendFactor)(key >> KEY_BLEND_DST & 0x3F);
+    e.colorBlendOp = e.alphaBlendOp = (VkBlendOp)(key >> KEY_BLEND_OP & 7);
+    vkCmdSetColorBlendEnableEXT(g.cmd, 0, 1, &on);
+    vkCmdSetColorBlendEquationEXT(g.cmd, 0, 1, &e);
+    vkCmdSetColorWriteMaskEXT(g.cmd, 0, 1, &mask);
+}
+
 /* `scissor` in the title's pixels. */
 static int submit(const GpuDraw *d, uint32_t verts, uint32_t vertex, uint32_t indices,
                   uint64_t key, const VkRect2D *scissor)
@@ -4703,6 +4723,7 @@ static int submit(const GpuDraw *d, uint32_t verts, uint32_t vertex, uint32_t in
         vkCmdBindPipeline(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         g.bound_pipe = pipe;
     }
+    dyn_output(key);
     if (!dyn_same(DS_SCISSOR, &g.dyn.scissor, &clip, sizeof clip))
         vkCmdSetScissor(g.cmd, 0, 1, &clip);
     push[0] = g.last_index;
@@ -6497,6 +6518,7 @@ typedef struct {
     VkPhysicalDeviceLineRasterizationFeaturesEXT lines;
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT parts;
     VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR bary;
+    VkPhysicalDeviceExtendedDynamicState3FeaturesEXT blend;
 } Features;
 
 typedef struct { int border, smooth_lines, parts, stencil_export, exact; } Extras;
@@ -6511,6 +6533,7 @@ static void features_chain(Features *x)
     x->lines.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT;
     x->parts.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT;
     x->bary.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR;
+    x->blend.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT;
     x->f.pNext = &x->v12;
     x->v12.pNext = &x->v13;
 }
@@ -6522,7 +6545,8 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
     VkPhysicalDeviceProperties p;
 
     vkGetPhysicalDeviceProperties(phys, &p);
-    if (p.apiVersion < VK_API_VERSION_1_3)
+    if (p.apiVersion < VK_API_VERSION_1_3
+        || !has_extension(phys, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME))
         return 0;
     features_chain(&have);
     extra->border = has_extension(phys, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
@@ -6545,6 +6569,8 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
         have.bary.pNext = have.v13.pNext;
         have.v13.pNext = &have.bary;
     }
+    have.blend.pNext = have.v13.pNext;
+    have.v13.pNext = &have.blend;
     vkGetPhysicalDeviceFeatures2(phys, &have.f);
     extra->exact = extra->exact && have.bary.fragmentShaderBarycentric
                  && have.f.features.shaderFloat64;
@@ -6557,6 +6583,9 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
         || !have.v12.timelineSemaphore
         || !have.v13.dynamicRendering || !have.v13.synchronization2
         || !have.v13.shaderDemoteToHelperInvocation
+        || !have.blend.extendedDynamicState3ColorBlendEnable
+        || !have.blend.extendedDynamicState3ColorBlendEquation
+        || !have.blend.extendedDynamicState3ColorWriteMask
         || !have.f.features.shaderSampledImageArrayDynamicIndexing
         || !have.f.features.textureCompressionBC)
         return 0;
@@ -6601,6 +6630,11 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
         want->bary.pNext = want->v13.pNext;
         want->v13.pNext = &want->bary;
     }
+    want->blend.extendedDynamicState3ColorBlendEnable = VK_TRUE;
+    want->blend.extendedDynamicState3ColorBlendEquation = VK_TRUE;
+    want->blend.extendedDynamicState3ColorWriteMask = VK_TRUE;
+    want->blend.pNext = want->v13.pNext;
+    want->v13.pNext = &want->blend;
     return 1;
 }
 
@@ -6611,7 +6645,7 @@ static int create_device(void)
     VkQueueFamilyProperties fam[32];
     VkDeviceQueueCreateInfo qi = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
     VkDeviceCreateInfo ci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
-    const char *ext[12];
+    const char *ext[13];
     const char *const *more;
     uint32_t exts = 0, queues = 1;
     float one[2] = { 1.0f, 1.0f };
@@ -6666,6 +6700,7 @@ static int create_device(void)
         ext[exts++] = VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME;
     if (extra.exact)
         ext[exts++] = VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME;
+    ext[exts++] = VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME;
     more =nv2a_vk_present_device_extensions(&n);
     for (i = 0; i < n; i++)
         ext[exts++] = more[i];
@@ -7083,6 +7118,15 @@ int nv2a_vk_init(void)
     return !why;
 }
 
+/* For who has no log open. Only with a window, so that a run by a script never waits. */
+static void say_unsupported(void)
+{
+    if (!g.dev && getenv("RECOMP_FB_WINDOW"))
+        MessageBoxA(NULL, "Your graphics card or driver does not support the Vulkan version"
+                    " this game needs.\n\nTry updating your graphics driver.",
+                    "Cannot start the game", MB_OK | MB_ICONERROR);
+}
+
 void nv2a_vk_init_from_env(void)
 {
     const char *e = getenv("RECOMP_NV2A_VK"), *why;
@@ -7095,6 +7139,7 @@ void nv2a_vk_init_from_env(void)
                 " (%s): ending. RECOMP_NV2A_VK=0 draws on the CPU.\n", why);
         fflush(stdout);
         fflush(stderr);
+        say_unsupported();
         _Exit(1);
     }
     nv2a_vk_settings_load();

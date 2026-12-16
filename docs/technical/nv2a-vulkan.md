@@ -148,22 +148,35 @@ each is compiled before its first draw, to compare.
   with the picture stopped: the fragment's program, again for each set of colour
   channels it writes (all, no alpha, only alpha). With any of those compiled, 15 other
   states took 12 to 160 ms. Unoptimised it is 1.6 to 1.8 s.
+- How a draw blends and the channels it writes are set at the draw
+  (`VK_EXT_extended_dynamic_state3`, `dyn_output()`), and are no part of a pipeline. The
+  driver then compiles one program for all of them, not one for each set of channels. On
+  that RX 480 nothing more was compiled at a draw, 48 pictures of random blending were the
+  same and a layer took as long to draw (2026-12-16). The list is 35 pipelines, not 498,
+  in 25 s, not 53. So the extension is required: without it any list had gaps of 8 s.
 - They are always compiled optimised, as Dolphin does: before the title starts, for a
   setting changed while it runs (the old one is drawn until they are there) and where a
   draw lacks one. So the next start with that setting finds them in the cache's file. At
   4x, until the states' own are there, the RX 480 took 26 ms a frame with them at one
   spot, not 58, and 23 at another, not 41 (2026-12-16); the first start took 55 s, not 11.
 - A state drawn later whose program was compiled in the same run takes that card 10 ms.
-  Where the program came from the cache's file it took 8 s, once: the title waits for it.
+  Where the program came from the cache's file it took 8 s, once: the title waits for it,
+  as the file gives back whole pipelines and not their programs.
   Unoptimised it was 1.2 s, but then the next start compiled the whole list again.
 - Those few programs are the same for any title, so a title's run compiles them
   before it starts, with a window that says so (`nv2a_vk_progress.c`): those the
   settings can draw with, each vertex shader with each fragment shader
   (`quality_list()`, checked by the `nv2a-vk-listed` tests). With the driver's cache
-  empty an RX 480 with an i7-4790 takes 55 s (2026-12-16). 20 other states of blending, surface, topology and
-  depth buffer then took it 11 ms at most. Closing the window ends the title and saves none: with 12 of
-  76 saved, the RX 480's next start took as long as the first. `RECOMP_NV2A_VK_PREPARE=0`
+  empty an RX 480 with an i7-4790 takes 27 s (2026-12-16). Closing the window ends the
+  title and saves none: with 12 of 76 saved, its next start took as long as the first. `RECOMP_NV2A_VK_PREPARE=0`
   turns it off.
+- Where fragment shaders are not shared (no `VK_EXT_graphics_pipeline_library`) the list
+  also has what ten titles drew with in play, on recorded routes and in 60 captured frames:
+  lines, points, surfaces of one and two channels, pictures without a depth buffer and
+  scenes of 16 bits. That is 35 pipelines, or 124 with antialiasing and the exact depth.
+- To see what a title lacks: `RECOMP_NV2A_VK_STATS=1` writes each kind of pipeline it draws
+  with once, and whether it was on the list. On a card with that extension add
+  `RECOMP_NV2A_VK_PARTS=0`, or most are missing as they are not needed there.
 - A change of antialiasing, alpha test or exact depth is compiled behind the title.
   Then the title's draws are looked up as the new setting will draw them (`next_draw()`),
   and what they lack is compiled, their own pipelines too. The change is drawn once
@@ -220,8 +233,9 @@ each is compiled before its first draw, to compare.
 `src/nv2a_vk`, off by default. Build with `-DXBOXRECOMP_NV2A_VK=ON` (and
 `XBOXRECOMP_VULKAN_INCLUDE`, the Vulkan headers); run with
 `RECOMP_PB_EXEC=1 RECOMP_NV2A_VK=1`. It needs a Vulkan 1.3 device with
-descriptor indexing; without one the process ends with one line that says
-why. `RECOMP_NV2A_VK=0` asks for the CPU rasteriser.
+descriptor indexing and `VK_EXT_extended_dynamic_state3` (a GTX 745 or an RX 400 at the
+oldest, with a driver from 2023); without one the process ends with one line that says
+why, and a message for the player if it has a window. `RECOMP_NV2A_VK=0` asks for the CPU rasteriser.
 A draw or a clear into a target the card cannot draw is not drawn at all:
 it is counted (`RECOMP_NV2A_VK_STATS`, and `nv2a-replay --mode vulkan`) and
 the target's format is said once.

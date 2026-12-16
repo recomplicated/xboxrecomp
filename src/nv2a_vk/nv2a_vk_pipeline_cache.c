@@ -8,7 +8,7 @@
 #include "nv2a_vk_pipeline_cache.h"
 
 #define MAGIC 0x4332564Eu               /* NV2C */
-#define MOST  (256u << 20)
+#define MOST  (512u << 20)
 
 /* Before the data: a driver checks whose it is, not whether it is whole. */
 typedef struct { uint32_t magic, bytes; uint64_t sum; } Head;
