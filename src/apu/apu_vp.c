@@ -393,6 +393,22 @@ static void race_busy(MCPXAPUState *d, unsigned v)
         apu_race_note(d, APU_RACE_BUSY, v);
 }
 
+/* A method this model does not run: logged once each. */
+static unsigned s_fe_unknown;
+
+static void fe_unknown(uint32_t method, uint32_t argument)
+{
+    static uint32_t seen[0x10000 / 4 / 32];
+    uint32_t i = (method & 0xFFFF) / 4;
+
+    if (seen[i / 32] & (1u << i % 32))
+        return;
+    seen[i / 32] |= 1u << i % 32;
+    s_fe_unknown++;
+    fprintf(stderr, "[APU] front-end method 0x%X (argument 0x%X) is not known:"
+                    " ignored\n", method, argument);
+}
+
 static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
 {
     unsigned int slot;
@@ -807,8 +823,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
                     method < NV1BA0_PIO_SET_OUTBUF_LEN + 32)) {
             /* Outbuf base/length - ignore for now */
         } else {
-            /* Unknown method - silently ignore */
-            DPRINTF("Unknown FE method: 0x%08X arg=0x%08X\n", method, argument);
+            fe_unknown(method, argument);
         }
         break;
     }

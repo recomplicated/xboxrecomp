@@ -579,6 +579,21 @@ static void pio_free_counts_waiting_methods(void)
     CHECK(mcpx_apu_vp_read(&d, NV1BA0_PIO_FREE, 4) == 0x80, "not empty after the resume");
 }
 
+/* A method the model does not know is logged the first time only. */
+static void unknown_methods_are_logged_once(void)
+{
+    static MCPXAPUState d;
+    unsigned before = s_fe_unknown;
+
+    memset(&d, 0, sizeof(d));
+    mcpx_apu_vp_write(&d, 0x1F8, 1, 4);
+    mcpx_apu_vp_write(&d, 0x1F8, 2, 4);
+    mcpx_apu_vp_write(&d, 0x1FC, 1, 4);
+    mcpx_apu_vp_write(&d, NV1BA0_PIO_SET_CURRENT_VOICE, 1, 4);
+    CHECK(s_fe_unknown == before + 2, "%u unknown methods logged, expected 2",
+          s_fe_unknown - before);
+}
+
 /* The title starts 0x13 at the top of 2D list 0x17 -> 0x20 while the front end is
  * trapped on the idle 0x17. DirectSound takes no voice out until PIO_FREE says the
  * start has run; taken out sooner, 0x17 is what 0x13 gets linked to, and 0x20 is lost. */
@@ -911,6 +926,7 @@ int main(void)
     voice_taken_out_during_the_walk_loses_none();
     pio_free_counts_waiting_methods();
     voice_started_behind_a_trap_loses_none();
+    unknown_methods_are_logged_once();
     race_counters_see_each_race();
     filter_matches_console();
     decay_matches_console();
@@ -934,6 +950,7 @@ int main(void)
          "one taken out during the walk loses none behind it; "
          "PIO_FREE counts the methods that wait; "
          "a voice started behind a trap loses none; "
+         "an unknown method is logged once; "
          "the race counters see each open race; "
          "the voice filter, decay, release, resampler and pitch ceiling match the "
          "console.");
