@@ -183,11 +183,16 @@
 #define NV1BA0_PIO_SET_VOICE_SSL_A                       0x00000320
 #   define NV1BA0_PIO_SET_VOICE_SSL_A_COUNT                 0x000000FF
 #   define NV1BA0_PIO_SET_VOICE_SSL_A_BASE                  0xFFFFFF00
+/* The voice's oscillators, as DirectSound's SetLFO packs them (read from
+ * titles' code): delay and speed here and in LFO_ENV, depths (pitch, filter,
+ * volume) in LFO_MOD. */
+#define NV1BA0_PIO_SET_VOICE_CFG_LFO                     0x00000350
 #define NV1BA0_PIO_SET_VOICE_SSL_B                       0x0000035C
 #define NV1BA0_PIO_SET_VOICE_TAR_VOLA                    0x00000360
 #define NV1BA0_PIO_SET_VOICE_TAR_VOLB                    0x00000364
 #define NV1BA0_PIO_SET_VOICE_TAR_VOLC                    0x00000368
 #define NV1BA0_PIO_SET_VOICE_LFO_ENV                     0x0000036C
+#define NV1BA0_PIO_SET_VOICE_LFO_MOD                     0x00000370
 #define NV1BA0_PIO_SET_VOICE_TAR_FCA                     0x00000374
 #define NV1BA0_PIO_SET_VOICE_TAR_FCB                     0x00000378
 #define NV1BA0_PIO_SET_VOICE_TAR_PITCH                   0x0000037C

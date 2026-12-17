@@ -409,6 +409,17 @@ static void fe_unknown(uint32_t method, uint32_t argument)
                     " ignored\n", method, argument);
 }
 
+/* A voice given an oscillator depth sounds without its vibrato or tremolo:
+ * the oscillators are not modelled. */
+static unsigned s_lfo_uses;
+
+static void lfo_used(unsigned v, uint32_t depths)
+{
+    if ((++s_lfo_uses & (s_lfo_uses - 1)) == 0)
+        fprintf(stderr, "[APU] voice %u uses an oscillator (depths 0x%08X): not"
+                        " modelled (%u so far)\n", v, depths, s_lfo_uses);
+}
+
 static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
 {
     unsigned int slot;
@@ -681,6 +692,12 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
     case NV1BA0_PIO_SET_VOICE_LFO_ENV:
         voice_set_mask(d, (uint16_t)d->regs[NV_PAPU_FECV],
                        NV_PAVS_VOICE_TAR_LFO_ENV, 0xFFFFFFFF, argument);
+        break;
+    case NV1BA0_PIO_SET_VOICE_CFG_LFO:
+        break;                  /* no effect without a depth */
+    case NV1BA0_PIO_SET_VOICE_LFO_MOD:
+        if (argument)
+            lfo_used(d->regs[NV_PAPU_FECV] & 0xFFFF, argument);
         break;
     case NV1BA0_PIO_SET_VOICE_TAR_FCA:
         voice_set_mask(d, (uint16_t)d->regs[NV_PAPU_FECV],

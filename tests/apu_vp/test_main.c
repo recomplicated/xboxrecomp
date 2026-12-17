@@ -606,6 +606,22 @@ static void unknown_methods_are_logged_once(void)
           s_fe_unknown - before);
 }
 
+/* DirectSound sends every new voice its oscillators, off; only a depth counts. */
+static void only_an_oscillator_with_a_depth_is_logged(void)
+{
+    static MCPXAPUState d;
+    unsigned uses = s_lfo_uses, unknown = s_fe_unknown;
+
+    memset(&d, 0, sizeof(d));
+    mcpx_apu_vp_write(&d, NV1BA0_PIO_SET_CURRENT_VOICE, 5, 4);
+    mcpx_apu_vp_write(&d, NV1BA0_PIO_SET_VOICE_CFG_LFO, 0x12340000, 4);
+    mcpx_apu_vp_write(&d, NV1BA0_PIO_SET_VOICE_LFO_MOD, 0, 4);
+    CHECK(s_lfo_uses == uses, "an oscillator with no depth was logged");
+    mcpx_apu_vp_write(&d, NV1BA0_PIO_SET_VOICE_LFO_MOD, 0x10, 4);
+    CHECK(s_lfo_uses == uses + 1, "%u uses, expected 1", s_lfo_uses - uses);
+    CHECK(s_fe_unknown == unknown, "the oscillator's methods count as unknown");
+}
+
 /* The title starts 0x13 at the top of 2D list 0x17 -> 0x20 while the front end is
  * trapped on the idle 0x17. DirectSound takes no voice out until PIO_FREE says the
  * start has run; taken out sooner, 0x17 is what 0x13 gets linked to, and 0x20 is lost. */
@@ -1077,6 +1093,7 @@ int main(void)
     pio_free_counts_waiting_methods();
     voice_started_behind_a_trap_loses_none();
     unknown_methods_are_logged_once();
+    only_an_oscillator_with_a_depth_is_logged();
     paused_lists_are_not_walked();
     a_pause_waits_for_the_walk();
     a_sync_waits_behind_a_trap();
@@ -1104,6 +1121,7 @@ int main(void)
          "PIO_FREE counts the methods that wait; "
          "a voice started behind a trap loses none; "
          "an unknown method is logged once; "
+         "a voice's oscillator is logged when it has a depth; "
          "paused lists are not walked; a pause waits for the walk; "
          "a sync is done after both; "
          "the race counters see each open race; "
