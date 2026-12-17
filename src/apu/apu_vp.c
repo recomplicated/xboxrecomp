@@ -565,6 +565,26 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         break;
     }
 
+    case NV1BA0_PIO_LIST_PROCESSING:
+        /* DirectSound takes a voice out of a list by itself between a pause
+         * and a resume. The pause is the sequencer's own switch: a console's
+         * SECTL goes from 0x0F to 0x07, and any XCNTMODE written on ends it.
+         * Atomic: the frame thread runs the methods that waited. */
+        if (argument > 1) {
+            fe_unknown(method, argument);
+            break;
+        }
+        if (argument) {
+            if (!mcpx_apu_seq_on(d))
+                qatomic_or(&d->regs[NV_PAPU_SECTL], NV_PAPU_SECTL_XCNTMODE_ON);
+        } else {
+            static unsigned pauses;
+            qatomic_and(&d->regs[NV_PAPU_SECTL], ~NV_PAPU_SECTL_XCNTMODE);
+            if ((++pauses & (pauses - 1)) == 0)
+                fprintf(stderr, "[APU] the title paused its voice lists (%u)\n", pauses);
+        }
+        break;
+
     case NV1BA0_PIO_VOICE_OFF:
         if (apu_ssl_log_voice(argument & NV1BA0_PIO_VOICE_OFF_HANDLE))
             apu_ssl_logf("v%u off", argument & NV1BA0_PIO_VOICE_OFF_HANDLE);
@@ -900,6 +920,14 @@ void mcpx_apu_vp_write(void *opaque, hwaddr addr, uint64_t val,
         fe_method(d, (uint32_t)addr, (uint32_t)val);
     }
     ReleaseSRWLockExclusive(&s_fe_lock);
+
+    /* A pause returns once the walk under way has ended: DirectSound waits
+     * 667 us for it at most, then changes the lists. Waited for without
+     * s_fe_lock, which the walk takes to end; it needs nothing else that a
+     * title's thread can hold. No walk is under way while methods queue. */
+    if (addr == NV1BA0_PIO_LIST_PROCESSING)
+        while (!mcpx_apu_seq_on(d) && d->vp.walking)
+            SwitchToThread();
 }
 
 /* PIO_FREE: the bytes free in the PIO FIFO, 4 a method. The methods that wait
@@ -935,6 +963,21 @@ void mcpx_apu_fe_resumed(MCPXAPUState *d)
     if (s_feq_n && !fe_trapped(d))
         fe_drain(d);
     ReleaseSRWLockExclusive(&s_fe_lock);
+}
+
+/* The walk of the voice lists starts, unless the sequencer is off. What the
+ * title sent behind a trap runs first: a pause may be in there. */
+static bool walk_begin(MCPXAPUState *d)
+{
+    bool run;
+
+    AcquireSRWLockExclusive(&s_fe_lock);
+    if (s_feq_n && !fe_trapped(d))
+        fe_drain(d);
+    run = mcpx_apu_seq_on(d);
+    d->vp.walking = run;
+    ReleaseSRWLockExclusive(&s_fe_lock);
+    return run;
 }
 
 /* ============================================================
@@ -2356,7 +2399,7 @@ static bool list_cut(MCPXAPUState *d, hwaddr top, uint16_t prev, uint16_t v)
     return true;
 }
 
-void mcpx_apu_vp_frame(MCPXAPUState *d,
+bool mcpx_apu_vp_frame(MCPXAPUState *d,
                         float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
 {
     /* Idle voices found by the walk: the first in walk order, and the first
@@ -2365,6 +2408,8 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
     bool past_last = d->vp.idle_trap_last == 0xFFFF;
     bool first_starting = false, next_starting = false;
 
+    if (!walk_begin(d))
+        return false;
     memset(d->vp.sample_buf, 0, sizeof(d->vp.sample_buf));
     if (!s_st_d) {
         s_st_d = d;
@@ -2467,10 +2512,12 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
      * never). */
     {
         uint16_t pick = next_idle != 0xFFFF ? next_idle : first_idle;
+        /* Under s_fe_lock: a title method is either done before the trap or
+         * queued behind it (mcpx_apu_vp_write). The walk ends in the same
+         * step, so a title that sees the trap or the pause has the lists to
+         * itself. */
+        AcquireSRWLockExclusive(&s_fe_lock);
         if (pick != 0xFFFF) {
-            /* Under s_fe_lock: a title method is either done before the trap
-             * or queued behind it (mcpx_apu_vp_write). */
-            AcquireSRWLockExclusive(&s_fe_lock);
             /* Not idle: a title's VOICE_ON had listed it and not yet made it
              * active when the walk passed, or has made it active since. No
              * trap then: DirectSound's routine would take a playing voice out
@@ -2483,12 +2530,14 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
             if (!fe_trapped(d) && started
                     && (d->regs[NV_PAPU_FETFORCE1] & NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE))
                 apu_race_note(d, APU_RACE_IDLE_ON, pick);
-            if (!fe_trapped(d) && !started) {
+            /* Stopped during this walk: the title wants no trap now either. */
+            if (!fe_trapped(d) && !started && mcpx_apu_seq_on(d)) {
                 fe_method(d, SE2FE_IDLE_VOICE, pick);
                 d->vp.idle_trap_last = pick;
             }
-            ReleaseSRWLockExclusive(&s_fe_lock);
         }
+        d->vp.walking = 0;
+        ReleaseSRWLockExclusive(&s_fe_lock);
     }
 
     apu_race_report();
@@ -2508,6 +2557,7 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
         memset(d->vp.sample_buf, 0, sizeof(d->vp.sample_buf));
         memset(mixbins, 0, sizeof(float) * NUM_MIXBINS * NUM_SAMPLES_PER_FRAME);
     }
+    return true;
 }
 
 /* ============================================================

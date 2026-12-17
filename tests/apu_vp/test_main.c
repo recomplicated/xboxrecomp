@@ -49,6 +49,7 @@ uint8_t *g_apu_ram_ptr;
 #define VOICE_BASE 0x10000u   /* NV_PAPU_VPVADDR */
 #define SGE_BASE   0x20000u   /* NV_PAPU_VPSGEADDR */
 #define DATA_BASE  0x30000u   /* what SGE entry 0 names */
+#define NOTIFIER_BASE 0x40000u   /* NV_PAPU_FENADDR */
 
 static uint8_t *s_ram;
 static int s_failures;
@@ -330,6 +331,7 @@ static void idle_traps_take_turns(void)
 
     memset(s_ram, 0, RAM_SIZE);
     memset(&d, 0, sizeof(d));
+    d.regs[NV_PAPU_SECTL] = NV_PAPU_SECTL_XCNTMODE_ON;
     d.regs[NV_PAPU_VPVADDR] = VOICE_BASE;
     d.regs[NV_PAPU_FETFORCE1] = NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE;
     d.regs[NV_PAPU_TVL2D] = 0xF2;
@@ -478,6 +480,7 @@ static void self_linked_idle_voice_is_cut_out(void)
 
     memset(s_ram, 0, RAM_SIZE);
     memset(&d, 0, sizeof(d));
+    d.regs[NV_PAPU_SECTL] = NV_PAPU_SECTL_XCNTMODE_ON;
     d.regs[NV_PAPU_VPVADDR] = VOICE_BASE;
     d.regs[NV_PAPU_FETFORCE1] = NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE;
     d.regs[NV_PAPU_TVL2D] = 0x13;
@@ -537,6 +540,7 @@ static void voice_taken_out_during_the_walk_loses_none(void)
     for (at_top = 0; at_top < 2; at_top++) {
         memset(s_ram, 0, RAM_SIZE);
         memset(&d, 0, sizeof(d));
+        d.regs[NV_PAPU_SECTL] = NV_PAPU_SECTL_XCNTMODE_ON;
         d.regs[NV_PAPU_VPVADDR] = VOICE_BASE;
         d.regs[NV_PAPU_FETFORCE1] = NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE;
         d.regs[NV_PAPU_TVL2D] = at_top ? 0x17 : 0x13;
@@ -627,6 +631,115 @@ static void voice_started_behind_a_trap_loses_none(void)
           link_of(&d, 0x13));
 }
 
+/* 2D list 0x13 -> 0x17 -> 0x20, all idle, with the idle trap on. */
+static void three_idle_voices(MCPXAPUState *d)
+{
+    memset(s_ram, 0, RAM_SIZE);
+    memset(d, 0, sizeof(*d));
+    d->regs[NV_PAPU_SECTL] = NV_PAPU_SECTL_XCNTMODE_ON;
+    d->regs[NV_PAPU_VPVADDR] = VOICE_BASE;
+    d->regs[NV_PAPU_FENADDR] = NOTIFIER_BASE;
+    d->regs[NV_PAPU_FETFORCE1] = NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE;
+    d->regs[NV_PAPU_TVL2D] = 0x13;
+    d->regs[NV_PAPU_TVL3D] = 0xFFFF;
+    d->regs[NV_PAPU_TVLMP] = 0xFFFF;
+    d->vp.idle_trap_last = 0xFFFF;
+    link_to(d, 0x13, 0x17);
+    link_to(d, 0x17, 0x20);
+    link_to(d, 0x20, 0xFFFF);
+}
+
+static unsigned s_walked;
+
+static void count_walked(MCPXAPUState *d, int window, uint16_t v)
+{
+    (void)d; (void)v;
+    s_walked += window == RACE_W_WALK;
+}
+
+/* A pause switches the sequencer off (SECTL's XCNTMODE, as on a console): the lists
+ * are not walked and trap on nothing, until a resume or SECTL switches it on. A pause
+ * sent behind a trap holds from the next frame on. */
+static void paused_lists_are_not_walked(void)
+{
+    static MCPXAPUState d;
+    static float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
+
+    three_idle_voices(&d);
+    d.regs[NV_PAPU_SECTL] |= 7;
+    s_walked = 0;
+    s_race_hook = count_walked;
+
+    mcpx_apu_vp_write(&d, NV1BA0_PIO_LIST_PROCESSING, 0, 4);
+    CHECK(!mcpx_apu_vp_frame(&d, mixbins) && s_walked == 0, "a paused list was walked");
+    CHECK(!fe_trapped(&d), "a paused list trapped");
+    CHECK(d.regs[NV_PAPU_SECTL] == 7, "SECTL %08X under a pause, expected 7",
+          d.regs[NV_PAPU_SECTL]);
+
+    mcpx_apu_vp_write(&d, NV1BA0_PIO_LIST_PROCESSING, 1, 4);
+    CHECK(mcpx_apu_vp_frame(&d, mixbins) && s_walked == 3, "a resumed list was not walked");
+    CHECK(fe_trapped(&d), "a resumed list did not trap");
+
+    mcpx_apu_vp_write(&d, NV1BA0_PIO_LIST_PROCESSING, 0, 4);
+    CHECK(mcpx_apu_seq_on(&d), "the pause ran while trapped");
+    d.regs[NV_PAPU_FECTL] &= ~NV_PAPU_FECTL_FEMETHMODE;   /* resumed, not yet drained */
+    CHECK(!mcpx_apu_vp_frame(&d, mixbins) && s_walked == 3,
+          "the list was walked ahead of the pause behind the trap");
+
+    mcpx_apu_vp_write(&d, NV1BA0_PIO_LIST_PROCESSING, 0, 4);   /* twice: no count */
+    d.regs[NV_PAPU_SECTL] |= NV_PAPU_SECTL_XCNTMODE_ON;
+    CHECK(mcpx_apu_vp_frame(&d, mixbins) && s_walked == 6,
+          "a pause outlived the sequencer's start");
+    s_race_hook = NULL;
+}
+
+static HANDLE s_pause_start, s_pause_done;
+static bool s_done_during_walk;
+
+static DWORD WINAPI pause_lists(LPVOID arg)
+{
+    MCPXAPUState *d = (MCPXAPUState *)arg;
+
+    WaitForSingleObject(s_pause_start, INFINITE);
+    mcpx_apu_vp_write(d, NV1BA0_PIO_LIST_PROCESSING, 0, 4);
+    SetEvent(s_pause_done);
+    return 0;
+}
+
+/* At the second voice the title pauses, and the walk stays there for 50 ms after. */
+static void pause_at_0x17(MCPXAPUState *d, int window, uint16_t v)
+{
+    if (window != RACE_W_WALK || v != 0x17)
+        return;
+    SetEvent(s_pause_start);
+    while (mcpx_apu_seq_on(d))
+        SwitchToThread();
+    s_done_during_walk = WaitForSingleObject(s_pause_done, 50) == WAIT_OBJECT_0;
+}
+
+/* The title's pause does not return while a walk is under way, and that walk, which
+ * it waits for, does end and traps on nothing. */
+static void a_pause_waits_for_the_walk(void)
+{
+    static MCPXAPUState d;
+    static float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
+    HANDLE t;
+
+    three_idle_voices(&d);
+    s_pause_start = CreateEvent(NULL, TRUE, FALSE, NULL);
+    s_pause_done = CreateEvent(NULL, TRUE, FALSE, NULL);
+    t = CreateThread(NULL, 0, pause_lists, &d, 0, NULL);
+    s_race_hook = pause_at_0x17;
+    mcpx_apu_vp_frame(&d, mixbins);
+    s_race_hook = NULL;
+    CHECK(!s_done_during_walk, "the pause was over with the walk still in the lists");
+    CHECK(WaitForSingleObject(t, 5000) == WAIT_OBJECT_0, "the pause never returned");
+    CHECK(!fe_trapped(&d), "the walk trapped after the pause");
+    CloseHandle(t);
+    CloseHandle(s_pause_start);
+    CloseHandle(s_pause_done);
+}
+
 /* The race counters (apu_state.h). s_race_hook runs the other thread's part
  * inside each window, so one thread shows what two do by chance. Each check
  * also records the damage, which a fix will turn round. */
@@ -638,6 +751,7 @@ static void rc_reset(int window)
 {
     memset(s_ram, 0, RAM_SIZE);
     memset(&s_rc_d, 0, sizeof(s_rc_d));
+    s_rc_d.regs[NV_PAPU_SECTL] = NV_PAPU_SECTL_XCNTMODE_ON;
     memset((void *)apu_race, 0, sizeof(apu_race));
     qemu_cond_init(&s_rc_d.cond);
     s_rc_d.regs[NV_PAPU_VPVADDR] = VOICE_BASE;
@@ -927,6 +1041,8 @@ int main(void)
     pio_free_counts_waiting_methods();
     voice_started_behind_a_trap_loses_none();
     unknown_methods_are_logged_once();
+    paused_lists_are_not_walked();
+    a_pause_waits_for_the_walk();
     race_counters_see_each_race();
     filter_matches_console();
     decay_matches_console();
@@ -951,6 +1067,7 @@ int main(void)
          "PIO_FREE counts the methods that wait; "
          "a voice started behind a trap loses none; "
          "an unknown method is logged once; "
+         "paused lists are not walked; a pause waits for the walk; "
          "the race counters see each open race; "
          "the voice filter, decay, release, resampler and pitch ceiling match the "
          "console.");

@@ -473,7 +473,7 @@ void mcpx_apu_write(void *opaque, hwaddr addr, uint64_t val,
             uint32_t sectl = qatomic_read(&d->regs[NV_PAPU_SECTL]);
             uint32_t fectl = qatomic_read(&d->regs[NV_PAPU_FECTL]);
             bool running =
-                ((sectl & NV_PAPU_SECTL_XCNTMODE) != NV_PAPU_SECTL_XCNTMODE_OFF)
+                mcpx_apu_seq_on(d)
                 && ((fectl & NV_PAPU_FECTL_FEMETHMODE)
                     != NV_PAPU_FECTL_FEMETHMODE_HALTED);
             if (running && d->pause_requested) {
@@ -1153,7 +1153,10 @@ static void se_frame(MCPXAPUState *d)
     float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
     memset(mixbins, 0, sizeof(mixbins));
 
-    mcpx_apu_vp_frame(d, mixbins);
+    if (!mcpx_apu_vp_frame(d, mixbins)) {
+        mcpx_debug_end_frame();
+        return;                 /* stopped since the frame was decided on */
+    }
     mcpx_apu_dsp_frame(d, mixbins);
     mcpx_apu_monitor_frame(d);
 
@@ -1176,11 +1179,9 @@ static void se_frame(MCPXAPUState *d)
  * in its first 35 s (Splinter Cell twice, 11-14 ms, the rest never). */
 int mcpx_apu_frame_kind(MCPXAPUState *d)
 {
-    int xcntmode = GET_MASK(qatomic_read(&d->regs[NV_PAPU_SECTL]),
-                            NV_PAPU_SECTL_XCNTMODE);
     uint32_t fectl = qatomic_read(&d->regs[NV_PAPU_FECTL]);
 
-    if (xcntmode == NV_PAPU_SECTL_XCNTMODE_OFF) {
+    if (!mcpx_apu_seq_on(d)) {
         if (d->seq_ran) {
             d->seq_ran = false;
             apu_stats_event(APU_ST_SEQ, 0, 0);
