@@ -2394,21 +2394,16 @@ static uint16_t list_after(MCPXAPUState *d, hwaddr top, uint16_t prev)
                                    NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
 }
 
-/* Ends the list before v, if it still leads there: the title writes links meanwhile. */
-static bool list_cut(MCPXAPUState *d, hwaddr top, uint16_t prev, uint16_t v)
-{
-    const uint32_t mask = NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE;
-    volatile LONG *p = prev == 0xFFFF ? (volatile LONG *)&d->regs[top]
-        : (volatile LONG *)mcpx_apu_phys(d->regs[NV_PAPU_VPVADDR] + prev * NV_PAVS_SIZE
-                                         + NV_PAVS_VOICE_TAR_PITCH_LINK);
-    LONG old;
+/* A voice in a list linked to itself: DirectSound links one so when it takes it
+ * out. Only ever a fault here, so it is logged (at 1, 2, 4, 8... times) and the
+ * title's list is left as it is. */
+static unsigned s_self_linked, s_left_in_walk;
 
-    do {
-        old = *p;
-        if (((uint32_t)old & mask) != v)
-            return false;
-    } while (InterlockedCompareExchange(p, (LONG)((uint32_t)old | mask), old) != old);
-    return true;
+static void walk_fault(unsigned *count, int list, uint16_t v, uint16_t prev, const char *what)
+{
+    if ((++*count & (*count - 1)) == 0)
+        fprintf(stderr, "[APU] BUG: list %d: voice %04X links to itself but %s (after %04X, %u times)\n",
+                list, v, what, prev, *count);
 }
 
 bool mcpx_apu_vp_frame(MCPXAPUState *d,
@@ -2452,43 +2447,25 @@ bool mcpx_apu_vp_frame(MCPXAPUState *d,
             bool idle = !voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                         NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
 
-            /* A voice linked to itself. DirectSound's idle-voice routine
-             * (JSRF sub_001A2E2E) takes a stopped buffer's voices out by
-             * pointing the voice before them past them and linking each to
-             * itself. When the voice before was not the one it took for the
-             * predecessor -- the list and DirectSound's own order had come
-             * apart -- the removed voice stayed reachable, and the walk went
-             * round it for ever: it was the only idle voice the trap ever
-             * reached, the idle voices behind it never reported, and the
-             * title spun waiting on one of them (JSRF froze after minutes of
-             * play, voice 0x17 behind 0x13 in the 3D list). An idle one is
-             * cut out of the list here, as the routine meant; an active one
-             * ends the walk.
-             * Or the routine took it out just now, after the walk had read the
-             * link to it: the list is whole then, and goes on where it leads.
-             * Cut there, every voice behind was lost and the title waited for
-             * ever for one to stop. While trapped the routine may be at it. */
+            /* A voice linked to itself, as DirectSound links one it takes out.
+             * If the list has been led past it since, go on from there. If not,
+             * the list and DirectSound's own order have come apart: the walk
+             * ends here, or it would go round for ever. An idle one is not
+             * trapped on, as the title has taken it out already. */
             if (d->regs[next] == v) {
-                d->regs[next] = 0xFFFF;
-                if (idle) {
-                    static unsigned healed;
-                    uint16_t now = list_after(d, top, prev);
+                uint16_t now = list_after(d, top, prev);
 
-                    if (now != v) {
-                        d->regs[current] = now;
-                        continue;
-                    }
-                    AcquireSRWLockExclusive(&s_fe_lock);
-                    if (!fe_trapped(d)
-                            && voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
-                                              NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE) == v
-                            && list_cut(d, top, prev, v) && ++healed <= 20)
-                        fprintf(stderr, "[APU] list %d: idle voice %04X links to itself"
-                                        " but is still listed after %04X: unlinked (%u)\n",
-                                list, v, prev, healed);
-                    ReleaseSRWLockExclusive(&s_fe_lock);
-                    break;
+                if (now != v) {
+                    walk_fault(&s_left_in_walk, list, v, prev,
+                               "was taken out while the lists were walked");
+                    d->regs[current] = now;
+                    continue;
                 }
+                walk_fault(&s_self_linked, list, v, prev,
+                           "is still listed: the voices behind it are lost");
+                d->regs[next] = 0xFFFF;
+                if (idle)
+                    break;
             }
 
             if (idle) {

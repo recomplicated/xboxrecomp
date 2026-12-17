@@ -21,7 +21,8 @@
  *   - fe_methods_*: the title's methods ran while the front end was trapped
  *     on an idle voice, beside the ISR taking that voice out of its list.
  *   - self_linked_*: an idle voice the ISR had linked to itself but left
- *     reachable took every trap, and the idle voices after it never got one.
+ *     reachable took every trap, and the idle voices in the lists after it
+ *     never got one.
  *   - race_counters_*: not a fix. Each race between a title's method and
  *     the frame thread that is still open must show in its counter.
  *   - filter_*: the voice filter scaled its input down by its resonance and
@@ -469,42 +470,6 @@ static void fe_methods_wait_while_trapped(void)
           d.regs[NV_PAPU_FECV]);
 }
 
-/* 2D list 0x13 -> 0x17 -> 0x17 (the ISR linked 0x17 to itself to take it
- * out, but 0x13 still points at it), then the 3D list's idle 0x20. All idle;
- * 0x13 trapped last. 0x17 must be cut out and the trap go to 0x20, not to
- * 0x17 again, which is what left JSRF's DirectSound waiting on 0x20 for good. */
-static void self_linked_idle_voice_is_cut_out(void)
-{
-    static MCPXAPUState d;
-    static float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
-
-    memset(s_ram, 0, RAM_SIZE);
-    memset(&d, 0, sizeof(d));
-    d.regs[NV_PAPU_SECTL] = NV_PAPU_SECTL_XCNTMODE_ON;
-    d.regs[NV_PAPU_VPVADDR] = VOICE_BASE;
-    d.regs[NV_PAPU_FETFORCE1] = NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE;
-    d.regs[NV_PAPU_TVL2D] = 0x13;
-    d.regs[NV_PAPU_TVL3D] = 0x20;
-    d.regs[NV_PAPU_TVLMP] = 0xFFFF;
-    d.vp.idle_trap_last = 0x13;
-    voice_set_mask(&d, 0x13, NV_PAVS_VOICE_TAR_PITCH_LINK,
-                   NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE, 0x17);
-    voice_set_mask(&d, 0x17, NV_PAVS_VOICE_TAR_PITCH_LINK,
-                   NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE, 0x17);
-    voice_set_mask(&d, 0x20, NV_PAVS_VOICE_TAR_PITCH_LINK,
-                   NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE, 0xFFFF);
-
-    mcpx_apu_vp_frame(&d, mixbins);
-    CHECK((d.regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
-              == NV_PAPU_FECTL_FEMETHMODE_TRAPPED, "no idle-voice trap");
-    CHECK(d.regs[NV_PAPU_FEDECPARAM] == 0x20,
-          "trapped on voice 0x%X, expected 0x20 behind the self-linked 0x17",
-          d.regs[NV_PAPU_FEDECPARAM]);
-    CHECK(voice_get_mask(&d, 0x13, NV_PAVS_VOICE_TAR_PITCH_LINK,
-                         NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE) == 0xFFFF,
-          "0x13 still links to the self-linked 0x17");
-}
-
 static uint16_t link_of(MCPXAPUState *d, uint16_t v)
 {
     return (uint16_t)voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
@@ -515,6 +480,49 @@ static void link_to(MCPXAPUState *d, uint16_t v, uint16_t next)
 {
     voice_set_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
                    NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE, next);
+}
+
+/* 2D list 0x13 -> 0x17 -> 0x17 (the ISR linked 0x17 to itself to take it out, but
+ * 0x13 still points at it), then the 3D list's idle 0x20. 0x13 trapped last. The walk
+ * of the 2D list ends at 0x17, idle or active, and counts it; the trap goes to 0x20,
+ * not to 0x17 (JSRF's DirectSound waited on 0x20 for good); the title's list stays. */
+static void self_linked_voice_ends_the_walk(void)
+{
+    static MCPXAPUState d;
+    static float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
+
+    for (int active = 0; active < 2; active++) {
+        unsigned before = s_self_linked;
+
+        memset(s_ram, 0, RAM_SIZE);
+        memset(&d, 0, sizeof(d));
+        d.regs[NV_PAPU_SECTL] = NV_PAPU_SECTL_XCNTMODE_ON;
+        d.regs[NV_PAPU_VPVADDR] = VOICE_BASE;
+        d.regs[NV_PAPU_VPSGEADDR] = SGE_BASE;
+        d.regs[NV_PAPU_FETFORCE1] = NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE;
+        d.regs[NV_PAPU_TVL2D] = 0x13;
+        d.regs[NV_PAPU_TVL3D] = 0x20;
+        d.regs[NV_PAPU_TVLMP] = 0xFFFF;
+        d.vp.idle_trap_last = 0x13;
+        link_to(&d, 0x13, 0x17);
+        link_to(&d, 0x17, 0x17);
+        link_to(&d, 0x20, 0xFFFF);
+        if (active) {                   /* paused: nothing to play */
+            voice_set_mask(&d, 0x17, NV_PAVS_VOICE_PAR_STATE,
+                           NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE, 1);
+            voice_set_mask(&d, 0x17, NV_PAVS_VOICE_PAR_STATE,
+                           NV_PAVS_VOICE_PAR_STATE_PAUSED, 1);
+        }
+
+        mcpx_apu_vp_frame(&d, mixbins);
+        CHECK(s_self_linked == before + 1, "counted %u times (active %d)",
+              s_self_linked - before, active);
+        CHECK(fe_trapped(&d) && d.regs[NV_PAPU_FEDECPARAM] == 0x20,
+              "trapped on voice 0x%X, expected 0x20 (active %d)",
+              d.regs[NV_PAPU_FEDECPARAM], active);
+        CHECK(d.regs[NV_PAPU_TVL2D] == 0x13 && link_of(&d, 0x13) == 0x17
+                  && link_of(&d, 0x17) == 0x17, "the title's list was changed (active %d)", active);
+    }
 }
 
 /* The title takes 0x17 out as the walk, which has read the link to it, gets there. */
@@ -1064,7 +1072,7 @@ int main(void)
     idle_traps_take_turns();
     ssl_empty_list_passes_on();
     fe_methods_wait_while_trapped();
-    self_linked_idle_voice_is_cut_out();
+    self_linked_voice_ends_the_walk();
     voice_taken_out_during_the_walk_loses_none();
     pio_free_counts_waiting_methods();
     voice_started_behind_a_trap_loses_none();
@@ -1091,7 +1099,7 @@ int main(void)
          "idle-voice traps take turns; "
          "a stream voice passes through an empty segment list; "
          "methods wait while the front end is trapped; "
-         "a self-linked idle voice is cut out of its list; "
+         "a self-linked voice ends the walk, its list unchanged; "
          "one taken out during the walk loses none behind it; "
          "PIO_FREE counts the methods that wait; "
          "a voice started behind a trap loses none; "
