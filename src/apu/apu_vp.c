@@ -565,6 +565,18 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         break;
     }
 
+    case NV1BA0_PIO_SYNC:
+        /* Sent after a pause, which has waited for the walk to end. DirectSound
+         * polls the status. On a console it is done within 1 us, sequencer on or
+         * off, and raises no ISTS bit. */
+        if (argument != NV1BA0_PIO_SYNC_NOTIFY) {
+            fe_unknown(method, argument);
+            break;
+        }
+        stb_phys(address_space_memory, d->regs[NV_PAPU_FENADDR] + 15,
+                 NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
+        break;
+
     case NV1BA0_PIO_LIST_PROCESSING:
         /* DirectSound takes a voice out of a list by itself between a pause
          * and a resume. The pause is the sequencer's own switch: a console's

@@ -140,10 +140,13 @@
 #   define NV1BA0_PIO_VOICE_ON_HANDLE                       0x0000FFFF
 #   define NV1BA0_PIO_VOICE_ON_ENVF                         0x0F000000
 #   define NV1BA0_PIO_VOICE_ON_ENVA                         0xF0000000
-/* Named here for what it does on a console (a conformance title): 0 switches
- * SECTL's XCNTMODE off, which stops the voice lists from being walked, 1 sets
- * them going again (SECTL was not read then; XCNTMODE on is taken from what
- * DirectSound writes). */
+/* These two are named here for what they do on a console (a conformance title).
+ * SYNC (argument 2): the first notifier at FENADDR says done once the methods
+ * before it have run. LIST_PROCESSING: 0 switches SECTL's XCNTMODE off, which
+ * stops the voice lists from being walked, 1 sets them going again (SECTL was
+ * not read then; XCNTMODE on is taken from what DirectSound writes). */
+#define NV1BA0_PIO_SYNC                                  0x00000104
+#   define NV1BA0_PIO_SYNC_NOTIFY                           2
 #define NV1BA0_PIO_LIST_PROCESSING                       0x0000010C
 #define NV1BA0_PIO_VOICE_OFF                             0x00000128
 #   define NV1BA0_PIO_VOICE_OFF_HANDLE                      0x0000FFFF

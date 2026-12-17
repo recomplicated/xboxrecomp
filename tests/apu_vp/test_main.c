@@ -695,6 +695,9 @@ static void paused_lists_are_not_walked(void)
 
 static HANDLE s_pause_start, s_pause_done;
 static bool s_done_during_walk;
+static uint8_t s_status_during_walk;
+
+#define SYNC_STATUS s_ram[NOTIFIER_BASE + 15]
 
 static DWORD WINAPI pause_lists(LPVOID arg)
 {
@@ -702,6 +705,8 @@ static DWORD WINAPI pause_lists(LPVOID arg)
 
     WaitForSingleObject(s_pause_start, INFINITE);
     mcpx_apu_vp_write(d, NV1BA0_PIO_LIST_PROCESSING, 0, 4);
+    SYNC_STATUS = NV1BA0_NOTIFICATION_STATUS_IN_PROGRESS;
+    mcpx_apu_vp_write(d, NV1BA0_PIO_SYNC, NV1BA0_PIO_SYNC_NOTIFY, 4);
     SetEvent(s_pause_done);
     return 0;
 }
@@ -715,6 +720,7 @@ static void pause_at_0x17(MCPXAPUState *d, int window, uint16_t v)
     while (mcpx_apu_seq_on(d))
         SwitchToThread();
     s_done_during_walk = WaitForSingleObject(s_pause_done, 50) == WAIT_OBJECT_0;
+    s_status_during_walk = SYNC_STATUS;
 }
 
 /* The title's pause does not return while a walk is under way, and that walk, which
@@ -735,9 +741,31 @@ static void a_pause_waits_for_the_walk(void)
     CHECK(!s_done_during_walk, "the pause was over with the walk still in the lists");
     CHECK(WaitForSingleObject(t, 5000) == WAIT_OBJECT_0, "the pause never returned");
     CHECK(!fe_trapped(&d), "the walk trapped after the pause");
+    CHECK(s_status_during_walk != NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS,
+          "the sync was done with the walk still in the lists");
+    CHECK(SYNC_STATUS == NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS, "the sync was never done");
     CloseHandle(t);
     CloseHandle(s_pause_start);
     CloseHandle(s_pause_done);
+}
+
+/* A sync behind a trap is done when the methods before it have run, and raises no
+ * interrupt. */
+static void a_sync_waits_behind_a_trap(void)
+{
+    static MCPXAPUState d;
+
+    three_idle_voices(&d);
+    SYNC_STATUS = NV1BA0_NOTIFICATION_STATUS_IN_PROGRESS;
+    d.regs[NV_PAPU_FECTL] |= NV_PAPU_FECTL_FEMETHMODE_TRAPPED;
+    mcpx_apu_vp_write(&d, NV1BA0_PIO_LIST_PROCESSING, 0, 4);
+    mcpx_apu_vp_write(&d, NV1BA0_PIO_SYNC, NV1BA0_PIO_SYNC_NOTIFY, 4);
+    CHECK(SYNC_STATUS == NV1BA0_NOTIFICATION_STATUS_IN_PROGRESS, "the sync ran while trapped");
+    d.regs[NV_PAPU_FECTL] &= ~NV_PAPU_FECTL_FEMETHMODE;
+    mcpx_apu_fe_resumed(&d);
+    CHECK(SYNC_STATUS == NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS && !mcpx_apu_seq_on(&d),
+          "the sync was not done after the resume");
+    CHECK(!d.set_irq && !d.regs[NV_PAPU_ISTS], "the sync raised an interrupt");
 }
 
 /* The race counters (apu_state.h). s_race_hook runs the other thread's part
@@ -1043,6 +1071,7 @@ int main(void)
     unknown_methods_are_logged_once();
     paused_lists_are_not_walked();
     a_pause_waits_for_the_walk();
+    a_sync_waits_behind_a_trap();
     race_counters_see_each_race();
     filter_matches_console();
     decay_matches_console();
@@ -1068,6 +1097,7 @@ int main(void)
          "a voice started behind a trap loses none; "
          "an unknown method is logged once; "
          "paused lists are not walked; a pause waits for the walk; "
+         "a sync is done after both; "
          "the race counters see each open race; "
          "the voice filter, decay, release, resampler and pitch ceiling match the "
          "console.");
