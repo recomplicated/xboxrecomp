@@ -81,6 +81,9 @@ controller ran beside the CPU on the console.
   CPU, runs the routine and the DPCs it queued, and lets go. A device
   thread holding the idle CPU runs no DPC (one may wait on that thread);
   the timer thread takes the held CPU over for them.
+- A routine or DPC on an idle CPU is interrupted like any other: its thread
+  takes a line above its level at back edges, kernel calls and an `sti`.
+  A DPC may poll a device for something only that device's routine does.
 - DPCs, timers' included, run where the level drops below DISPATCH_LEVEL,
   before any thread switch. A DPC queued at PASSIVE_LEVEL runs before the
   queuing call returns.
@@ -172,6 +175,7 @@ from the hardware.
 | A routine a guest thread runs inside a kernel call for over 3 ms can lose the CPU under it. | | `kernel_cpu.c` |
 | Every change of level takes the CPU's lock. | cost only | `kernel_hal.c` |
 | A routine waits for the owner's next safe point. A loop with no back edge (hand-written C in a game) holds it off; after a second the log names the thread (`[CPU] thread ... has been ready for 1 s`). | interrupt latency | the game's code |
+| The timer thread raises the vblank and expires the timers, and runs the DPCs of an idle CPU. While it runs one, neither happens: a DPC there that waits for a vblank or a timer hangs, and a long one delays both. Not seen in a title. The cure is a thread of its own for the idle CPU, with the timer thread only posting. | a hang with `the CPU is with nobody` in the log; uneven vblanks | `kernel_bridge.c` (`kernel_timer_thread`), `kernel_cpu.c` (`hold_idle`) |
 | A long host call holds the CPU until the catch takes it (3 ms). | latency; the log names the ordinal or hook to mark | `kernel_guest_cpu.c` (the list), `kernel_cpu.c` (the catch) |
 | The read-write lock calls are stubs; a real one must give up the CPU while it waits. | `lock.read_write` | `kernel_bridge.c`, `kernel_cpu.c` |
 | `KeEnterCriticalRegion` / `KeLeaveCriticalRegion` are no-ops, so a suspend stops a thread inside the region. | `lock.critical_region_suspend` | `kernel_bridge.c` |
@@ -292,6 +296,8 @@ assembly cases pin an instruction form), or a title's own timing.
   leaves boosts on for.
 - Whether delivery on an idle CPU should move from the posting device
   thread to one interrupt thread, so that no device thread runs guest code.
+  The same thread could take the idle CPU's DPCs from the timer thread (see
+  Known limits).
 - Whether trapped device accesses that wait (a serviced MMIO fault that
   sleeps for an acknowledgement) should give the CPU up for the wait.
 

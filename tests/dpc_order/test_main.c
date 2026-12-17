@@ -21,7 +21,11 @@
  *  - (c) raised above the line's level, neither runs at a back edge; the
  *    lower to PASSIVE runs both before it returns;
  *  - (d) a routine that queues itself again runs twice in the same drain,
- *    and a KDPC queued twice is queued once.
+ *    and a KDPC queued twice is queued once;
+ *  - (e) on an idle CPU the timer thread runs the DPC, and a line posted
+ *    meanwhile interrupts it there too: at a poll's back edge, and at the
+ *    return of a lower. DirectSound's DPC polls PIO_FREE for room that only
+ *    the APU's routine makes.
  * A watchdog fails the test instead of hanging it.
  */
 #include "kernel.h"
@@ -107,15 +111,21 @@ static unsigned long s_isr_tid, s_dpc_tid;
 static int s_isr_irql, s_dpc_irql;
 static int s_dpc_in_isr, s_in_isr;
 static int s_requeue;                   /* (d): the routine queues itself once */
+static void (*s_dpc_body)(void);        /* (e): what the first run does */
 
 static void dpc_routine(void)
 {
+    void (*body)(void) = s_dpc_body;
+
     InterlockedIncrement(&s_dpc_runs);
     s_dpc_tid = (unsigned long)GetCurrentThreadId();
     s_dpc_irql = xbox_IrqlCurrent();
     s_dpc_in_isr |= s_in_isr;
     if (s_requeue && s_dpc_runs == 1)
         xbox_DpcQueue(KDPC_VA, 7, 8);
+    s_dpc_body = NULL;
+    if (body)
+        body();
     g_esp += 20;                        /* ret 16, and the dummy return */
 }
 
@@ -235,6 +245,73 @@ static void requeue(void)
           "(d) the second run got the second queue's arguments");
 }
 
+#define PIO_FREE_VA 0xFE820010u
+
+static int s_poll_isrs, s_poll_irql, s_poll_regs, s_high_isrs, s_low_isrs;
+
+/* The DPC, at DISPATCH_LEVEL on the idle CPU. */
+static void interrupted_body(void)
+{
+    uint32_t old;
+
+    post();
+    g_eax = 1; g_ecx = 2; g_edx = 3; g_ebx = 4; g_esi = 5; g_edi = 6; g_ebp = 7;
+    if (InterlockedCompareExchange((volatile LONG *)&g_xbox_guest_cpu_preempt, 0, 0))
+        xbox_GuestCpuPoll(0x2030, PIO_FREE_VA);
+    s_poll_regs = g_eax == 1 && g_ecx == 2 && g_edx == 3 && g_ebx == 4
+                  && g_esi == 5 && g_edi == 6 && g_ebp == 7;
+    s_poll_isrs = s_isr_runs;
+    s_poll_irql = xbox_IrqlCurrent();
+
+    old = kcall(K_RAISE, 31);
+    post();
+    back_edge(0x2034);
+    s_high_isrs = s_isr_runs;
+    kcall(K_LOWER, old);
+    s_low_isrs = s_isr_runs;
+}
+
+/* Stands in for the timer thread. */
+static DWORD WINAPI dpc_thread(LPVOID p)
+{
+    int slot = xbox_worker_stack_alloc();
+
+    (void)p;
+    g_fs_base = 0;
+    g_esp = XBOX_WORKER_STACK_TOP(slot);
+    xbox_CpuMarkDpcThread();
+    xbox_DpcQueue(KDPC_VA, 1, 2);       /* an idle CPU: runs it here */
+    xbox_worker_stack_free(slot);
+    return 0;
+}
+
+static void on_idle_cpu(void)
+{
+    unsigned long tid;
+    HANDLE t;
+    int held;
+
+    reset();
+    s_poll_isrs = s_high_isrs = s_low_isrs = -1;
+    s_dpc_body = interrupted_body;
+    held = xbox_GuestCpuRelease(XBOX_GUEST_CPU_KERNEL, 219);   /* a file read */
+    t = CreateThread(NULL, 0, dpc_thread, NULL, 0, &tid);
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+    if (held)
+        xbox_GuestCpuAcquire();
+    check(s_dpc_runs >= 1 && s_dpc_tid == tid,
+          "(e) the idle CPU ran the DPC on the timer thread");
+    check(s_poll_isrs == 1 && s_isr_tid == tid,
+          "(e) a line posted meanwhile interrupts it at its poll's back edge");
+    check(s_poll_irql == DISPATCH_LEVEL && s_poll_regs,
+          "(e) the DPC goes on at DISPATCH_LEVEL, its registers intact");
+    check(s_high_isrs == 1, "(e) raised above the line: the back edge runs nothing");
+    check(s_low_isrs == 2, "(e) the lower runs the routine before it returns");
+    check(s_dpc_runs == 2 && !s_dpc_in_isr,
+          "(e) the DPC the routines queued ran after this one");
+}
+
 int main(void)
 {
     uint8_t *mem;
@@ -268,6 +345,7 @@ int main(void)
     at_dispatch();
     above_line();
     requeue();
+    on_idle_cpu();
 
     xbox_IrqSetHandler(XBOX_IRQ_APU, NULL);
     xbox_worker_stack_free(slot);

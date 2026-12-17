@@ -446,6 +446,17 @@ static void safe_point(int me, int kind)
     LeaveCriticalSection(&s_lock);
 }
 
+/* The idle CPU's holder at a safe point of the routine or DPC it runs: a
+ * line above its level interrupts it, as it does an owner. Nothing else is
+ * due inside one (busy() in kernel_sched.c). */
+static void holder_point(void)
+{
+    EnterCriticalSection(&s_lock);
+    if (xsched_peek(&s_s) == XSCHED_ACT_ISR)
+        run_due(t_dpc_thread);
+    LeaveCriticalSection(&s_lock);
+}
+
 static void site_note(uint32_t va)
 {
     int i, low = 0;
@@ -945,6 +956,11 @@ int xbox_CpuRelease(int kind, uint32_t where)
     int me = t_idp1 - 1, raised;
 
     (void)kind;
+    if (t_holder) {                     /* keeps the CPU through the call */
+        if (s_attn)
+            holder_point();
+        return 1;
+    }
     if (me < 0 || t_st != ST_RUN)
         return 0;
     if (s_evict == me)
@@ -982,6 +998,11 @@ void xbox_CpuAcquire(void)
 {
     int me = t_idp1 - 1;
 
+    if (t_holder) {
+        if (s_attn)
+            holder_point();
+        return;
+    }
     if (me < 0 || t_st == ST_RUN || t_st == ST_NONE)
         return;
     if (t_st == ST_OUT || InterlockedExchange(&s_t[me].in_call, 0) == 2)
@@ -1254,6 +1275,11 @@ void xbox_CpuPreempt(uint32_t va)
 {
     int me = t_idp1 - 1;
 
+    if (t_holder) {
+        if (s_attn)
+            holder_point();
+        return;
+    }
     if (me < 0 || t_st != ST_RUN)
         return;
     if (s_evict == me)
@@ -1281,9 +1307,12 @@ void xbox_CpuSafePoint(void)
 {
     int me = t_idp1 - 1;
 
-    if (me < 0 || t_st != ST_RUN || !s_attn)
+    if (!s_attn)
         return;
-    safe_point(me, XBOX_GUEST_CPU_KERNEL);
+    if (t_holder)
+        holder_point();
+    else if (me >= 0 && t_st == ST_RUN)
+        safe_point(me, XBOX_GUEST_CPU_KERNEL);
 }
 
 /* ── Device waits (stage 5) ──────────────────────────────── */
