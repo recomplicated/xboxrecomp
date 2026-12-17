@@ -1290,6 +1290,14 @@ static void apu_irq_line_check(MCPXAPUState *d)
         apu_race_note(d, want ? APU_RACE_IRQ_DOWN : APU_RACE_IRQ_UP, 0xFFFF);
 }
 
+/* XGSCNT, once per pass of the frame thread. Stands still while the sequencer
+ * is off, as on a console. */
+void mcpx_apu_count_samples(MCPXAPUState *d)
+{
+    if (mcpx_apu_seq_on(d))
+        d->sample_count += NUM_SAMPLES_PER_FRAME;
+}
+
 static void *mcpx_apu_frame_thread(void *arg)
 {
     MCPXAPUState *d = MCPX_APU_DEVICE(arg);
@@ -1396,7 +1404,7 @@ static void *mcpx_apu_frame_thread(void *arg)
          * kept up; what raises it is not measured. These DSPs never fall
          * behind. A first interrupt was said to let Black (XDK 5849) finish
          * starting its sound; none of ten titles needs one. */
-        d->sample_count += NUM_SAMPLES_PER_FRAME;
+        mcpx_apu_count_samples(d);
 
         /* What xemu's frame thread does after each frame: turn a pending
          * notification (set by the voice processor or a trapped method) into

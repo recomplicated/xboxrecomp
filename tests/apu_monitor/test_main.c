@@ -795,6 +795,12 @@ static void frame_kind_case(void)
     CHECK("front end halted: trapped too", mcpx_apu_frame_kind(d) == APU_FRAME_TRAPPED);
     d->regs[NV_PAPU_FECTL] = 0;
     CHECK("front end free: render", mcpx_apu_frame_kind(d) == APU_FRAME_RENDER);
+
+    mcpx_apu_count_samples(d);
+    CHECK("sequencer on: the sample counter advances", d->sample_count == NUM_SAMPLES_PER_FRAME);
+    d->regs[NV_PAPU_SECTL] = SECTL_OFF;
+    mcpx_apu_count_samples(d);
+    CHECK("off: it stands still", d->sample_count == NUM_SAMPLES_PER_FRAME);
     free(d);
 }
 

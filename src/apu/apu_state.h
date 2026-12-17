@@ -595,6 +595,7 @@ enum {
     APU_FRAME_LIGHT,
 };
 int mcpx_apu_frame_kind(MCPXAPUState *d);
+void mcpx_apu_count_samples(MCPXAPUState *d);
 
 /* Host starvation accounting (RECOMP_AUDIO_HOST; see apu_core.c). The
  * deficit is the wall clock since the baseline, in samples, less what the
