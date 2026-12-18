@@ -47,6 +47,9 @@ Start here when a title does not run. See [Step 6: Iterative Debugging](../pipel
 | `RECOMP_MISSING_FILES` | list | `0` turns the missing-file report off, `all` lists every miss, otherwise the default report. | `kernel_missing.c` |
 | `RECOMP_MISSING_FILES_LIST=<path>` | off | Writes the missing-file list to that path on exit. | `kernel_missing.c` |
 | `RECOMP_CMDLINE=<text>` | off | Command line handed to the title, as a launcher would (`+map intro`). | `kernel_bridge.c` |
+| `RECOMP_RELAUNCH=0` | on | A title's reboot into its own XBE (Unreal Engine titles load each level so) starts this executable again with the launch data page; `0` turns that off. | `kernel_bridge.c` |
+| `RECOMP_LAUNCH_DATA`, `RECOMP_SAVED_DATA`, `RECOMP_MENU_TOLD` | set by the runtime | Handed to the executable it starts again: the launch data page, the memory ranges a title keeps across it, and which of the menu's hints were shown. Not for setting by hand. | `kernel_bridge.c`, `nv2a_vk_menu.cpp` |
+| `RECOMP_CXX_EH_TRACE` | off | Logs how a C++ exception the title throws finds its handler. | `kernel_bridge.c` |
 
 ## Memory and kernel
 
@@ -56,14 +59,11 @@ Opt-ins that change how the kernel layer behaves. Each fixes a class of titles; 
 |---|---|---|---|
 | `RECOMP_SAVE_DIR=<dir>` | off | Root for the title's `UDATA`, `TDATA` and cache folders; created if missing. Absolute. Saves left in the game folder are then not used. | `kernel_path.c` |
 | `RECOMP_EXT_VMA` | off | Honours a title's reservation at a fixed address above the arena (256 MB). | `guest_vmem.c`, `xbox_memory_layout.c` |
-| `RECOMP_MEM_MODEL`, `RECOMP_MIRRORS`, `RECOMP_HEAP_RECLAIM`, `RECOMP_HEAP_SPLIT`, `RECOMP_PHYS_RAM_ALIAS`, `RECOMP_CONTIG_TOP_DOWN`, `RECOMP_CONTIG_AVOID_IMAGE` | gone | Memory model 2 is the only memory model (`docs/technical/memory-experiment.md`): the heap and the stacks live above RAM and every kind of guest memory has physical numbers of its own, freed memory is always given back, there are no RAM mirrors and the contiguous window is filled from the top, as on the console. Set, they do nothing. | `xbox_mem2.c` |
 | `RECOMP_WIN_PLACEHOLDER` | off | Reserves the guest window with placeholders on Windows hosts where fixed bases are taken. | `xbox_memory_layout.c` |
 | `RECOMP_TITLE_KEVENTS=1` | off | Host events for every event a title builds inline instead of through `KeInitializeEvent`. Without it, only those the title sets with `KeSetEvent` (and the D3D wake event) get one. | `kernel_bridge.c` |
 | `RECOMP_CPU` | gone | Guest threads always take turns on one guest CPU (`docs/technical/one-guest-cpu.md`); `parallel` and the guest lock (`RECOMP_GUEST_LOCK`, `_QUANTUM`, `_CPU_TRACE`, `RECOMP_GUEST_CPUS`) are gone. Set, it prints one line and is ignored. | `kernel_cpu.c` |
 | `RECOMP_CPU_SETTLE_MS=N` | 2 | Milliseconds a guest thread that signals an object waits for the threads it woke to come back from their host waits, so a higher one runs before it goes on. | `kernel_cpu.c` |
 | `RECOMP_CPU_DUMP=1` | off | Every 5 s, prints each guest thread's state on the guest CPU. | `kernel_cpu.c` |
-| `RECOMP_CS_MODE` | gone | Every critical section is a host lock of its own; `single` (one lock for all) and `guest` (the guest's own bytes, #260) are gone with the one guest CPU. Set, it does nothing. | `kernel_rtl.c` |
-| `RECOMP_WORKERS` | gone | `inline` ran a title's worker threads on their caller, to tell a concurrency bug from the rest; threads take turns on the one guest CPU now. Set, it does nothing. | `kernel_bridge.c` |
 | `RECOMP_ASYNC_IO` | off | Reports a read on an asynchronous handle as still in flight, and fails one with no offset at once, as the console does (`docs/technical/file-calls.md`). The data is read synchronously either way. | `kernel_bridge.c` |
 | `RECOMP_CPUID_NO_SIMD` | off | Hides SIMD from `cpuid`. | `kernel_hal.c` |
 | `RECOMP_AC97_READY=1` | off | Reports the AC'97 codec ready and routes the APU aperture to the emulated APU. | `xbox_memory_layout.c`, `templates/new-game/src/main.c` |
@@ -100,6 +100,8 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_FFP_TRACE` | off | Matrix and first vertices of the first fixed-function batches. | `nv2a_pb_exec.c` |
 | `RECOMP_VSH_TRACE=N` | 0 | Prints N vertex-program batches. | `nv2a_pb_exec.c` |
 | `RECOMP_VSH_DUMP` | off | Vertex-program constant traffic. | `nv2a_vsh_interp.c` |
+| `RECOMP_VSH_DECODED=0`, `RECOMP_VSH_CHECK=1` | decoded | Vertex programs run from their decoded form; `RECOMP_VSH_DECODED=0` runs the instruction fields instead, `RECOMP_VSH_CHECK=1` runs both and compares them. | `nv2a_vsh_interp.c` |
+| `RECOMP_PGRAPH_DECODE=0` | on | The title's writes to a software-method trap's page are decoded; `0` single-steps them instead. | `xbox_memory_layout.c` |
 | `RECOMP_FRAME_TRACE` | off | Traces one frame in detail. | `nv2a_pb_exec.c` |
 | `RECOMP_FRAME_TRACE_METHODS` | off | With the above: every method of the traced frame, less the bulk uploads. | `nv2a_pb_exec.c` |
 | `RECOMP_TEX_STATE` | off | Texture state per report. | `nv2a_pb_exec.c` |
@@ -126,17 +128,18 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_NV2A_VK_ANISO=title\|2\|4\|8\|16` | title | With the above: at least this anisotropy, for textures with mip levels that the title filters. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_FADE=0` | on | With the above: the card rounds a title's fade of a 16-bit surface by a constant its own way, instead of the fragment shader as the console does ([why](../technical/nv2a-vulkan.md#fading-a-16-bit-surface)). | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_EXACT_DEPTH=off\|on` | on | With the above: depth worked out in double in the vertex program and interpolated exactly in the fragment shader, for surfaces a few depth steps apart that flicker through each other with the GPU's float depth. Triangles without a polygon offset or a w-buffer; costs GPU time; needs doubles and fragment shader barycentrics. | `nv2a_vk.c` |
+| `RECOMP_NV2A_VK_SHARP_2D=off\|on` | on | With the above: at a scale of 2 or more, text and icons drawn one texel to a pixel are drawn as at 1x, only larger. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_ASPECT=auto\|4:3\|16:9` | auto | With the above: the picture's aspect ratio in the window. `auto`: 16:9 when the title sets a widescreen display mode, else 4:3. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_OVERSCAN=0-5` | 0 | Percent of the picture's width and of its height left out at each edge, as a TV's overscan hid them, the rest enlarged to the window; the shape stays. In tenths of one. In `nv2a.ini` as `overscan`. | `nv2a_vk_present.c` |
-| `RECOMP_NV2A_VK_SETTINGS=<path>` | `nv2a.ini` beside the executable | With the above: where what is chosen in the window (F1 menu, F10, F11) is kept. With no such file: 3x, FXAA, 16x anisotropy. `0`: nowhere, none is read and those are off, for scripted runs ([what is kept](../technical/nv2a-vulkan.md#settings)). | `nv2a_vk_settings.c` |
+| `RECOMP_NV2A_VK_SETTINGS=<path>` | `nv2a.ini` beside the executable | With the above: where what is chosen in the window (the settings menu, F10, F11) is kept. With no such file: 3x, FXAA, 16x anisotropy. `0`: nowhere, none is read and those are off, for scripted runs ([what is kept](../technical/nv2a-vulkan.md#settings)). A setting's variable in this page takes only the words the file takes, and wins over the file; another word is reported once and ignored. | `nv2a_vk_settings.c` |
 | `RECOMP_NV2A_VK_PIPELINE_CACHE=<path>` | `nv2a.cache` beside the executable | With the above: where compiled pipelines are kept. `0`: nowhere, as with `RECOMP_NV2A_VK_SETTINGS=0` when this is not set. | `nv2a_vk_pipeline_cache.c` |
 | `RECOMP_NV2A_VK_PRESENT_DUMP=<prefix>` | off | With the above: every 120th picture, as the window gets it, to `<prefix>NNNN.bmp`. | `nv2a_vk_present.c` |
 | `RECOMP_NV2A_VK_SHOT=<file>` | off | With the above: each line appended to the file is a path, and the next picture the window gets is written there as a BMP, to every path asked for since the last (the last one shown again if the title has drawn none for 100 ms). The file appears once it is whole; a thread of its own writes it. Nothing is read back until a line comes; lines from before the process started are skipped. Lines are appended only, each a path under 260 characters; shots still being written at exit are lost. For tools that drive a run. | `nv2a_vk_present.c` |
 | `RECOMP_NV2A_VK_FRAMES_IN_FLIGHT=1-3` | 2 | With `touch` or `never`: frames recorded while the GPU works on earlier ones. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_VALIDATE=1` | off | With the above: asks for the Vulkan validation layer, where one is installed. | `nv2a_vk.c` |
 | `RECOMP_FRAME_CAPTURE=<path>` | off | Frame capture on from the start: while `<path>.go` exists at a flip, or after F8 in the Vulkan renderer's window, saves the next frame's commands and the memory they read to `<path>-<n>.nvcap`, for [`nv2a-replay`](../technical/nv2a-replay.md). The renderer's menu (Debug, Frame capture) switches it on and off while the game runs, with `capture` beside the executable as `<path>` when this is not set. Game data. | `nv2a_capture.c` |
-| `RECOMP_FRAME_CAPTURE_FRAMES=N` | 1 | Frames a capture saves, in one file; with `RECOMP_FRAME_CAPTURE_EVERY=K` they are over (N - 1) * K + 1 of the title's frames. The renderer's menu (Debug) sets it too. | `nv2a_capture.c` |
-| `RECOMP_FRAME_CAPTURE_EVERY=K` | 1 | The frames saved are one in every K of the title's (10 one in every 30: 9 seconds at 30 fps); each after a gap starts with the state again. The renderer's menu sets it too. | `nv2a_capture.c` |
+| `RECOMP_FRAME_CAPTURE_FRAMES=N` | 1 | Frames a capture saves, in one file; with `RECOMP_FRAME_CAPTURE_EVERY=K` they are over (N - 1) * K + 1 of the title's frames. The settings menu (Esc, Advanced) sets it too. | `nv2a_capture.c` |
+| `RECOMP_FRAME_CAPTURE_EVERY=K` | 1 | The frames saved are one in every K of the title's (10 one in every 30: 9 seconds at 30 fps); each after a gap starts with the state again. The settings menu sets it too. | `nv2a_capture.c` |
 | `RECOMP_NV2A_VK_PANEL=off\|line\|graph\|full` | off | Starts with the performance panel off, as a line, with the frame graph, or with all graphs; F10 changes it. With `RECOMP_NV2A_VK`, on Windows, in a build with `XBOXRECOMP_IMGUI` ([what it shows](../technical/nv2a-vulkan.md#the-panel)). | `nv2a_vk_panel.cpp` |
 | `RECOMP_NV2A_VK_PANEL_MS=<ms>` | 500 | How often the panel sums its numbers and is drawn again with no new picture. The draw test sets 20, so it does not wait on it. | `nv2a_vk_panel.cpp` |
 | `RECOMP_PERF_LOG=<s>` | off | A `[PERF]` line every s seconds: where the frames' time went ([what it says](../technical/nv2a-vulkan.md#where-a-frames-time-goes)). Any rasteriser. | `nv2a_perf.c` |
@@ -151,15 +154,15 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_FB_VA=<va>` | follows the draw surface | Pins the window to one guest address. | `fb_present.c` |
 | `RECOMP_FB_WINDOW_DUMP_EVERY=N` | 0 | With `RECOMP_FB_DUMP`: dumps what the window shows every N frames. Not once Vulkan has the window (`RECOMP_NV2A_VK_PRESENT_DUMP`). | `fb_present.c` |
 | `RECOMP_WINDOW_SCALE=1..8` | 2 | Client-area scale. | `fb_present.c`, `fb_present_sdl.c` |
-| `RECOMP_FULLSCREEN` | off | Starts fullscreen (Win32 and SDL presenters). | `fb_present.c`, `fb_present_sdl.c` |
+| `RECOMP_FULLSCREEN=off\|on` | off | Starts fullscreen (Win32 and SDL presenters). | `fb_present.c`, `fb_present_sdl.c` |
 | `RECOMP_HEADLESS` | off | No window and a dummy audio driver. | `fb_present_sdl.c`, `apu_sdl2.c` |
 | `RECOMP_CLOSE_KEEPS_RUNNING=1` | off | Closing the window only closes it instead of exiting the process. | `fb_present.c` |
-| `RECOMP_PRESENT_VSYNC` | on | `0` turns vsync off. In the Vulkan window also `fifo` (the default), `mailbox`, `adaptive` or `immediate` ([which](../technical/nv2a-vulkan.md#the-window)). | `fb_present_sdl.c`, `nv2a_vk_present.c` |
-| `RECOMP_PRESENT_FILTER` | default | Sampler filter for the Vulkan present. | `nv2a_vk_present.c` |
+| `RECOMP_PRESENT_VSYNC=mailbox\|fifo\|adaptive\|immediate` | fifo | How the Vulkan window waits for the display ([which](../technical/nv2a-vulkan.md#the-window)); `immediate` does not wait. The SDL presenter knows only `immediate` (vsync off) and the rest (on). | `fb_present_sdl.c`, `nv2a_vk_present.c` |
+| `RECOMP_PRESENT_FILTER=point\|linear` | linear | How the Vulkan window scales a picture to its size. | `nv2a_vk_present.c` |
 | `RECOMP_PRESENT_SMOOTHING=off\|fxaa\|smaa` | off | Smooths the edges of the finished picture, text too ([how](../technical/nv2a-vulkan.md#the-window)). Also in the settings menu (Esc), as Edge smoothing. | `nv2a_vk_smooth.c` |
-| `RECOMP_VIDEO_WIDESCREEN=1` | off | Advertises the widescreen EEPROM flag to the title. This does not resize the host window or renderer output. | `kernel_xbox.c` |
+| `RECOMP_VIDEO_WIDESCREEN=off\|on` | on with the Vulkan renderer, else off | The console's widescreen setting, as the title reads it; wins over the renderer's. This does not resize the host window or renderer output. | `kernel_xbox.c` |
 | `RECOMP_VIDEO_480P=1` | off | Advertises the 480p EEPROM flag to the title. This does not change host presentation by itself. | `kernel_xbox.c` |
-| `RECOMP_VIDEO=<letters>` | off | Adds dashboard video flags: `w` widescreen, `l` letterbox, `p` 480p, `h` 720p, `i` 1080i. Like the two above, the title only reads them. Either variable set (`RECOMP_VIDEO=0` too) overrides the Vulkan renderer's widescreen setting, which is on by default. | `kernel_xbox.c` |
+| `RECOMP_VIDEO=<letters>` | off | Adds dashboard video flags: `l` letterbox, `p` 480p, `h` 720p, `i` 1080i. The title only reads them. | `kernel_xbox.c` |
 
 ## Audio
 
@@ -172,7 +175,8 @@ See the [APU](../../src/apu/README.md) and [DirectSound](../../src/audio/README.
 | `RECOMP_AUDIO_HOST` | off | Host playback accounting without the rest of the trace. | `apu_core.c` |
 | `RECOMP_APU_RING` | off | Ring monitor: finds a streaming writer that falls behind the play cursor. | `apu_vp.c` |
 | `RECOMP_APU_SOLO=<voice>` | off | Mutes every other voice, to find where a sound comes from. | `apu_core.c` |
-| `RECOMP_APU_VOICE_DUMP=<voice\|all>` | off | Dumps voices as raw PCM to `RECOMP_APU_VOICE_DUMP_FILE`. | `apu_vp.c` |
+| `RECOMP_APU_VOICE_DUMP=<voice\|all>`, `RECOMP_APU_VOICE_DUMP_FILE=<file>` | off | Dumps voices as raw PCM to that file (`all`: `<file>.<voice>.raw` for each). | `apu_vp.c` |
+| `RECOMP_APU_AUDIT=N` | off | Every N seconds, prints the voices on each list (2D, 3D, MP). | `apu_vp.c` |
 | `RECOMP_APU_RACE_DUMP=1` | off | The race counters always run: a title's voice method landing while the frame thread works on that voice, and the interrupt line out of step with the status register. The first of each kind logs an `[APU-RACE]` line, and the totals follow every 5 s while they change, with the count of voice starts and how long `VOICE_ON` leaves a voice listed and not yet active. This adds a voice dump to each first. | `apu_vp.c`, `apu_core.c` |
 | `RECOMP_APU_RACE_WIDEN=<us>` | off | Holds those races' windows open, to reproduce one and to prove a fix: `VOICE_ON` waits that long (at most 5000) between listing its voice and making it active, and the frame thread 1 us before each write-back. Changes timing on purpose. | `apu_vp.c` |
 | `RECOMP_APU_SSL_LOG=<voice\|all>` | off | A timed `[SSL]` line per stream-voice event (segment list written, list finished, voice dry and back, pause) and per interrupt delivery: a title's refills against what the voice plays. | `apu_vp.c`, `apu_core.c` |
@@ -189,6 +193,7 @@ See the [APU](../../src/apu/README.md) and [DirectSound](../../src/audio/README.
 | `RECOMP_APU_MIXBIN_CAPTURE` | unset | A file: every frame's 32 mixbins as the VP leaves them, before the effects, written by a background thread (about 6 MB a second; frames are dropped, and counted, rather than holding the audio up). `tools/apu/mixcap_render.py` turns chosen bins, or a mixdown, into a WAV. | `apu_mixcap.c` |
 | `RECOMP_APU_MIXBIN_CAPTURE_SECS` | unset | Stops the capture after that many seconds of audio. | `apu_mixcap.c` |
 | `RECOMP_AUDIO_BUF_COUNT`, `RECOMP_AUDIO_BUF_SAMPLES` | built-in | Device buffer count and size. | `apu_sdl2.c`, `apu_xaudio2.c` |
+| `RECOMP_AUDIO_MUTE=1` | off | Sets the output's volume to 0 on the same device clock, so a test run sounds nothing and keeps its timing. | `apu_xaudio2.c` |
 | `RECOMP_AUDIO_CHANNELS` | 6 | Output channels: 5.1 unless `2` (stereo, the console's fold-down done here). In 5.1 a title with a translated effects chain is heard as its bins 0-5 (FL FR C LFE and the surround pair, sent as Windows' side surrounds), the LFE included; with no chain, its stereo mix is on the front pair. Windows places the channels on the device's speakers, and on a stereo device folds them down with the console's weights (centre and surrounds at -3 dB, no LFE). The WAV dump and the meters stay the stereo mix. Windows only; SDL2 stays stereo. | `apu_xaudio2.c`, `apu_core.c` |
 
 ## Input
@@ -199,13 +204,17 @@ See [xbox_input](../../src/input/README.md).
 |---|---|---|---|
 | `RECOMP_KEYBOARD` | off | Keyboard acts as a controller. | `keyboard.c`, `usb_gamepad.c` |
 | `RECOMP_MKB` | off | Keyboard-and-mouse layer (Enter is Start; Esc is the settings menu's); tuned by `RECOMP_MKB_SENS`, `_DZ`, `_ACC`, `_FULL`, `_INVERT_Y`, `_SWAP_STICKS` or an `RECOMP_MKB_INI` file. | `mkb_input.c` |
+| `RECOMP_MKB_SENS`, `RECOMP_MKB_DZ`, `RECOMP_MKB_ACC`, `RECOMP_MKB_FULL`, `RECOMP_MKB_INVERT_Y`, `RECOMP_MKB_SWAP_STICKS`, `RECOMP_MKB_INI=<file>` | `mkb.ini` beside the executable | The keyboard-and-mouse layer's tuning: from the variables, then from the file (`sens=`, `dz=`, `acc=`, `full=`, `invert_y=`, `swap_sticks=`), which wins. | `mkb_input.c` |
 | `RECOMP_PAD_MENU_MS` | 750 | How long a pad's Back button is held, in milliseconds, to open or close the Vulkan renderer's settings menu (as Esc). A shorter press goes to the title when it is released, Back with Start at once. `0`: Back is always the title's. | `pad_hold.c` |
 | `RECOMP_KEY_TRACE` | off | Prints the first 40 key-downs. | `keyboard_sdl.c`, `fb_present.c` |
 | `RECOMP_INPUT_DIAG` | off | Reports whether the input chain is wired. | `usb_gamepad.c` |
 | `RECOMP_RUMBLE` | on | `0` turns rumble off. | `ohci.c` |
+| `RECOMP_RUMBLE_MAP=1` | off | Rumble mapped as a console pad's motors respond ([the Rumble tab](../technical/nv2a-vulkan.md), F1, switches it while playing, not kept). | `rumble_map.c` |
+| `RECOMP_RUMBLE_MAP_LARGE`, `RECOMP_RUMBLE_MAP_SMALL`, `RECOMP_RUMBLE_CURVE` | 30, 20, 3.5 | With the above: where each motor starts, in percent, and the curve above it (1 to 8). | `rumble_map.c` |
 | `RECOMP_USB` | off | Enables the USB controller model. | `ohci.c` |
 | `RECOMP_USB_PADS=1..4` | 1 | Number of pads plugged. | `ohci.c` |
 | `RECOMP_USB_PORT=0..3` | 2 with four ports | Root port the pad appears on. | `ohci.c` |
 | `RECOMP_USB_HC`, `RECOMP_USB_NDP` | model default | Host-controller selection and port count. | `ohci.c` |
+| `RECOMP_USB_STATS` | off | Every 5 s, prints the USB transfers done. | `ohci.c` |
 | `RECOMP_USB_TRACE`, `RECOMP_USB_STATS` | off | Controller trace; completions every 5 s. | `ohci.c` |
 | `RECOMP_PAD_LIVE=<file>`, `RECOMP_PAD_SCRIPT`, `RECOMP_PAD_PRESS` | off | Test input: a file read live, a script, or a periodic press. | `usb_gamepad.c` |
