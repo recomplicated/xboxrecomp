@@ -1,6 +1,6 @@
 /*
- * What a player can choose, kept in nv2a.ini beside the executable
- * (RECOMP_NV2A_VK_SETTINGS=<path>, or 0 for none). A setting's environment variable wins
+ * What a player can choose, kept in settings.ini's [video] (platform/xr_settings.h:
+ * RECOMP_SETTINGS=<path>, or 0 for none). A setting's environment variable wins
  * over the file; what is chosen while the title runs wins over both, and is
  * saved. Any thread.
  */
@@ -23,9 +23,9 @@ enum {
     NV2A_VK_SETTINGS
 };
 
-/* Reads and applies it: RECOMP_NV2A_VK_SETTINGS's file, or this one. Once the
- * rasteriser is up, before the title asks for its video settings. A file that is
- * not there yet gives the defaults below; none at all, what is built in. */
+/* Reads and applies it: settings.ini, or (tests) this file. Once the rasteriser is
+ * up, before the title asks for its video settings. A file without [video] gives the
+ * defaults below; none at all (RECOMP_SETTINGS=0), what is built in. */
 void nv2a_vk_settings_load(void);
 void nv2a_vk_settings_load_from(const char *path);
 

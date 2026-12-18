@@ -11,6 +11,7 @@
 #include "nv2a_vk_settings.h"
 #include "nv2a_capture.h"
 #include "nv2a_backend_services.h"
+#include "platform/xr_settings.h"
 #if defined(_WIN32) && defined(XBOXRECOMP_IMGUI)
 #include "nv2a_vk_panel.h"
 #endif
@@ -100,7 +101,7 @@ static void capture_every_set(int v)
     nv2a_capture_span(nv2a_capture_frames(), atoi(kCaptureEvery[v]));
 }
 
-/* Each setting's words, as nv2a.ini and its environment variable take them, and the
+/* Each setting's words, as settings.ini and its environment variable take them, and the
  * same values as a player reads them (none: the words). */
 static const char *const kScale[] = {
     "fit", "1", "2", "3", "4", NULL };
@@ -275,7 +276,7 @@ static const struct {
       NULL, NULL } };
 
 static SRWLOCK s_lock = SRWLOCK_INIT;
-static char s_path[1024];
+#define SECTION "video"
 static int s_saved[NV2A_VK_SETTINGS];   /* the file's value, and one more; 0: none */
 static int s_full, s_panel, s_windowed; /* as last seen */
 static int s_start[NV2A_VK_SETTINGS];   /* before the first file was read */
@@ -371,37 +372,19 @@ void nv2a_vk_settings_env(void)
             k[i].set(v);
 }
 
-/* With the lock. Whole, or the old one. */
+/* With the lock: its section of settings.ini, in the table's order. */
 static void save(void)
 {
-    char part[1040];
-    FILE *f;
-    int i, ok;
+    int i;
 
-    if (!s_path[0])
+    if (!nv2a_vk_settings_kept())
         return;
-    snprintf(part, sizeof part, "%s.new", s_path);
-    f = fopen(part, "wb");
-    if (!f) {
-        static int said;
-
-        if (!said++)
-            fprintf(stderr, "[NV2A-VK] settings not saved: cannot write %s\n", part);
-        return;
-    }
-    fprintf(f, "# The renderer's settings, written when one changes in the game.\n"
-               "# Their environment variables win over them.\n");
+    for (i = 0; i < NV2A_VK_SETTINGS; i++)
+        xr_settings_set(SECTION, k[i].name, NULL);
     for (i = 0; i < NV2A_VK_SETTINGS; i++)
         if (s_saved[i])
-            fprintf(f, "%s=%s\n", k[i].name, k[i].values[s_saved[i] - 1]);
-    ok = !ferror(f);
-    ok = !fclose(f) && ok;
-#if defined(_WIN32)
-    if (!ok || !MoveFileExA(part, s_path, MOVEFILE_REPLACE_EXISTING))
-#else
-    if (!ok || rename(part, s_path))
-#endif
-        remove(part);
+            xr_settings_set(SECTION, k[i].name, k[i].values[s_saved[i] - 1]);
+    xr_settings_write();
 }
 
 static void keep(int which, int value)
@@ -439,7 +422,7 @@ void nv2a_vk_setting_default(int which)
     ReleaseSRWLockExclusive(&s_lock);
 }
 
-int nv2a_vk_settings_kept(void) { return s_path[0] != 0; }
+int nv2a_vk_settings_kept(void) { return xr_settings_path()[0] != 0; }
 
 int nv2a_vk_setting_default_is(int which)
 {
@@ -448,42 +431,23 @@ int nv2a_vk_setting_default_is(int which)
     return player(which) && !nv2a_vk_setting_forced(which) ? player(which) - 1 : s_start[which];
 }
 
-static void line_read(char *line)
+/* What settings.ini (xr_settings.h) has now; without its section, the player's
+ * defaults; without a file at all, what is built in. */
+static void apply(void)
 {
-    char *value = strchr(line, '=');
-    int i, v;
-
-    line[strcspn(line, "\r\n")] = 0;
-    if (line[0] == '#' || !value)
-        return;
-    *value++ = 0;
-    for (i = 0; i < NV2A_VK_SETTINGS; i++)
-        for (v = 0; strcmp(line, k[i].name) == 0 && k[i].values[v]; v++)
-            if (strcmp(value, k[i].values[v]) == 0)
-                s_saved[i] = v + 1;
-}
-
-void nv2a_vk_settings_load_from(const char *path)
-{
-    char line[256];
-    FILE *f;
-    int i;
+    char value[64];
+    int i, v, kept = nv2a_vk_settings_kept(), has = xr_settings_has(SECTION);
 
     AcquireSRWLockExclusive(&s_lock);
     memset(s_saved, 0, sizeof s_saved);
     s_wide = 1;                         /* widescreen unless chosen off */
-    if (!path || strlen(path) >= sizeof s_path)
-        path = "";
-    strcpy(s_path, path);
-    f = s_path[0] ? fopen(s_path, "rb") : NULL;
-    if (f) {
-        while (fgets(line, sizeof line, f))
-            line_read(line);
-        fclose(f);
-    } else if (s_path[0]) {
-        for (i = 0; i < NV2A_VK_SETTINGS; i++)
+    for (i = 0; kept && i < NV2A_VK_SETTINGS; i++)
+        if (!has)
             s_saved[i] = player(i);
-    }
+        else if (xr_setting_get(SECTION, k[i].name, value, sizeof value))
+            for (v = 0; k[i].values[v]; v++)
+                if (strcmp(value, k[i].values[v]) == 0)
+                    s_saved[i] = v + 1;
     ReleaseSRWLockExclusive(&s_lock);
     for (i = 0; !s_started && i < NV2A_VK_SETTINGS; i++)
         s_start[i] = k[i].is();
@@ -496,6 +460,12 @@ void nv2a_vk_settings_load_from(const char *path)
     s_full = full_is();
     s_panel = panel_is();
     s_windowed = 0;
+}
+
+void nv2a_vk_settings_load_from(const char *path)
+{
+    xr_settings_use(path);
+    apply();
 }
 
 static void escaped(FILE *f, const char *s)
@@ -511,6 +481,7 @@ void nv2a_vk_settings_describe(FILE *f)
 {
     int i, v;
 
+    xr_settings_read();                 /* the files before settings.ini moved in */
     nv2a_vk_settings_env();
     nv2a_vk_settings_load_from(NULL);   /* the defaults, as with no file */
     fputs("xr-settings 1\n", f);
@@ -535,24 +506,8 @@ void nv2a_vk_settings_describe(FILE *f)
 
 void nv2a_vk_settings_load(void)
 {
-    const char *e = getenv("RECOMP_NV2A_VK_SETTINGS");
-    char path[1024] = "nv2a.ini";
-
-    if (e && strcmp(e, "0") == 0)
-        path[0] = 0;
-    else if (e && *e)
-        snprintf(path, sizeof path, "%s", e);
-#if defined(_WIN32)
-    else {
-        char *end;
-        DWORD n = GetModuleFileNameA(NULL, path, sizeof path - sizeof "nv2a.ini");
-
-        path[n < sizeof path ? n : 0] = 0;
-        end = strrchr(path, '\\');
-        strcpy(end ? end + 1 : path, "nv2a.ini");
-    }
-#endif
-    nv2a_vk_settings_load_from(path);
+    xr_settings_read();
+    apply();
 }
 
 void nv2a_vk_settings_window(void)

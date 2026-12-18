@@ -32,6 +32,7 @@
 #include "mkb_input.h"
 #include "input_focus.h"
 #include "keyboard.h"   /* xbox_InputOverlay */
+#include "platform/xr_settings.h"
 
 #include <windows.h>
 #include <stdio.h>
@@ -76,6 +77,7 @@ static int mkb_apply_kv(const char *key, const char *val)
     return 1;
 }
 
+/* settings.ini's [mouse] (the names above, as sens=1.5), then the variables, which win. */
 static void mkb_load_config(void)
 {
     static const char *kv[] = {
@@ -87,47 +89,17 @@ static void mkb_load_config(void)
         "RECOMP_MKB_SWAP_STICKS", "swap_sticks",
         NULL
     };
-    char path[MAX_PATH];
-    const char *ini;
-    DWORD n;
-    FILE *f;
+    char value[64];
     int i;
 
+    for (i = 0; kv[i]; i += 2)
+        if (xr_setting_get("mouse", kv[i + 1], value, sizeof value) && value[0])
+            mkb_apply_kv(kv[i + 1], value);
     for (i = 0; kv[i]; i += 2) {
         const char *v = getenv(kv[i]);
         if (v && *v)
             mkb_apply_kv(kv[i + 1], v);
     }
-
-    ini = getenv("RECOMP_MKB_INI");
-    if (ini && *ini) {
-        snprintf(path, sizeof path, "%s", ini);
-    } else {
-        n = GetModuleFileNameA(NULL, path, sizeof path - 12);
-        if (!n || n >= sizeof path - 12)
-            return;
-        snprintf(path + n, 12, "\\..\\mkb.ini");   /* beside the .exe */
-    }
-    f = fopen(path, "r");
-    if (!f)
-        return;
-    {
-        char line[128];
-        while (fgets(line, sizeof line, f)) {
-            char *eq = strchr(line, '=');
-            char *k, *v;
-            if (!eq) continue;
-            *eq = 0;
-            k = line; v = eq + 1;
-            while (*k == ' ' || *k == '\t') k++;
-            while (*v == ' ' || *v == '\t') v++;
-            k[strcspn(k, " \t\r\n")] = 0;
-            v[strcspn(v, " \t\r\n")] = 0;
-            if (*k && *v)
-                mkb_apply_kv(k, v);
-        }
-    }
-    fclose(f);
 }
 
 /* ---- raw input thread -------------------------------------------------- */

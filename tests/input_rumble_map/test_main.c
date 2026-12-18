@@ -62,11 +62,12 @@ static int close_to(WORD a, WORD b) { return a > b ? a - b <= 1 : b - a <= 1; }
 
 static void env_settings(void)
 {
-    set_env("RECOMP_RUMBLE_MAP", "1");
+    set_env("RECOMP_SETTINGS", "0");
+    set_env("RECOMP_RUMBLE", "console");
     set_env("RECOMP_RUMBLE_CURVE", "2.5");
     set_env("RECOMP_RUMBLE_MAP_LARGE", "25");
     set_env("RECOMP_RUMBLE_MAP_SMALL", "not a number");
-    CHECK(xbox_RumbleMapOn() == 1, "RECOMP_RUMBLE_MAP=1 turns it on");
+    CHECK(xbox_RumbleMapOn() == 1, "RECOMP_RUMBLE=console turns it on");
     CHECK(xbox_RumbleMapCurve() == 2.5f, "curve from the environment: %g", xbox_RumbleMapCurve());
     CHECK(xbox_RumbleMapStart(XBOX_RUMBLE_LARGE) == 25.0f, "large start from the environment: %g",
           xbox_RumbleMapStart(XBOX_RUMBLE_LARGE));

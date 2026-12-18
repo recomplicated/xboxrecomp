@@ -685,7 +685,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
     xbox_InputFocusWindow(hwnd);
     fb_ask_focus(hwnd);
     {
-        const char *fs = getenv("RECOMP_FULLSCREEN");   /* off or on, as nv2a.ini */
+        const char *fs = getenv("RECOMP_FULLSCREEN");   /* off or on, as settings.ini */
         if (fs && strcmp(fs, "on") == 0)
             fb_toggle_fullscreen(hwnd);
         else if (fs && *fs && strcmp(fs, "off") != 0)

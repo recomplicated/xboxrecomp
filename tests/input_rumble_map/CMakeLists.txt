@@ -6,7 +6,8 @@ project(input_rumble_map_regression C)
 # builds and runs on every host.
 set(CMAKE_C_STANDARD 11)
 enable_testing()
-add_executable(input_rumble_map_test test_main.c ../../src/input/rumble_map.c)
+add_executable(input_rumble_map_test test_main.c ../../src/input/rumble_map.c
+    ../../src/platform/xr_ini.c ../../src/platform/xr_settings.c)
 target_include_directories(input_rumble_map_test PRIVATE ../../src/input ../../src)
 if(MSVC)
     target_compile_definitions(input_rumble_map_test PRIVATE _CRT_SECURE_NO_WARNINGS)

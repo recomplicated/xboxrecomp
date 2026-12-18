@@ -9,7 +9,8 @@
  *   below start   -> start * (game / start)^k
  *   start .. 100  -> unchanged
  *
- * Off unless RECOMP_RUMBLE_MAP=1. RECOMP_RUMBLE_CURVE sets k (default 3.5; a
+ * On with rumble=console in settings.ini's [input], or RECOMP_RUMBLE=console
+ * (xbox_RumbleSetting). RECOMP_RUMBLE_CURVE sets k (default 3.5; a
  * pad slow to start, such as a wired Xbox 360 pad, wants about 2).
  * RECOMP_RUMBLE_MAP_LARGE and _SMALL set each motor's start (30 and 20).
  * The F1 menu's Rumble tab changes them live.
@@ -24,6 +25,10 @@ extern "C" {
 #endif
 
 enum { XBOX_RUMBLE_LARGE, XBOX_RUMBLE_SMALL, XBOX_RUMBLE_MOTORS };
+
+/* The player's rumble: settings.ini's [input] rumble, or RECOMP_RUMBLE. */
+enum { XBOX_RUMBLE_ON, XBOX_RUMBLE_CONSOLE, XBOX_RUMBLE_OFF };
+int   xbox_RumbleSetting(void);
 
 /* The input backends: the values to send for the game's on this port.
  * Records port 0's values for the menu. */

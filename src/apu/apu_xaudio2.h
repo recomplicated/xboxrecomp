@@ -24,7 +24,8 @@ void xa2_shutdown(void);
 int xa2_is_active(void);
 
 /* Channels per sample the device was opened with: 6 for 5.1 (FL FR C LFE
- * BL BR, the EP's order), or 2 with RECOMP_AUDIO_CHANNELS=2. Fixed from
+ * BL BR, the EP's order), or 2 for stereo (settings.ini's [sound] channels, or
+ * RECOMP_AUDIO_CHANNELS: 5.1 or stereo). Fixed from
  * xa2_init to xa2_shutdown. */
 int xa2_channels(void);
 

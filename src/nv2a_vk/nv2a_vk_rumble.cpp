@@ -80,7 +80,8 @@ bool section_on(void)
         xbox_RumbleMapSetOn(on);
     tip("Weak rumble becomes a faint hum or a short tickle, as on an original Xbox pad, "
         "instead of a steady shake. Rumble from the original pad's start point up is "
-        "unchanged. RECOMP_RUMBLE_MAP=1 turns it on at start.");
+        "unchanged. Rumble \"Like the console\" in the launcher (rumble=console in "
+        "settings.ini) turns it on at start.");
     for (int m = 0; m < 2; m++) {
         unsigned in, sent;
         xbox_RumbleMapLast(m, &in, &sent);
@@ -156,16 +157,16 @@ bool section_launch(void)
 
     if (!ImGui::CollapsingHeader("Launch settings (not saved)"))
         return false;
-    ImGui::TextDisabled("RECOMP_RUMBLE_MAP=%d", on);
+    ImGui::TextDisabled("RECOMP_RUMBLE=%s", on ? "console" : "on");
     ImGui::TextDisabled("RECOMP_RUMBLE_CURVE=%.1f", xbox_RumbleMapCurve());
     for (int m = 0; m < 2; m++)
         ImGui::TextDisabled("%s=%.0f", kEnv[m], xbox_RumbleMapStart(m));
     if (ImGui::Button("Copy for PowerShell")) {
         char all[320];
         snprintf(all, sizeof all,
-                 "$env:RECOMP_RUMBLE_MAP=\"%d\"; $env:RECOMP_RUMBLE_CURVE=\"%.1f\"; "
+                 "$env:RECOMP_RUMBLE=\"%s\"; $env:RECOMP_RUMBLE_CURVE=\"%.1f\"; "
                  "$env:%s=\"%.0f\"; $env:%s=\"%.0f\"",
-                 on, xbox_RumbleMapCurve(),
+                 on ? "console" : "on", xbox_RumbleMapCurve(),
                  kEnv[0], xbox_RumbleMapStart(0), kEnv[1], xbox_RumbleMapStart(1));
         ImGui::SetClipboardText(all);
     }

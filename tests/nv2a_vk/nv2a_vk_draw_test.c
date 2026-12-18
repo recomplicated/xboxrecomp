@@ -5646,11 +5646,13 @@ static void test_aspects(void)
 
 static const char *s_ini = "nv2a-vk-draw-test.ini";
 
+/* The renderer's section of the test's settings.ini. */
 static void ini_write(const char *text)
 {
     FILE *f = fopen(s_ini, "wb");
 
     if (f) {
+        fputs("[video]\n", f);
         fputs(text, f);
         fclose(f);
     }
@@ -5671,7 +5673,9 @@ static int ini_is(const char *want)
             return 0;
         at++;
     }
-    return strcmp(at, want) == 0;
+    if (strncmp(at, "[video]\n", 8) != 0)
+        return !*at && !*want;
+    return strcmp(at + 8, want) == 0;
 }
 
 static int set_to(int which, const char *value)
@@ -5750,7 +5754,7 @@ static void test_settings(void)
     nv2a_vk_setting_choose(NV2A_VK_SET_AA, 0);
     CHECK(nv2a_vk_samples_is() == 1 && !nv2a_vk_shade_samples_is() && set_to(NV2A_VK_SET_AA, "off"));
 
-    /* All of them, with what is not known left out. */
+    /* All of them. What is not known stays in the file, before them. */
     ini_write("# a line\r\nscale=fit\r\nantialiasing=msaa4\r\nalpha_test_aa=soft\r\n"
               "anisotropy=16\r\naspect=16:9\r\nwidescreen=on\r\n"
               "filter=point\r\nvsync=fifo\r\nfullscreen=on\r\npanel=3\r\nother=1\r\nscale=9\r\n"
@@ -5770,11 +5774,13 @@ static void test_settings(void)
     /* The console's setting is the next start's. */
     nv2a_vk_setting_choose(NV2A_VK_SET_WIDESCREEN, 0);
     CHECK(s_console_wide == 1 && set_to(NV2A_VK_SET_WIDESCREEN, "off"));
-    CHECK(ini_is("scale=fit\nantialiasing=msaa4\nalpha_test_aa=soft\nanisotropy=16\n"
+    CHECK(ini_is("# a line\nother=1\nnonsense\n"
+                 "scale=fit\nantialiasing=msaa4\nalpha_test_aa=soft\nanisotropy=16\n"
                  "aspect=16:9\nwidescreen=off\nfilter=point\nvsync=fifo\nfullscreen=on\n"));
     s_full = 0;                                 /* by the window's own key */
     nv2a_vk_settings_poll();
-    CHECK(ini_is("scale=fit\nantialiasing=msaa4\nalpha_test_aa=soft\nanisotropy=16\n"
+    CHECK(ini_is("# a line\nother=1\nnonsense\n"
+                 "scale=fit\nantialiasing=msaa4\nalpha_test_aa=soft\nanisotropy=16\n"
                  "aspect=16:9\nwidescreen=off\nfilter=point\nvsync=fifo\nfullscreen=off\n"));
 
     /* The environment wins, and is not written. */
@@ -5811,17 +5817,14 @@ static void test_settings(void)
     _putenv_s("RECOMP_NV2A_VK_SHARP_2D", "");
     _putenv_s("RECOMP_PRESENT_FILTER", "");
     nv2a_vk_present_filter(0);
-    /* RECOMP_NV2A_VK_SETTINGS: another file, or none. */
-    _putenv_s("RECOMP_NV2A_VK_SETTINGS", s_ini);
-    nv2a_vk_settings_load();
+    /* No file (RECOMP_SETTINGS=0): none read, none written. */
+    nv2a_vk_settings_load_from(s_ini);
     CHECK(s_console_wide == 1);
-    _putenv_s("RECOMP_NV2A_VK_SETTINGS", "0");
-    nv2a_vk_settings_load();
+    nv2a_vk_settings_load_from(NULL);
     CHECK(s_console_wide == 1);
     CHECK(nv2a_vk_scale_is() == 1);
     nv2a_vk_setting_choose(NV2A_VK_SET_FILTER, 0);
     CHECK(ini_is("scale=1\nwidescreen=on\nfilter=linear\nfullscreen=on\n"));
-    _putenv_s("RECOMP_NV2A_VK_SETTINGS", "");
 #endif
     nv2a_vk_settings_load_from(NULL);
     remove(s_ini);

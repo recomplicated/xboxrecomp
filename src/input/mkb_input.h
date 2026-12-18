@@ -8,7 +8,8 @@
  * XInput ordinals), because the merge happens in xbox_InputGetState,
  * which both go through.
  *
- * All knobs are env vars (and an optional mkb.ini), so no rebuild is
+ * The knobs are in settings.ini's [mouse] (sens=, full=, dz=, acc=, invert_y=,
+ * swap_sticks=) and env vars, which win, so no rebuild is
  * needed to tune the feel:
  *
  *   RECOMP_MKB=0|1        master switch            (default off, opt-in)
@@ -18,7 +19,7 @@
  *   RECOMP_MKB_DZ=f       assumed game deadzone    (default 0.18)
  *   RECOMP_MKB_ACC=f      aim acceleration         (default 1.0 = off)
  *   RECOMP_MKB_INVERT_Y=1 invert vertical aim      (default off)
- *   RECOMP_MKB_INI=path   config file (same keys, one per line)
+ *   RECOMP_MKB_SWAP_STICKS=1 the mouse aims with the left stick
  *
  * F9 toggles mouse/keyboard capture at runtime. Capture is only
  * applied while the recompiled game's process has the foreground

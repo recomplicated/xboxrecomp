@@ -671,15 +671,17 @@ renderer has no w-buffer.
 `src/nv2a_vk/nv2a_vk_settings.c`: scale, antialiasing, cut-outs, anisotropy,
 exact depth,
 the picture's aspect ratio, the console's widescreen setting, the window's filter
-and vsync, fullscreen, and the performance panel's mode, in `nv2a.ini` beside
-the executable. Only what was chosen is written, and the defaults: with no such
-file yet, and after the menu's Defaults, a scale of 3, FXAA and an anisotropy of 16,
-the rest as built in. A file without one of them leaves it as built in (1, off, the
+and vsync, fullscreen, and the performance panel's mode, in the `[video]` section
+of `settings.ini` beside the executable (`src/platform/xr_settings.h`, which keeps
+the sound, input and mouse settings in their own sections; lines it does not know
+are kept). Only what was chosen is written, and the defaults: with no such
+section yet, and after the menu's Defaults, a scale of 3, FXAA and an anisotropy of 16,
+the rest as built in. A section without one of them leaves it as built in (1, off, the
 title's). A setting's environment variable takes the file's words, nothing else
 (another is reported once and ignored), and
 wins over the file; what is chosen while the title runs wins over both, and is
 saved. Tools and tests, which call
-`nv2a_vk_init()` themselves, read none; scripted runs set `RECOMP_NV2A_VK_SETTINGS=0`.
+`nv2a_vk_init()` themselves, read none; scripted runs set `RECOMP_SETTINGS=0`.
 Both have what is built in, not those defaults.
 Widescreen is what the title is told when it starts, so it is the next start's.
 It is on unless chosen off (with no file too); `RECOMP_VIDEO_WIDESCREEN=off` gives 4:3
@@ -718,7 +720,7 @@ for one run.
 - **How it is opened** is said at the bottom of the picture for six seconds
   (`nv2a_vk_menu_hint()`): for a pad at the first button pressed on one, for the
   keyboard at the first key, once a run each, until the menu was opened that way
-  (`menu_opened` in `nv2a.ini`). Not with `RECOMP_NV2A_VK_SETTINGS=0`. While Back is
+  (`menu_opened` in `settings.ini`). Not with `RECOMP_SETTINGS=0`. While Back is
   held, from a third of `RECOMP_PAD_MENU_MS` on, a bar there shows how far it is.
   A button pressed on a pad without the focus, which nobody gets
   (`src/input/input_focus.h`), is answered there too.

@@ -144,7 +144,7 @@ The Xbox supports 4 controllers. Each port can have a controller with optional m
 
 ## Keyboard → Xbox mapping
 
-With `RECOMP_KEYBOARD=1` the keyboard is a pad on port 0, merged on top of a
+With `RECOMP_KEYBOARD=on` (or `keyboard=on` in `settings.ini`) the keyboard is a pad on port 0, merged on top of a
 controller there: a real pad keeps working and the keys only add. One map in
 `keyboard.c` serves every host: the Win32 framebuffer window records Windows
 virtual-key codes, and the SDL window on macOS and Linux turns SDL keycodes

@@ -27,7 +27,7 @@ const char *nv2a_vk_pipeline_cache_path(void)
 {
     static char path[1024];
     static int known;
-    const char *e = getenv("RECOMP_NV2A_VK_PIPELINE_CACHE"), *s = getenv("RECOMP_NV2A_VK_SETTINGS");
+    const char *e = getenv("RECOMP_NV2A_VK_PIPELINE_CACHE"), *s = getenv("RECOMP_SETTINGS");
 
     if (known)
         return path;

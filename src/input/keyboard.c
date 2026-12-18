@@ -18,6 +18,7 @@
  */
 #include "keyboard.h"
 #include "input_map.h"
+#include "platform/xr_settings.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -187,10 +188,16 @@ void xbox_InputKeyboardState(XBOX_INPUT_STATE *out)
     out->dwPacketNumber = ++packet;
 }
 
+int xbox_InputKeyboardOn(void)
+{
+    static const char *const kOnOff[] = { "off", "on", NULL };
+
+    return xr_setting_word("input", "keyboard", "RECOMP_KEYBOARD", kOnOff, 0);
+}
+
 int xbox_InputKeyboardPoll(XBOX_INPUT_STATE *out)
 {
-    const char *v = getenv("RECOMP_KEYBOARD");
-    if (!v || !*v || *v == '0')
+    if (!xbox_InputKeyboardOn())
         return 0;
     xbox_InputKeyboardState(out);
     return 1;

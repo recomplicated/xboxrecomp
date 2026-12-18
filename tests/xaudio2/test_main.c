@@ -207,7 +207,8 @@ int main(void)
     put_env("RECOMP_AUDIO_BUF_COUNT=3");
     /* The ring and pacing cases count stereo samples; channels have their
      * own case below. */
-    put_env("RECOMP_AUDIO_CHANNELS=2");
+    put_env("RECOMP_SETTINGS=0");
+    put_env("RECOMP_AUDIO_CHANNELS=stereo");
     check_init_failures(S_OK);
     check_init_failures(S_FALSE);
     check_init_failures(RPC_E_CHANGED_MODE);
@@ -429,15 +430,16 @@ int main(void)
 
     /* Channels: 5.1 by default, whatever the device, sent as Windows' 5.1
      * with side surrounds to a mastering voice at the device's own count
-     * (XAudio2 places or folds them). RECOMP_AUDIO_CHANNELS=2: stereo on a
+     * (XAudio2 places or folds them). RECOMP_AUDIO_CHANNELS=stereo: stereo on a
      * 2-channel mastering voice, as before 5.1 output. */
     {
         const DWORD m71 = 0x63F, out51 = 0x60F;
         struct { const char *env; UINT32 ch; DWORD mask; int want; } c[] = {
-            { "RECOMP_AUDIO_CHANNELS=",  8, m71, 6 },
-            { "RECOMP_AUDIO_CHANNELS=",  2, 0x3, 6 },
-            { "RECOMP_AUDIO_CHANNELS=6", 2, 0x3, 6 },
-            { "RECOMP_AUDIO_CHANNELS=2", 8, m71, 2 },
+            { "RECOMP_AUDIO_CHANNELS=",       8, m71, 6 },
+            { "RECOMP_AUDIO_CHANNELS=",       2, 0x3, 6 },
+            { "RECOMP_AUDIO_CHANNELS=5.1",    2, 0x3, 6 },
+            { "RECOMP_AUDIO_CHANNELS=2",      8, m71, 6 },  /* not a word: ignored */
+            { "RECOMP_AUDIO_CHANNELS=stereo", 8, m71, 2 },
         };
         static float period[256][6];
         put_env("RECOMP_AUDIO_BUF_SAMPLES=512");
@@ -468,7 +470,7 @@ int main(void)
             xa2_shutdown();
             CHECK(xa2_channels() == 2);
         }
-        put_env("RECOMP_AUDIO_CHANNELS=2");
+        put_env("RECOMP_AUDIO_CHANNELS=stereo");
         max_queue = 8;
     }
 

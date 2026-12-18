@@ -54,3 +54,12 @@ else()
     endif()
     target_compile_options(platform PRIVATE -Wall -Wextra -Wno-unused-parameter -O2)
 endif()
+
+# xr_settings: settings.ini, what a player chose (xr_settings.h), for the renderer,
+# sound and input alike. xr_ini.c, its text, is plain C: the launcher builds it too.
+add_library(xr_settings STATIC xr_ini.c xr_settings.c)
+target_include_directories(xr_settings PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+if(NOT WIN32)
+    find_package(Threads REQUIRED)
+    target_link_libraries(xr_settings PUBLIC Threads::Threads)
+endif()

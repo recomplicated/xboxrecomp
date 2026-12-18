@@ -91,7 +91,7 @@ static ULONG video_flags(void)
     const char *progressive = getenv("RECOMP_VIDEO_480P");
     const char *e = getenv("RECOMP_VIDEO");
 
-    if (widescreen && strcmp(widescreen, "on") == 0)       /* off or on, as nv2a.ini */
+    if (widescreen && strcmp(widescreen, "on") == 0)       /* off or on, as settings.ini */
         flags |= XC_VIDEO_FLAGS_WIDESCREEN;
     else if (widescreen && strcmp(widescreen, "off") == 0)
         flags &= ~(ULONG)XC_VIDEO_FLAGS_WIDESCREEN;

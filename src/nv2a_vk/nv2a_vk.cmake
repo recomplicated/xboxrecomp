@@ -28,7 +28,13 @@ function(nv2a_vk_add_to target)
         ${NV2A_VK_DIR}/nv2a_vk_pipelines.c
         ${NV2A_VK_DIR}/nv2a_vk_progress.c ${NV2A_VK_DIR}/nv2a_vk_smooth.c)
     target_include_directories(${target} PRIVATE
-        ${NV2A_VK_DIR} ${XBOXRECOMP_VULKAN_INCLUDE})
+        ${NV2A_VK_DIR} ${NV2A_VK_DIR}/.. ${XBOXRECOMP_VULKAN_INCLUDE})
+    if(TARGET xr_settings)              # settings.ini, as the rest of the runtime has it
+        target_link_libraries(${target} PRIVATE xr_settings)
+    else()
+        target_sources(${target} PRIVATE ${NV2A_VK_DIR}/../platform/xr_ini.c
+            ${NV2A_VK_DIR}/../platform/xr_settings.c)
+    endif()
     target_compile_definitions(${target} PRIVATE XBOXRECOMP_NV2A_VK)
     if(WIN32 AND XBOXRECOMP_IMGUI)
         target_sources(${target} PRIVATE ${NV2A_VK_DIR}/nv2a_vk_panel.cpp

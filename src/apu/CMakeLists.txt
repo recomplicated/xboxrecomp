@@ -44,10 +44,10 @@ if(WIN32)
     # target, so the archive was built and never pulled in, and the first
     # target to actually call into the APU failed at link with an undefined
     # XAudio2Create rather than at build time here.
-    target_link_libraries(xbox_apu PRIVATE platform kernel32 winmm xaudio2_8 ole32)
+    target_link_libraries(xbox_apu PRIVATE platform xr_settings kernel32 winmm xaudio2_8 ole32)
 else()
     # POSIX (macOS, Linux): platform layer (Win32 primitives on POSIX),
     # SDL2 for the audio device (apu_sdl2.c) and libm
     find_package(SDL2 REQUIRED)
-    target_link_libraries(xbox_apu PRIVATE platform SDL2::SDL2 m)
+    target_link_libraries(xbox_apu PRIVATE platform xr_settings SDL2::SDL2 m)
 endif()

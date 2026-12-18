@@ -116,8 +116,10 @@ void xbox_InputKeyboardState(XBOX_INPUT_STATE *out);
  * resolves, and what xbox_InputMap_BindingsFormat writes as text. */
 struct InputBindings;
 void xbox_InputKeyboardBindings(struct InputBindings *b);
-/* 0 when RECOMP_KEYBOARD is off, else 1 with *out filled by
- * xbox_InputKeyboardState(). */
+/* Whether the keyboard is a pad: settings.ini's [input] keyboard, or RECOMP_KEYBOARD
+ * (off or on). */
+int  xbox_InputKeyboardOn(void);
+/* 0 when it is not, else 1 with *out filled by xbox_InputKeyboardState(). */
 int  xbox_InputKeyboardPoll(XBOX_INPUT_STATE *out);
 
 /* Non-zero while an overlay drawn on the game's window (a host-side

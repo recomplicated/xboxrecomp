@@ -6,6 +6,7 @@
  * turns at the top of the range below the start.
  */
 #include "rumble_map.h"
+#include "platform/xr_settings.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,7 +48,6 @@ static float env_float(const char *name, float def, float lo, float hi)
 
 static void init(void)
 {
-    const char *e;
     int m;
 
     if (s_ready)
@@ -55,8 +55,7 @@ static void init(void)
     for (m = 0; m < XBOX_RUMBLE_MOTORS; m++)
         s_start[m] = env_float(kEnv[m], kStart[m], 0.0f, 100.0f);
     s_curve = env_float("RECOMP_RUMBLE_CURVE", CURVE_DEFAULT, CURVE_MIN, CURVE_MAX);
-    e = getenv("RECOMP_RUMBLE_MAP");
-    s_on = e && atoi(e) != 0;
+    s_on = xbox_RumbleSetting() == XBOX_RUMBLE_CONSOLE;
     s_ready = 1;
 }
 
@@ -88,6 +87,13 @@ void xbox_RumbleMapApply(DWORD port, const XBOX_VIBRATION *game, XBOX_VIBRATION 
         s_sent[XBOX_RUMBLE_LARGE] = out->wLeftMotorSpeed;
         s_sent[XBOX_RUMBLE_SMALL] = out->wRightMotorSpeed;
     }
+}
+
+int xbox_RumbleSetting(void)
+{
+    static const char *const kRumble[] = { "on", "console", "off", NULL };
+
+    return xr_setting_word("input", "rumble", "RECOMP_RUMBLE", kRumble, XBOX_RUMBLE_ON);
 }
 
 int xbox_RumbleMapPresent(void) { return 1; }

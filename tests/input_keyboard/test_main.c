@@ -201,7 +201,7 @@ static void test_combos(void)
     CHECK(!xbox_FramebufferKeyDown(-1) && !xbox_FramebufferKeyDown(256), "out of range");
 }
 
-/* ── 4. RECOMP_KEYBOARD gates the poll ─────────────────────────────────── */
+/* ── 4. RECOMP_KEYBOARD (off or on) gates the poll ─────────────────────────────────── */
 
 static void test_enable(void)
 {
@@ -209,14 +209,17 @@ static void test_enable(void)
 
     xbox_InputKeysClear();
     xbox_InputKeySet(0x0D, 1);
+    set_env("RECOMP_SETTINGS", "0");
     set_env("RECOMP_KEYBOARD", NULL);
     CHECK(!xbox_InputKeyboardPoll(&st), "unset: poll answered");
-    set_env("RECOMP_KEYBOARD", "0");
-    CHECK(!xbox_InputKeyboardPoll(&st), "=0: poll answered");
+    set_env("RECOMP_KEYBOARD", "off");
+    CHECK(!xbox_InputKeyboardPoll(&st), "=off: poll answered");
     set_env("RECOMP_KEYBOARD", "1");
+    CHECK(!xbox_InputKeyboardPoll(&st), "=1, not a word: poll answered");
+    set_env("RECOMP_KEYBOARD", "on");
     memset(&st, 0, sizeof st);
-    CHECK(xbox_InputKeyboardPoll(&st), "=1: poll did not answer");
-    CHECK(st.Gamepad.wButtons == 0x0010, "=1: wButtons 0x%04X", st.Gamepad.wButtons);
+    CHECK(xbox_InputKeyboardPoll(&st), "=on: poll did not answer");
+    CHECK(st.Gamepad.wButtons == 0x0010, "=on: wButtons 0x%04X", st.Gamepad.wButtons);
     set_env("RECOMP_KEYBOARD", NULL);
     xbox_InputKeysClear();
 }

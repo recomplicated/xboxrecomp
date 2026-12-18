@@ -15,6 +15,7 @@
 #include "../platform/host_time.h"
 #include "usb_gamepad.h"
 #include "../input/xinput_xbox.h"   /* xbox_InputSetState: rumble */
+#include "../input/rumble_map.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -629,10 +630,8 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
                                   && g_setup.bRequest == 0x09))) {
             static int rumble = -1;
             const uint8_t *r = (const uint8_t *)guest_ptr(cbp, 6u);
-            if (rumble < 0) {
-                const char *e = getenv("RECOMP_RUMBLE");
-                rumble = !(e && *e == '0');
-            }
+            if (rumble < 0)
+                rumble = xbox_RumbleSetting() != XBOX_RUMBLE_OFF;
             if (rumble && r[0] == 0x00 && r[1] >= 6) {
                 XBOX_VIBRATION v;
                 v.wLeftMotorSpeed  = (WORD)(r[2] | r[3] << 8);

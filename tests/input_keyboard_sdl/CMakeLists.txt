@@ -11,7 +11,7 @@ find_package(SDL2 REQUIRED)
 enable_testing()
 add_executable(input_keyboard_sdl_test test_main.c
     ../../src/input/keyboard.c ../../src/input/keyboard_sdl.c
-    ../../src/input/input_map.c)
+    ../../src/input/input_map.c ../../src/platform/xr_ini.c ../../src/platform/xr_settings.c)
 target_include_directories(input_keyboard_sdl_test PRIVATE ../../src/input ../../src)
 target_link_libraries(input_keyboard_sdl_test PRIVATE SDL2::SDL2 m)
 add_test(NAME input_keyboard_sdl COMMAND input_keyboard_sdl_test)

@@ -2,7 +2,9 @@ cmake_minimum_required(VERSION 3.20)
 project(xaudio2_test C)
 set(CMAKE_C_STANDARD 11)
 # apu_xaudio2.c counts underruns for the audio smoke test (apu_stats.c).
-add_executable(xaudio2_test test_main.c ../../src/apu/apu_stats.c)
+add_executable(xaudio2_test test_main.c ../../src/apu/apu_stats.c
+    ../../src/platform/xr_ini.c ../../src/platform/xr_settings.c)
+target_include_directories(xaudio2_test PRIVATE ../../src)
 enable_testing()
 add_test(NAME xaudio2_test COMMAND xaudio2_test)
 set_tests_properties(xaudio2_test PROPERTIES SKIP_RETURN_CODE 77)

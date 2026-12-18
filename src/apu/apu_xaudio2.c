@@ -12,6 +12,7 @@
 #include <string.h>
 #include "apu_xaudio2.h"
 #include "apu_stats.h"
+#include "platform/xr_settings.h"
 
 /* The XAudio2 backend is Windows-only. On POSIX hosts apu_sdl2.c provides
  * the same xa2_* functions over SDL2. */
@@ -90,7 +91,7 @@ static const GUID xa2_subtype_float =
 int xa2_init(void)
 {
     HRESULT hr;
-    int com_initialized, env_channels;
+    int com_initialized;
     UINT32 dev_channels = 0;
     DWORD dev_mask = 0;
     WAVEFORMATEXTENSIBLE wfx = { 0 };
@@ -119,8 +120,9 @@ int xa2_init(void)
     /* 5.1 goes to a mastering voice at the device's own channel count, which
      * places or folds the channels; stereo keeps a 2-channel one, as before
      * 5.1 output existed. */
-    env_channels = xa2_env_int("RECOMP_AUDIO_CHANNELS", 6, 0, XA2_CH_MAX);
-    g_xa2_channels = env_channels == 2 ? 2 : 6;
+    static const char *const kChannels[] = { "5.1", "stereo", NULL };
+    g_xa2_channels = xr_setting_word("sound", "channels", "RECOMP_AUDIO_CHANNELS",
+                                     kChannels, 0) == 1 ? 2 : 6;
     hr = IXAudio2_CreateMasteringVoice(g_xa2, &g_xa2_master,
         g_xa2_channels == 2 ? 2 : XAUDIO2_DEFAULT_CHANNELS, XA2_SAMPLE_RATE,
         0, NULL, NULL, 0);

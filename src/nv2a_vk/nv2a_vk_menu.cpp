@@ -369,7 +369,7 @@ void basic(float left)
         drafts_apply();
     if (action("Cancel", "Back to what is in use. Closing the menu does it too."))
         drafts_drop();
-    if (action("Defaults", "This tab's settings as they are with no nv2a.ini, once applied; an "
+    if (action("Defaults", "This tab's settings as they are with no settings.ini, once applied; an "
                            "environment variable still wins. Fullscreen stays."))
         for (int which : kDrafted)
             if (which != NV2A_VK_SET_FULLSCREEN)        // it stays as it is
@@ -406,7 +406,7 @@ void advanced(float left)
     }
     capture_status();
     ImGui::Separator();
-    if (action("Defaults", "This tab's settings as they are with no nv2a.ini; an environment "
+    if (action("Defaults", "This tab's settings as they are with no settings.ini; an environment "
                            "variable still wins. Frame capture stays."))
         for (int which : nv2a_vk_advanced_rows)
             nv2a_vk_setting_default(which);
