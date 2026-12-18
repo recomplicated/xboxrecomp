@@ -26,13 +26,103 @@ static const char kHeader[] =
     "# This game's settings, written by its menus and the launcher.\n"
     "# An environment variable wins over its setting.\n";
 
+/* ---- paths, in UTF-8: a folder's name may have any character ---- */
+
+#if defined(_WIN32)
+static int widen(const char *s, wchar_t *w, int n)
+{
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, w, n) > 0;
+}
+
+static int narrow(const wchar_t *w, char *s, size_t n)
+{
+    if (n && WideCharToMultiByte(CP_UTF8, 0, w, -1, s, (int)n, NULL, NULL) > 0)
+        return 1;
+    if (n)
+        s[0] = 0;
+    return 0;
+}
+#endif
+
+int xr_exe_dir(char *out, size_t n)
+{
+#if defined(_WIN32)
+    wchar_t w[1024], *end;
+    DWORD k = GetModuleFileNameW(NULL, w, 1024);
+
+    if (k && k < 1024 && (end = wcsrchr(w, L'\\')) != NULL) {
+        end[1] = 0;
+        if (narrow(w, out, n))
+            return 1;
+    }
+#endif
+    if (n)
+        out[0] = 0;
+    return 0;
+}
+
+int xr_env_path(const char *name, char *out, size_t n)
+{
+#if defined(_WIN32)
+    wchar_t w[64];
+    const wchar_t *v = widen(name, w, 64) ? _wgetenv(w) : NULL;
+
+    if (v && *v)
+        return narrow(v, out, n);
+#else
+    const char *v = getenv(name);
+
+    if (v && *v && strlen(v) < n) {
+        memcpy(out, v, strlen(v) + 1);
+        return 1;
+    }
+#endif
+    if (n)
+        out[0] = 0;
+    return 0;
+}
+
+FILE *xr_fopen(const char *path, const char *mode)
+{
+#if defined(_WIN32)
+    wchar_t w[1100], m[8];
+
+    return widen(path, w, 1100) && widen(mode, m, 8) ? _wfopen(w, m) : NULL;
+#else
+    return fopen(path, mode);
+#endif
+}
+
+int xr_replace(const char *from, const char *to)
+{
+#if defined(_WIN32)
+    wchar_t f[1100], t[1100];
+
+    return widen(from, f, 1100) && widen(to, t, 1100)
+           && MoveFileExW(f, t, MOVEFILE_REPLACE_EXISTING);
+#else
+    return rename(from, to) == 0;
+#endif
+}
+
+int xr_remove(const char *path)
+{
+#if defined(_WIN32)
+    wchar_t w[1100];
+
+    return widen(path, w, 1100) && _wremove(w) == 0;
+#else
+    return remove(path) == 0;
+#endif
+}
+
 static XrIni s_ini;
 static char s_path[1024], s_dir[1024];  /* s_dir: beside the executable, or "" */
 static int s_read;
 
 static char *read_text(const char *path)
 {
-    FILE *f = path[0] ? fopen(path, "rb") : NULL;
+    FILE *f = path[0] ? xr_fopen(path, "rb") : NULL;
     char *text = NULL;
     long n;
 
@@ -53,17 +143,13 @@ static int write_text(const char *path, const char *text)
     int ok;
 
     snprintf(part, sizeof part, "%s.new", path);
-    if (!(f = fopen(part, "wb")))
+    if (!(f = xr_fopen(part, "wb")))
         return 0;
     ok = fputs(text, f) >= 0;
     ok = !fclose(f) && ok;
-#if defined(_WIN32)
-    if (ok && MoveFileExA(part, path, MOVEFILE_REPLACE_EXISTING))
-#else
-    if (ok && rename(part, path) == 0)
-#endif
+    if (ok && xr_replace(part, path))
         return 1;
-    remove(part);
+    xr_remove(part);
     return 0;
 }
 
@@ -147,7 +233,7 @@ static void move_in_old_files(void)
 
     for (i = 0; i < 3; i++) {
         snprintf(path, sizeof path, "%s%s", s_dir, kOld[i]);
-        if ((f = fopen(path, "rb")) != NULL) {
+        if ((f = xr_fopen(path, "rb")) != NULL) {
             fclose(f);
             any = 1;
         }
@@ -161,7 +247,7 @@ static void move_in_old_files(void)
         return;
     for (i = 0; i < 3; i++) {
         snprintf(path, sizeof path, "%s%s", s_dir, kOld[i]);
-        remove(path);
+        xr_remove(path);
     }
     fprintf(stderr, "[SETTINGS] nv2a.ini, launcher.ini and mkb.ini moved into %s\n", s_path);
 }
@@ -170,33 +256,24 @@ static void move_in_old_files(void)
 
 static void read_locked(void)
 {
-    const char *e = getenv("RECOMP_SETTINGS");
+    char e[1024];
+    int given = xr_env_path("RECOMP_SETTINGS", e, sizeof e);
     char *text;
 
     xr_ini_free(&s_ini);
     s_dir[0] = 0;
-    if (e && strcmp(e, "0") == 0) {
+    if (given && strcmp(e, "0") == 0) {
         s_path[0] = 0;
-    } else if (e && *e) {
+    } else if (given) {
         snprintf(s_path, sizeof s_path, "%s", e);
     } else {
-#if defined(_WIN32)
-        DWORD n = GetModuleFileNameA(NULL, s_dir, sizeof s_dir - sizeof NAME);
-        char *end;
-
-        s_dir[n < sizeof s_dir ? n : 0] = 0;
-        end = strrchr(s_dir, '\\');
-        if (end)
-            end[1] = 0;
-        else
-            s_dir[0] = 0;
-#endif
+        xr_exe_dir(s_dir, sizeof s_dir - sizeof NAME);
         snprintf(s_path, sizeof s_path, "%s%s", s_dir, NAME);
     }
     if ((text = read_text(s_path)) != NULL) {
         xr_ini_parse(&s_ini, text);
         free(text);
-    } else if (s_path[0] && !(e && *e)) {
+    } else if (s_path[0] && !given) {
         move_in_old_files();
     }
     s_read = 1;

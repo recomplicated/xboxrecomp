@@ -10,12 +10,22 @@
 #define XR_SETTINGS_H
 
 #include <stddef.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* "" with RECOMP_SETTINGS=0. */
+/* Paths in UTF-8, so a folder's name may have any character (Windows' own "A" calls
+ * take only the system's code page). The executable's folder with its separator
+ * ("" where not known); a variable's value, 0 if unset or empty; and the file calls. */
+int xr_exe_dir(char *out, size_t n);
+int xr_env_path(const char *name, char *out, size_t n);
+FILE *xr_fopen(const char *path, const char *mode);
+int xr_replace(const char *from, const char *to);   /* over to, whole or not at all */
+int xr_remove(const char *path);
+
+/* "" with RECOMP_SETTINGS=0. In UTF-8. */
 const char *xr_settings_path(void);
 void xr_settings_read(void);
 /* Another file from now on, read at once (NULL: none). For tests and --settings. */

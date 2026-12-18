@@ -181,6 +181,51 @@ static void test_settings(void)
     remove(at("settings-test.ini"));
 }
 
+#if defined(_WIN32)
+/* A folder whose name is outside the system's code page (Cyrillic here, on a
+ * Western one): the file is still found, written and read. */
+static void test_any_folder(void)
+{
+    static const wchar_t kName[] = L"\x0414\x0438\x043C\x0430";    /* Dima */
+    wchar_t dir[1100], file[1200];
+    char utf8[1200], back[1200], value[16];
+    FILE *f;
+
+    CHECK(xr_exe_dir(utf8, sizeof utf8) && !strcmp(utf8, g_dir), "the executable's folder: %s",
+          utf8);
+    MultiByteToWideChar(CP_UTF8, 0, g_dir, -1, dir, 1100);
+    wcscat(dir, kName);
+    CreateDirectoryW(dir, NULL);
+    swprintf(file, 1200, L"%ls\\settings.ini", dir);
+    WideCharToMultiByte(CP_UTF8, 0, file, -1, utf8, sizeof utf8, NULL, NULL);
+
+    f = _wfopen(file, L"wb");
+    CHECK(f != NULL, "made by hand");
+    if (f) {
+        fputs("[input]\nkeyboard=on\n", f);
+        fclose(f);
+    }
+    xr_settings_use(utf8);
+    CHECK(xr_setting_get("input", "keyboard", value, sizeof value) && !strcmp(value, "on"),
+          "read there");
+    xr_settings_set("sound", "channels", "stereo");
+    CHECK(xr_settings_write(), "written there");
+    xr_settings_use(utf8);
+    CHECK(xr_setting_get("sound", "channels", value, sizeof value) && !strcmp(value, "stereo"),
+          "and read back");
+
+    _wputenv_s(L"RECOMP_TEST_PATH", file);
+    CHECK(xr_env_path("RECOMP_TEST_PATH", back, sizeof back) && !strcmp(back, utf8),
+          "a variable's path");
+    _wputenv_s(L"RECOMP_TEST_PATH", L"");
+    CHECK(!xr_env_path("RECOMP_TEST_PATH", back, sizeof back) && !back[0], "unset");
+
+    xr_settings_use(NULL);
+    CHECK(xr_remove(utf8) && !_wfopen(file, L"rb"), "removed");
+    RemoveDirectoryW(dir);
+}
+#endif
+
 int main(void)
 {
 #if defined(_WIN32)
@@ -196,6 +241,9 @@ int main(void)
 #endif
     test_text();
     test_settings();
+#if defined(_WIN32)
+    test_any_folder();
+#endif
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail != 0;
 }
