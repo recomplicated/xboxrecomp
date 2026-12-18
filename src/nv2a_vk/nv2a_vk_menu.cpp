@@ -142,19 +142,6 @@ const char *label(int which, int value)
     return t ? t : nv2a_vk_setting_value(which, value);
 }
 
-// Of what was drawn last, under the mouse or chosen with the keyboard.
-void tip(int which, const char *forced)
-{
-    if (!ImGui::BeginItemTooltip())
-        return;
-    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
-    ImGui::TextUnformatted(kText[which].tip);
-    if (forced)
-        ImGui::TextDisabled("* %s is set, and wins at the next start.", forced);
-    ImGui::PopTextWrapPos();
-    ImGui::EndTooltip();
-}
-
 const char *named(int which, const char *forced, char (&t)[64])
 {
     snprintf(t, sizeof t, "%s%s", kText[which].label, forced ? " *" : "");
@@ -175,8 +162,7 @@ bool offered(int which, int value)
 // chosen is a draft. The other tabs' change at once. In the order of its rows, in
 // four groups with a gap before each but the first (basic()): the display, the
 // resolution, the smoothing of edges, the detail.
-const int kDrafted[] = { NV2A_VK_SET_FULLSCREEN, NV2A_VK_SET_ASPECT, NV2A_VK_SET_WIDESCREEN,
-                         NV2A_VK_SET_VSYNC,
+const int kDrafted[] = { NV2A_VK_SET_FULLSCREEN, NV2A_VK_SET_WIDESCREEN, NV2A_VK_SET_VSYNC,
                          NV2A_VK_SET_SCALE, NV2A_VK_SET_SHARP_2D,
                          NV2A_VK_SET_AA, NV2A_VK_SET_ALPHA_TEST_AA, NV2A_VK_SET_SMOOTH,
                          NV2A_VK_SET_ANISO, NV2A_VK_SET_EXACT_DEPTH };
@@ -254,18 +240,16 @@ bool row(const char *name, bool marked, ImVec2 *at)
     return chosen;
 }
 
-// A setting's: its value between two arrows. Left and right, or a click on that
-// side of the value, go to the next one; A, Enter or a click on its name go round.
-void setting(int which, float left)
+// A row with a value between two arrows. Left and right, or a click on that side of
+// the value, give -1 or 1; A, Enter or a click on its name 1, and *round.
+int stepper(const char *name, bool marked, float left, const char *value, bool lower,
+            bool higher, bool *round)
 {
-    const char *forced = nv2a_vk_setting_forced(which);
-    int is = shown(which), by = 0;
     float wide = ImGui::GetContentRegionAvail().x, arrow = ImGui::GetFontSize();
-    char t[64];
+    int by = 0;
     ImVec2 at;
 
-    ImGui::PushID(which);
-    bool chosen = row(named(which, forced, t), changed(which), &at);
+    bool chosen = row(name, marked, &at);
     ImGuiID id = ImGui::GetItemID();
     if (ImGui::IsItemFocused()) {
         const ImGuiKey keys[] = { ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight,
@@ -277,24 +261,38 @@ void setting(int which, float left)
         }
     }
     float middle = at.x + (left + wide) * 0.5f, mouse = ImGui::GetMousePos().x;
-    bool round = chosen && !(ImGui::IsMouseReleased(0) && mouse >= at.x + left);
+    *round = chosen && !(ImGui::IsMouseReleased(0) && mouse >= at.x + left);
     if (chosen)
-        by = round || mouse >= middle ? 1 : -1;
-    if (by)
-        draft(which, next(which, is, by, round));
-    help_is(kText[which].tip, forced);
-    ImGui::PopID();
+        by = *round || mouse >= middle ? 1 : -1;
 
     ImDrawList *draw = ImGui::GetWindowDrawList();
-    const char *value = label(which, is);
     float y = at.y + ImGui::GetStyle().FramePadding.y;
     auto color = [](bool on) { return ImGui::GetColorU32(on ? ImGuiCol_Text : ImGuiCol_TextDisabled); };
-    ImGui::RenderArrow(draw, ImVec2(at.x + left, y), color(next(which, is, -1, false) != is),
-                       ImGuiDir_Left);
-    ImGui::RenderArrow(draw, ImVec2(at.x + wide - arrow, y),
-                       color(next(which, is, 1, false) != is), ImGuiDir_Right);
+    ImGui::RenderArrow(draw, ImVec2(at.x + left, y), color(lower), ImGuiDir_Left);
+    ImGui::RenderArrow(draw, ImVec2(at.x + wide - arrow, y), color(higher), ImGuiDir_Right);
     draw->AddText(ImVec2(std::round(middle - ImGui::CalcTextSize(value).x * 0.5f), y),
-                  changed(which) ? ImGui::GetColorU32(kChanged) : color(true), value);
+                  marked ? ImGui::GetColorU32(kChanged) : color(true), value);
+    return by;
+}
+
+// A setting's row. On Basic (drafted) a change waits for Apply, elsewhere it is made
+// at once.
+void setting(int which, float left, bool drafted = true)
+{
+    const char *forced = nv2a_vk_setting_forced(which);
+    int is = shown(which), by;
+    bool round;
+    char t[64];
+
+    ImGui::PushID(which);
+    by = stepper(named(which, forced, t), changed(which), left, label(which, is),
+                 next(which, is, -1, false) != is, next(which, is, 1, false) != is, &round);
+    if (by && drafted)
+        draft(which, next(which, is, by, round));
+    else if (by)
+        nv2a_vk_setting_choose(which, next(which, is, by, round));
+    help_is(kText[which].tip, forced);
+    ImGui::PopID();
 }
 
 bool action(const char *name, const char *help, bool marked = false)
@@ -306,49 +304,6 @@ bool action(const char *name, const char *help, bool marked = false)
     help_is(help, nullptr);
     ImGui::PopID();
     return chosen;
-}
-
-// A row of two(): what it is on the left, what it can be in the rest.
-void choice(int which, bool first = false)
-{
-    const char *forced = nv2a_vk_setting_forced(which);
-    int is = nv2a_vk_setting_is(which), v;
-    char t[64];
-
-    ImGui::TableNextRow();
-    ImGui::TableNextColumn();
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(named(which, forced, t));
-    tip(which, forced);
-    ImGui::TableNextColumn();
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::PushID(which);
-    bool list = ImGui::BeginCombo("##list", label(which, is));
-    if (first && !list)
-        ImGui::SetItemDefaultFocus();           // for the keyboard
-    if (list) {
-        for (v = 0; nv2a_vk_setting_value(which, v); v++) {
-            if (!offered(which, v))
-                continue;
-            if (ImGui::Selectable(label(which, v), v == is))
-                nv2a_vk_setting_choose(which, v);
-            if (v == is)
-                ImGui::SetItemDefaultFocus();
-        }
-        ImGui::EndCombo();
-    } else {
-        tip(which, forced);
-    }
-    ImGui::PopID();
-}
-
-bool two(const char *name, float left)
-{
-    if (!ImGui::BeginTable(name, 2))
-        return false;
-    ImGui::TableSetupColumn("what", ImGuiTableColumnFlags_WidthFixed, left);
-    ImGui::TableSetupColumn("is", ImGuiTableColumnFlags_WidthStretch);
-    return true;
 }
 
 bool alpha_test_aa_used(void)
@@ -374,28 +329,30 @@ void status(void)
     ImGui::TextDisabled("%s%s", card, t);
 }
 
-// Not kept in the settings file: on, it slows the game (copy-back always).
-void capture_switch(void)
-{
-    bool on = nv2a_capture_on() != 0;
+const char kCaptureHelp[] =
+    "On: F8 saves frames for nv2a-replay, from the next one, into %s-<n>.nvcap. What the GPU "
+    "draws is copied back to the game's memory at each flip while it is on, which is slower; "
+    "a picture drawn before it was switched on, and not since, is not in the capture. Game "
+    "data: never share the files.\n"
+    "Not kept for the next start.";
 
-    if (ImGui::Checkbox("Frame capture", &on)) {
-        nv2a_capture_switch(on);
-        nv2a_vk_capture_copyback(on);
+// Not kept in the settings file: on, it slows the game (copy-back always). Returns
+// how high its help is.
+float capture_switch(float left, float wrap)
+{
+    static char help[1536];
+    bool on = nv2a_capture_on() != 0, round;
+
+    snprintf(help, sizeof help, kCaptureHelp, nv2a_capture_path());
+    ImGui::PushID("capture");
+    int by = stepper("Frame capture", false, left, on ? "On" : "Off", on, !on, &round);
+    if (by && (round || (by > 0) != on)) {
+        nv2a_capture_switch(!on);
+        nv2a_vk_capture_copyback(!on);
     }
-    if (ImGui::BeginItemTooltip()) {
-        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
-        ImGui::TextUnformatted(
-            "On: F8 saves frames for nv2a-replay, from the next one, into\n");
-        ImGui::TextDisabled("%s-<n>.nvcap", nv2a_capture_path());
-        ImGui::TextUnformatted(
-            "What the GPU draws is copied back to the game's memory at each flip while it "
-            "is on, which is slower; a picture drawn before it was switched on, and not "
-            "since, is not in the capture. Game data: never share the files.\n"
-            "Not kept for the next start.");
-        ImGui::PopTextWrapPos();
-        ImGui::EndTooltip();
-    }
+    help_is(help, nullptr);
+    ImGui::PopID();
+    return ImGui::CalcTextSize(help, nullptr, false, wrap).y;
 }
 
 void capture_status(void)
@@ -430,10 +387,10 @@ void capture_status(void)
 // A tab's settings for its Defaults button; fullscreen stays as it is.
 const int kBasic[] = { NV2A_VK_SET_SCALE, NV2A_VK_SET_SHARP_2D, NV2A_VK_SET_AA,
                        NV2A_VK_SET_ALPHA_TEST_AA, NV2A_VK_SET_SMOOTH, NV2A_VK_SET_ANISO,
-                       NV2A_VK_SET_EXACT_DEPTH, NV2A_VK_SET_VSYNC, NV2A_VK_SET_ASPECT,
-                       NV2A_VK_SET_WIDESCREEN, -1 };
-const int kAdvanced[] = { NV2A_VK_SET_FILTER, NV2A_VK_SET_FLIP_INTERVAL, NV2A_VK_SET_PANEL,
-                          NV2A_VK_SET_CAPTURE_FRAMES, NV2A_VK_SET_CAPTURE_EVERY, -1 };
+                       NV2A_VK_SET_EXACT_DEPTH, NV2A_VK_SET_VSYNC, NV2A_VK_SET_WIDESCREEN, -1 };
+const int kAdvanced[] = { NV2A_VK_SET_ASPECT, NV2A_VK_SET_FILTER, NV2A_VK_SET_FLIP_INTERVAL,
+                          NV2A_VK_SET_PANEL, NV2A_VK_SET_CAPTURE_FRAMES,
+                          NV2A_VK_SET_CAPTURE_EVERY, -1 };
 
 // Over the middle, on the answer that changes nothing. B shuts it too.
 void quit_question(void)
@@ -458,12 +415,29 @@ void quit_question(void)
     ImGui::EndPopup();
 }
 
-// Half a row of space, between Basic's groups.
+// Half a row of space, between a tab's groups.
 void gap(void)
 {
     float half = std::floor(ImGui::GetFrameHeightWithSpacing() * 0.5f);
 
     ImGui::Dummy(ImVec2(0.0f, ImMax(half - ImGui::GetStyle().ItemSpacing.y, 0.0f)));
+}
+
+// What s_help says, below the rows: as high as the longest of them (high) and a line
+// for the variable, so that the window stays as it is.
+void help_area(float high)
+{
+    ImVec2 at = ImGui::GetCursorPos();
+
+    if (s_help.text) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(s_help.text);
+        if (s_help.forced)
+            ImGui::TextDisabled("* %s is set, and wins at the next start.", s_help.forced);
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::SetCursorPos(at);
+    ImGui::Dummy(ImVec2(0.0f, high + ImGui::GetTextLineHeightWithSpacing()));
 }
 
 void basic(float left)
@@ -499,34 +473,42 @@ void basic(float left)
         ImGui::OpenPopup("quit");
     quit_question();
     ImGui::Separator();
-
-    // As high as the longest, and a line for the variable: the window stays as it is.
-    ImVec2 at = ImGui::GetCursorPos();
-    if (s_help.text) {
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(s_help.text);
-        if (s_help.forced)
-            ImGui::TextDisabled("* %s is set, and wins at the next start.", s_help.forced);
-        ImGui::PopTextWrapPos();
-    }
-    ImGui::SetCursorPos(at);
-    ImGui::Dummy(ImVec2(0.0f, high + ImGui::GetTextLineHeightWithSpacing()));
+    help_area(high);
     if (nv2a_vk_preparing(&done, &count))
         ImGui::Text("Compiling shaders, %d of %d: the change follows", done, count);
 }
 
-void defaults(const int *which)
+// Changed at once: the picture's shape, fit and rate; then the panel and frame capture.
+void advanced(float left)
 {
-    if (ImGui::Button("Defaults"))
-        for (; *which >= 0; which++)
-            nv2a_vk_setting_default(*which);
-    if (ImGui::BeginItemTooltip()) {
-        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
-        ImGui::TextUnformatted("This tab's settings as they are with no nv2a.ini; an "
-                               "environment variable still wins. Fullscreen stays.");
-        ImGui::PopTextWrapPos();
-        ImGui::EndTooltip();
+    const int kRows[] = { NV2A_VK_SET_ASPECT, NV2A_VK_SET_FILTER, NV2A_VK_SET_FLIP_INTERVAL,
+                          NV2A_VK_SET_PANEL };
+    const int kCapture[] = { NV2A_VK_SET_CAPTURE_FRAMES, NV2A_VK_SET_CAPTURE_EVERY };
+    float wrap = ImGui::GetContentRegionAvail().x, high = 0.0f;
+
+    s_help = {};
+    for (int which : kRows) {
+        if (which == NV2A_VK_SET_PANEL)
+            gap();
+        setting(which, left, false);
+        if (which == kRows[0])
+            ImGui::SetItemDefaultFocus();       // for the keyboard
+        high = ImMax(high, ImGui::CalcTextSize(kText[which].tip, nullptr, false, wrap).y);
     }
+    high = ImMax(high, capture_switch(left, wrap));
+    for (int which : kCapture) {
+        if (nv2a_capture_on())
+            setting(which, left, false);
+        high = ImMax(high, ImGui::CalcTextSize(kText[which].tip, nullptr, false, wrap).y);
+    }
+    capture_status();
+    ImGui::Separator();
+    if (action("Defaults", "This tab's settings as they are with no nv2a.ini; an environment "
+                           "variable still wins. Frame capture stays."))
+        for (const int *which = kAdvanced; *which >= 0; which++)
+            nv2a_vk_setting_default(*which);
+    ImGui::Separator();
+    help_area(high);
 }
 
 // The tabs, in the order they are drawn; the bumpers go round them.
@@ -588,22 +570,7 @@ void window(void)
                 ImGui::EndTabItem();
             }
             if (tab("Advanced", TAB_ADVANCED)) {
-                if (two("rows", left)) {
-                    choice(NV2A_VK_SET_FILTER, true);
-                    choice(NV2A_VK_SET_FLIP_INTERVAL);
-                    choice(NV2A_VK_SET_PANEL);
-                    ImGui::EndTable();
-                }
-                ImGui::Separator();
-                capture_switch();
-                if (nv2a_capture_on() && two("capture", left)) {
-                    choice(NV2A_VK_SET_CAPTURE_FRAMES);
-                    choice(NV2A_VK_SET_CAPTURE_EVERY);
-                    ImGui::EndTable();
-                }
-                capture_status();
-                ImGui::Spacing();
-                defaults(kAdvanced);
+                advanced(left);
                 ImGui::EndTabItem();
             }
             if (tab("Audio", TAB_AUDIO)) {

@@ -6197,17 +6197,22 @@ static void click(int x, int y)
 }
 
 /* The Basic tab's rows are 31 apart from y 122, in four groups with a gap of 15
- * before each but the first: fullscreen, aspect, widescreen, vsync; internal
- * resolution (R_SCALE), Sharp 2D; antialiasing, edge smoothing (no cut-out edges
- * here); anisotropic filtering and, on a card that can do it, exact depth. Then
- * a line and three below them. ROW() is for the other tabs, AT() for Basic. */
-#define ROWS    (9 + (nv2a_vk_exact_depth_can() ? 1 : 0))
+ * before each but the first: fullscreen, widescreen, vsync; internal resolution
+ * (R_SCALE), Sharp 2D; antialiasing, edge smoothing (no cut-out edges here);
+ * anisotropic filtering and, on a card that can do it, exact depth. Then a line
+ * and three below them. Advanced's (ADV()) are aspect, scaling to the window,
+ * frame rate, a gap, the performance panel, frame capture, then Defaults. */
+#define ROWS    (8 + (nv2a_vk_exact_depth_can() ? 1 : 0))
 #define ROW(n)  (122 + 31 * (n))
-#define AT(n)   (ROW(n) + 15 * (((n) >= 4) + ((n) >= 6) + ((n) >= 8)))
+#define AT(n)   (ROW(n) + 15 * (((n) >= 3) + ((n) >= 5) + ((n) >= 7)))
+#define ADV(n)  (ROW(n) + 15 * ((n) >= 3))
 #define R_FULLSCREEN 0
-#define R_ASPECT 1
-#define R_SCALE  4
-#define R_SMOOTH 7
+#define R_VSYNC  2
+#define R_SCALE  3
+#define R_SMOOTH 6
+#define A_ASPECT 0
+#define A_PANEL  3
+#define A_DEFAULTS 5                    /* with frame capture off */
 #define APPLY   (AT(ROWS) + 6)
 #define CANCEL  (AT(ROWS + 1) + 6)
 #define DEFAULTS (AT(ROWS + 2) + 6)
@@ -6229,15 +6234,6 @@ static void scale_row(void)
         press_pad(PAD_DOWN);
 }
 
-/* On the first setting of the tab that is open. */
-/* The value after the row's, picked from its list: the rows are 32 apart from
- * y 125. */
-static void pick_next(int y)
-{
-    click(390, y);
-    press(VK_DOWN);
-    press(VK_RETURN);
-}
 /* Pixels in this part unlike the colour at (bx, by). */
 static unsigned unlike(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32_t bx, uint32_t by)
 {
@@ -6390,11 +6386,9 @@ static void test_menu(void)
     click_apply();
     CHECK(nv2a_vk_scale_is() == 2);
 
-    /* The bumpers: the next tab, on its first row (how it is scaled, changed at
-     * once); not from an open list; back; and round the end and back. */
+    /* The bumpers: the next tab, on its first row (the one below it is how the
+     * picture is scaled, changed at once); back; and round the end and back. */
     CHECK(nv2a_vk_present_filter_is() == 0);
-    press_pad(PAD_RB);
-    press_pad(PAD_A);
     press_pad(PAD_RB);
     press_pad(PAD_DOWN);
     press_pad(PAD_A);
@@ -6422,11 +6416,8 @@ static void test_menu(void)
     nv2a_vk_present_smooth(NV2A_VK_SMOOTH_OFF);
     menu_pictures();
 
-    /* B: out of a list, then the menu; with a change, that first. */
+    /* B: the menu; with a change on Basic, that first. */
     press_pad(PAD_RB);
-    press_pad(PAD_A);
-    press_pad(PAD_B);
-    CHECK(nv2a_vk_menu_open());
     press_pad(PAD_B);
     CHECK(!nv2a_vk_menu_open() && s_input_overlay == 0);
     CHECK(s_on_key(VK_F1));
@@ -6462,8 +6453,8 @@ static void test_menu(void)
     menu_pictures();
 
     /* With the mouse, fullscreen's name, the edge smoothing's left arrow (it is at
-     * its first value) and its right one, and the aspect's, then the Advanced
-     * tab's performance panel. */
+     * its first value) and its right one, then on the Advanced tab the aspect's
+     * and the performance panel's, changed at once; its Defaults by the pad. */
     CHECK(s_full == 0);
     click(60, AT(R_FULLSCREEN));
     CHECK(s_full == 0);
@@ -6476,21 +6467,26 @@ static void test_menu(void)
     click_apply();
     CHECK(nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_FXAA);
     nv2a_vk_present_smooth(NV2A_VK_SMOOTH_OFF);
-    click(570, AT(R_ASPECT));
-    click_apply();
-    CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_4_3 && nv2a_vk_scale_is() == 2);
     click(108, 91);
-    pick_next(ROW(2) + 7);              /* Advanced's third row */
+    click(570, ADV(A_ASPECT));
+    CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_4_3 && nv2a_vk_scale_is() == 2);
+    click(570, ADV(A_PANEL));
     CHECK(nv2a_vk_panel_mode() == NV2A_VK_PANEL_LINE);
-    nv2a_vk_panel_set(NV2A_VK_PANEL_OFF);
+    press_pad(PAD_LB);
+    press_pad(PAD_RB);
+    for (i = 0; i < A_DEFAULTS; i++)
+        press_pad(PAD_DOWN);
+    press_pad(PAD_A);
+    CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_AUTO
+          && nv2a_vk_panel_mode() == NV2A_VK_PANEL_OFF);
     click(48, 91);
 
-    /* What a row is for, below them all while the mouse is on it: the aspect's. */
+    /* What a row is for, below them all while the mouse is on it: vsync's. */
     s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(790, 800));
     menu_pictures();
     WAIT_FOR(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) == 0);
     CHECK(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) == 0);
-    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(50, AT(R_ASPECT)));
+    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(50, AT(R_VSYNC)));
     menu_pictures();
     WAIT_FOR(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) > 100);
     CHECK(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) > 100);
