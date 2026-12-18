@@ -15,7 +15,7 @@
  * The window opens at RECOMP_WINDOW_SCALE times the frame (default 2, made
  * smaller until it fits the desktop) and can be resized; the frame is
  * letterboxed to its 4:3 shape. F11 or Alt+Enter toggles borderless
- * fullscreen, RECOMP_FULLSCREEN=1 starts in it. Closing the window ends the
+ * fullscreen, RECOMP_FULLSCREEN=on starts in it. Closing the window ends the
  * process, as the SDL window does.
  *
  * Off unless RECOMP_FB_WINDOW is set.
@@ -685,9 +685,11 @@ static DWORD WINAPI fb_thread(LPVOID unused)
     xbox_InputFocusWindow(hwnd);
     fb_ask_focus(hwnd);
     {
-        const char *fs = getenv("RECOMP_FULLSCREEN");
-        if (fs && *fs && *fs != '0')
+        const char *fs = getenv("RECOMP_FULLSCREEN");   /* off or on, as nv2a.ini */
+        if (fs && strcmp(fs, "on") == 0)
             fb_toggle_fullscreen(hwnd);
+        else if (fs && *fs && strcmp(fs, "off") != 0)
+            fprintf(stderr, "[FB] RECOMP_FULLSCREEN=%s ignored: it takes off on\n", fs);
     }
     {
         void (*open)(void *) = (void (*)(void *))InterlockedCompareExchangePointer(

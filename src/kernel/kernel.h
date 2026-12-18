@@ -1349,7 +1349,7 @@ uint32_t xbox_VblankCount(void);
 int xbox_DisplayIsWide(void);
 /* AvSetDisplayMode's mode word, 0 before the title sets one. */
 uint32_t xbox_DisplayMode(void);
-/* The dashboard's widescreen setting, as RECOMP_VIDEO=w; before the title asks. */
+/* The dashboard's widescreen setting, before the title asks; RECOMP_VIDEO_WIDESCREEN wins. */
 void xbox_SetVideoWidescreen(int on);
 
 /* cpuid for lifted code (kernel_hal.c): the Xbox's Pentium III. Also declared

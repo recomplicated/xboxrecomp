@@ -29,9 +29,9 @@
  * Closing the window ends the process: the window owns the main thread, and
  * lifted code cannot be stopped mid-flight. atexit handlers still run.
  *
- * Knobs: RECOMP_PRESENT_VSYNC=0 presents without waiting for the display;
+ * Knobs: RECOMP_PRESENT_VSYNC=immediate presents without waiting for the display;
  * RECOMP_WINDOW_SCALE=<n> sizes the window (default 2);
- * RECOMP_FULLSCREEN=1 starts in borderless desktop fullscreen.
+ * RECOMP_FULLSCREEN=on starts in borderless desktop fullscreen.
  */
 #if !defined(_WIN32)
 
@@ -314,8 +314,8 @@ int xbox_HostWindowMain(int (*guest_main)(void))
     if (!env_on("RECOMP_FB_WINDOW") || env_on("RECOMP_HEADLESS"))
         return guest_main();
 
-    e = getenv("RECOMP_PRESENT_VSYNC");
-    vsync = !e || env_on("RECOMP_PRESENT_VSYNC");
+    e = getenv("RECOMP_PRESENT_VSYNC");     /* the Vulkan window's words; only off here */
+    vsync = !(e && strcmp(e, "immediate") == 0);
     e = getenv("RECOMP_WINDOW_SCALE");
     scale = e ? atoi(e) : 2;
     if (scale < 1 || scale > 8)
@@ -327,9 +327,10 @@ int xbox_HostWindowMain(int (*guest_main)(void))
                 SDL_GetError());
         return guest_main();
     }
-    /* Honor the same fullscreen environment setting as the Windows presenter. */
+    /* The same fullscreen environment setting as the Windows presenter: off or on. */
     Uint32 window_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
-    if (env_on("RECOMP_FULLSCREEN"))
+    e = getenv("RECOMP_FULLSCREEN");
+    if (e && strcmp(e, "on") == 0)
         window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 
     win = SDL_CreateWindow(s_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
