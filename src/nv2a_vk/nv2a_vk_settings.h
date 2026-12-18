@@ -7,6 +7,8 @@
 #ifndef NV2A_VK_SETTINGS_H
 #define NV2A_VK_SETTINGS_H
 
+#include <stdio.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -38,6 +40,29 @@ void nv2a_vk_setting_default(int which);
 int  nv2a_vk_setting_default_is(int which);
 /* Its environment variable, if that is set: it wins at the next start too. */
 const char *nv2a_vk_setting_forced(int which);
+
+/* As a player reads them, in the menu and in a launcher: a setting's name, what it
+ * is for, and a value's name (the file's word where it has none). */
+const char *nv2a_vk_setting_label(int which);
+const char *nv2a_vk_setting_tip(int which);
+const char *nv2a_vk_setting_value_label(int which, int value);
+/* Values a player is not offered; the file and the environment still take them. */
+int  nv2a_vk_setting_offered(int which, int value);
+
+/* The Basic tab's rows, in order: the display, the resolution, the smoothing of
+ * edges, the detail. A group starts at each row this says. */
+#define NV2A_VK_BASIC_ROWS 10
+extern const int nv2a_vk_basic_rows[NV2A_VK_BASIC_ROWS];
+int  nv2a_vk_basic_group_starts(int which);
+
+/* For a launcher (the game's --settings): the Basic tab as text, before anything
+ * else has started. "group" before each group, then a line per row, separated by
+ * tabs: the file's name for it, its environment variable if that is set (else -),
+ * its default, "first" if the game writes it when it makes the file (else -), its
+ * label, tip ("\n" for a new line), and word=label for each value offered. Like
+ * the game, a launcher keeps in the file only what a player chose and the "first"
+ * rows: what is left out follows the game's defaults when they change. */
+void nv2a_vk_settings_describe(FILE *f);
 
 /* Whether there is a file to keep them in. */
 int  nv2a_vk_settings_kept(void);

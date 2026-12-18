@@ -172,6 +172,112 @@ static int valid(int which) { return which >= 0 && which < NV2A_VK_SETTINGS; }
 
 const char *nv2a_vk_setting_name(int which) { return valid(which) ? k[which].name : NULL; }
 
+/* As a player reads them: the in-game menu's and a launcher's. */
+static const struct {
+    const char *label, *tip;
+    const char *values[7];      /* as a player reads them; none: the file's words */
+} kText[NV2A_VK_SETTINGS] = {
+    { "Internal resolution",
+      "How many times as wide and high as the game's own its pictures are drawn.",
+      { "Fit the window", "1x", "2x", "3x", "4x" } },
+    { "Antialiasing",
+      "Of the game's 3D scenes.\n"
+      "MSAA: several samples of each pixel, for smooth edges.\n"
+      "SSAA: each of them shaded too, for smooth and sharp textures; much slower.",
+      { "Off", "MSAA 2x", "MSAA 4x", "MSAA 8x", "SSAA 2x", "SSAA 4x", "SSAA 8x" } },
+    { "Cut-out edges",
+      "Of leaves, fences and wires cut out of a texture, with MSAA or SSAA.\n"
+      "Per pixel: the game's test once for a pixel, as on the console.\n"
+      "Alpha to coverage, soft: as many samples as alpha says, so as faint as the texture.\n"
+      "Alpha to coverage, sharp: an edge a pixel wide, where the game's test has it.\n"
+      "Per sample: the game's test for each sample.",
+      { "Per pixel (as the console)", "Alpha to coverage, soft", "Alpha to coverage, sharp",
+        "Per sample" } },
+    { "Anisotropic filtering",
+      "Keeps textures sharp at a slant. Off: as the game asks for.",
+      { "Off", "2x", "4x", "8x", "16x" } },
+    { "Aspect ratio",
+      "Auto: 16:9 when the game set a widescreen mode, else 4:3.",
+      { "Auto", "4:3", "16:9" } },
+    { "Widescreen",
+      "The console's widescreen setting, for games that offer it. From the next start.",
+      { "Off", "On" } },
+    { "Scaling to the window",
+      "How a picture that is not the window's size is fitted to it.",
+      { "Nearest", "Linear" } },
+    { "Vsync",
+      "Mailbox: no tearing, and the display never holds the game up.\n"
+      "Fifo: no tearing, and each picture has a refresh of its own. The most even.\n"
+      "Adaptive: as fifo, but a late picture is shown at once and may tear.\n"
+      "Off: at once, and may tear.",
+      { "Mailbox", "Fifo", "Adaptive", "Off" } },
+    { "Fullscreen", "F11 or Alt+Enter.", { "Off", "On" } },
+    { "Performance panel", "F10 goes round them.", { "Off", "Line", "Frame graph", "All graphs" } },
+    { "Capture saves",
+      "How many frames F8 saves, from the next flip on, into one file for nv2a-replay.",
+      { "1 frame", "10 frames", "30 frames", "60 frames", "120 frames", "240 frames",
+        "480 frames" } },
+    { "One in every",
+      "The gap between the frames saved: 10 frames one in every 30 is 9 seconds of a game "
+      "at 30 fps. Each one after a gap starts with the state again.",
+      { "Frame", "2nd frame", "5th frame", "10th frame", "30th frame", "60th frame" } },
+    { "Frame rate",
+      "Each frame is shown for this many screen refreshes, whatever the game asks the "
+      "console for: 60 fps runs a game that asks for 30 at up to 60, 30 fps one that asks "
+      "for 60 at up to 30. A game that times itself by counting frames then runs fast or "
+      "slow.",
+      { "As the game asks", "60 fps", "30 fps", "20 fps" } },
+    { "Exact depth",
+      "Works out depth in double precision, for surfaces so close together that the "
+      "graphics card's own precision makes them flicker through each other. Costs GPU time."
+      "\nOnly on cards with double precision and fragment shader barycentrics.",
+      { "Off", "On" } },
+    { "Sharp 2D",
+      "At a scale of 2 or more, text, icons and menus drawn one texel to a game pixel look "
+      "as at 1x, only larger: sharp, without the faint lines a smoothed edge takes in from "
+      "what lies next to it in the game's picture (another letter, another icon).",
+      { "Off", "On" } },
+    { "Edge smoothing",
+      "Of the finished picture, text and menus too, before it is fitted to the window; with "
+      "any antialiasing or none. It only sees the pixels: much cheaper than MSAA, but thin "
+      "lines still break up and shimmer.\n"
+      "FXAA: the cheapest, and softens textures and text a little.\n"
+      "SMAA: finds the shape of each edge, and leaves the rest sharper.",
+      { "Off", "FXAA", "SMAA" } } };
+
+const char *nv2a_vk_setting_label(int which) { return valid(which) ? kText[which].label : NULL; }
+const char *nv2a_vk_setting_tip(int which) { return valid(which) ? kText[which].tip : NULL; }
+
+const char *nv2a_vk_setting_value_label(int which, int value)
+{
+    const char *word = nv2a_vk_setting_value(which, value);
+
+    if (!word || !kText[which].values[0] || value >= 7 || !kText[which].values[value])
+        return word;
+    return kText[which].values[value];
+}
+
+int nv2a_vk_setting_offered(int which, int value)
+{
+    if (which == NV2A_VK_SET_SCALE)
+        return value != 0;                      /* fit the window */
+    if (which == NV2A_VK_SET_AA)
+        return value != 3 && value != 6;        /* MSAA 8x, SSAA 8x */
+    return 1;
+}
+
+const int nv2a_vk_basic_rows[NV2A_VK_BASIC_ROWS] = {
+    NV2A_VK_SET_FULLSCREEN, NV2A_VK_SET_WIDESCREEN, NV2A_VK_SET_VSYNC,
+    NV2A_VK_SET_SCALE, NV2A_VK_SET_SHARP_2D,
+    NV2A_VK_SET_AA, NV2A_VK_SET_ALPHA_TEST_AA, NV2A_VK_SET_SMOOTH,
+    NV2A_VK_SET_ANISO, NV2A_VK_SET_EXACT_DEPTH };
+
+int nv2a_vk_basic_group_starts(int which)
+{
+    return which == NV2A_VK_SET_FULLSCREEN || which == NV2A_VK_SET_SCALE
+        || which == NV2A_VK_SET_AA || which == NV2A_VK_SET_ANISO;
+}
+
 const char *nv2a_vk_setting_value(int which, int value)
 {
     int i;
@@ -324,6 +430,40 @@ void nv2a_vk_settings_load_from(const char *path)
     s_full = full_is();
     s_panel = panel_is();
     s_windowed = 0;
+}
+
+static void escaped(FILE *f, const char *s)
+{
+    for (; *s; s++)
+        if (*s == '\n')
+            fputs("\\n", f);
+        else
+            fputc(*s, f);
+}
+
+void nv2a_vk_settings_describe(FILE *f)
+{
+    int i, v;
+
+    nv2a_vk_settings_load_from(NULL);   /* the defaults, as with no file */
+    fputs("xr-settings 1\n", f);
+    for (i = 0; i < NV2A_VK_BASIC_ROWS; i++) {
+        int which = nv2a_vk_basic_rows[i];
+        const char *forced = nv2a_vk_setting_forced(which);
+
+        if (nv2a_vk_basic_group_starts(which))
+            fputs("group\n", f);
+        fprintf(f, "setting\t%s\t%s\t%s\t%s\t", k[which].name, forced ? forced : "-",
+                k[which].values[nv2a_vk_setting_default_is(which)], player(which) ? "first" : "-");
+        escaped(f, kText[which].label);
+        fputc('\t', f);
+        escaped(f, kText[which].tip);
+        for (v = 0; k[which].values[v]; v++)
+            if (nv2a_vk_setting_offered(which, v))
+                fprintf(f, "\t%s=%s", k[which].values[v], nv2a_vk_setting_value_label(which, v));
+        fputc('\n', f);
+    }
+    fflush(f);
 }
 
 void nv2a_vk_settings_load(void)

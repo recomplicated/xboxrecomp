@@ -61,111 +61,21 @@ int button(unsigned message)
          : message == WM_RBUTTONDOWN || message == WM_RBUTTONUP ? 1 : 2;
 }
 
-struct Text {
-    const char *label, *tip;
-    const char *values[7];      // as a player reads them; none: the file's words
-};
-
-const Text kText[NV2A_VK_SETTINGS] = {
-    { "Internal resolution",
-      "How many times as wide and high as the game's own its pictures are drawn.",
-      { "Fit the window", "1x", "2x", "3x", "4x" } },
-    { "Antialiasing",
-      "Of the game's 3D scenes.\n"
-      "MSAA: several samples of each pixel, for smooth edges.\n"
-      "SSAA: each of them shaded too, for smooth and sharp textures; much slower.",
-      { "Off", "MSAA 2x", "MSAA 4x", "MSAA 8x", "SSAA 2x", "SSAA 4x", "SSAA 8x" } },
-    { "Cut-out edges",
-      "Of leaves, fences and wires cut out of a texture, with MSAA or SSAA.\n"
-      "Per pixel: the game's test once for a pixel, as on the console.\n"
-      "Alpha to coverage, soft: as many samples as alpha says, so as faint as the texture.\n"
-      "Alpha to coverage, sharp: an edge a pixel wide, where the game's test has it.\n"
-      "Per sample: the game's test for each sample.",
-      { "Per pixel (as the console)", "Alpha to coverage, soft", "Alpha to coverage, sharp",
-        "Per sample" } },
-    { "Anisotropic filtering",
-      "Keeps textures sharp at a slant. Off: as the game asks for.",
-      { "Off", "2x", "4x", "8x", "16x" } },
-    { "Aspect ratio",
-      "Auto: 16:9 when the game set a widescreen mode, else 4:3.",
-      { "Auto", "4:3", "16:9" } },
-    { "Widescreen",
-      "The console's widescreen setting, for games that offer it. From the next start.",
-      { "Off", "On" } },
-    { "Scaling to the window",
-      "How a picture that is not the window's size is fitted to it.",
-      { "Nearest", "Linear" } },
-    { "Vsync",
-      "Mailbox: no tearing, and the display never holds the game up.\n"
-      "Fifo: no tearing, and each picture has a refresh of its own. The most even.\n"
-      "Adaptive: as fifo, but a late picture is shown at once and may tear.\n"
-      "Off: at once, and may tear.",
-      { "Mailbox", "Fifo", "Adaptive", "Off" } },
-    { "Fullscreen", "F11 or Alt+Enter.", { "Off", "On" } },
-    { "Performance panel", "F10 goes round them.", { "Off", "Line", "Frame graph", "All graphs" } },
-    { "Capture saves",
-      "How many frames F8 saves, from the next flip on, into one file for nv2a-replay.",
-      { "1 frame", "10 frames", "30 frames", "60 frames", "120 frames", "240 frames",
-        "480 frames" } },
-    { "One in every",
-      "The gap between the frames saved: 10 frames one in every 30 is 9 seconds of a game "
-      "at 30 fps. Each one after a gap starts with the state again.",
-      { "Frame", "2nd frame", "5th frame", "10th frame", "30th frame", "60th frame" } },
-    { "Frame rate",
-      "Each frame is shown for this many screen refreshes, whatever the game asks the "
-      "console for: 60 fps runs a game that asks for 30 at up to 60, 30 fps one that asks "
-      "for 60 at up to 30. A game that times itself by counting frames then runs fast or "
-      "slow.",
-      { "As the game asks", "60 fps", "30 fps", "20 fps" } },
-    { "Exact depth",
-      "Works out depth in double precision, for surfaces so close together that the "
-      "graphics card's own precision makes them flicker through each other. Costs GPU time."
-      "\nOnly on cards with double precision and fragment shader barycentrics.",
-      { "Off", "On" } },
-    { "Sharp 2D",
-      "At a scale of 2 or more, text, icons and menus drawn one texel to a game pixel look "
-      "as at 1x, only larger: sharp, without the faint lines a smoothed edge takes in from "
-      "what lies next to it in the game's picture (another letter, another icon).",
-      { "Off", "On" } },
-    { "Edge smoothing",
-      "Of the finished picture, text and menus too, before it is fitted to the window; with "
-      "any antialiasing or none. It only sees the pixels: much cheaper than MSAA, but thin "
-      "lines still break up and shimmer.\n"
-      "FXAA: the cheapest, and softens textures and text a little.\n"
-      "SMAA: finds the shape of each edge, and leaves the rest sharper.",
-      { "Off", "FXAA", "SMAA" } } };
-
-const char *label(int which, int value)
-{
-    const char *t = kText[which].values[0] ? kText[which].values[value] : nullptr;
-
-    return t ? t : nv2a_vk_setting_value(which, value);
-}
+// Labels, tips, value names and the Basic tab's rows are nv2a_vk_settings.c's, which a
+// launcher reads too.
+const char *label(int which, int value) { return nv2a_vk_setting_value_label(which, value); }
+const char *tip(int which) { return nv2a_vk_setting_tip(which); }
+bool offered(int which, int value) { return nv2a_vk_setting_offered(which, value) != 0; }
 
 const char *named(int which, const char *forced, char (&t)[64])
 {
-    snprintf(t, sizeof t, "%s%s", kText[which].label, forced ? " *" : "");
+    snprintf(t, sizeof t, "%s%s", nv2a_vk_setting_label(which), forced ? " *" : "");
     return t;
 }
 
-// Values the menu does not offer; the file and the environment still take them.
-bool offered(int which, int value)
-{
-    if (which == NV2A_VK_SET_SCALE)
-        return value != 0;                      // fit the window
-    if (which == NV2A_VK_SET_AA)
-        return value != 3 && value != 6;        // MSAA 8x, SSAA 8x
-    return true;
-}
-
 // The Basic tab's settings change only with its Apply button: until then what is
-// chosen is a draft. The other tabs' change at once. In the order of its rows, in
-// four groups with a gap before each but the first (basic()): the display, the
-// resolution, the smoothing of edges, the detail.
-const int kDrafted[] = { NV2A_VK_SET_FULLSCREEN, NV2A_VK_SET_WIDESCREEN, NV2A_VK_SET_VSYNC,
-                         NV2A_VK_SET_SCALE, NV2A_VK_SET_SHARP_2D,
-                         NV2A_VK_SET_AA, NV2A_VK_SET_ALPHA_TEST_AA, NV2A_VK_SET_SMOOTH,
-                         NV2A_VK_SET_ANISO, NV2A_VK_SET_EXACT_DEPTH };
+// chosen is a draft. The other tabs' change at once.
+const int (&kDrafted)[NV2A_VK_BASIC_ROWS] = nv2a_vk_basic_rows;
 struct Draft {
     bool set, to_default;       // to_default: and out of the file
     int value;
@@ -291,7 +201,7 @@ void setting(int which, float left, bool drafted = true)
         draft(which, next(which, is, by, round));
     else if (by)
         nv2a_vk_setting_choose(which, next(which, is, by, round));
-    help_is(kText[which].tip, forced);
+    help_is(tip(which), forced);
     ImGui::PopID();
 }
 
@@ -451,13 +361,13 @@ void basic(float left)
         if ((which == NV2A_VK_SET_ALPHA_TEST_AA && !alpha_test_aa_used())
             || (which == NV2A_VK_SET_EXACT_DEPTH && !nv2a_vk_exact_depth_can()))
             continue;
-        if (which == NV2A_VK_SET_SCALE || which == NV2A_VK_SET_AA || which == NV2A_VK_SET_ANISO)
+        if (which != kDrafted[0] && nv2a_vk_basic_group_starts(which))
             gap();
         setting(which, left);
         if (which == kDrafted[0])
             ImGui::SetItemDefaultFocus();       // for the keyboard
         any = any || changed(which);
-        high = ImMax(high, ImGui::CalcTextSize(kText[which].tip, nullptr, false, wrap).y);
+        high = ImMax(high, ImGui::CalcTextSize(tip(which), nullptr, false, wrap).y);
     }
     ImGui::Separator();
     if (action("Apply", "Nothing on this tab changes until then.", any))
@@ -493,13 +403,13 @@ void advanced(float left)
         setting(which, left, false);
         if (which == kRows[0])
             ImGui::SetItemDefaultFocus();       // for the keyboard
-        high = ImMax(high, ImGui::CalcTextSize(kText[which].tip, nullptr, false, wrap).y);
+        high = ImMax(high, ImGui::CalcTextSize(tip(which), nullptr, false, wrap).y);
     }
     high = ImMax(high, capture_switch(left, wrap));
     for (int which : kCapture) {
         if (nv2a_capture_on())
             setting(which, left, false);
-        high = ImMax(high, ImGui::CalcTextSize(kText[which].tip, nullptr, false, wrap).y);
+        high = ImMax(high, ImGui::CalcTextSize(tip(which), nullptr, false, wrap).y);
     }
     capture_status();
     ImGui::Separator();
