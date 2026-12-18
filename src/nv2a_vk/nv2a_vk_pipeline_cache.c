@@ -2,10 +2,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(_WIN32)
-#include <windows.h>
-#endif
 #include "nv2a_vk_pipeline_cache.h"
+#include "platform/xr_settings.h"   /* paths in UTF-8: a folder's name may have any character */
 
 #define MAGIC 0x4332564Eu               /* NV2C */
 #define MOST  (512u << 20)
@@ -27,31 +25,24 @@ const char *nv2a_vk_pipeline_cache_path(void)
 {
     static char path[1024];
     static int known;
-    const char *e = getenv("RECOMP_NV2A_VK_PIPELINE_CACHE"), *s = getenv("RECOMP_SETTINGS");
+    const char *s = getenv("RECOMP_SETTINGS");
+    char e[1024];
 
     if (known)
         return path;
     known = 1;
-    if (e && *e)
+    if (xr_env_path("RECOMP_NV2A_VK_PIPELINE_CACHE", e, sizeof e))
         snprintf(path, sizeof path, "%s", strcmp(e, "0") ? e : "");
     else if (!s || strcmp(s, "0")) {    /* a run that keeps nothing */
-#if defined(_WIN32)
-        DWORD n = GetModuleFileNameA(NULL, path, sizeof path - sizeof "nv2a.cache");
-        char *end;
-
-        path[n < sizeof path ? n : 0] = 0;
-        end = strrchr(path, '\\');
-        strcpy(end ? end + 1 : path, "nv2a.cache");
-#else
-        strcpy(path, "nv2a.cache");
-#endif
+        xr_exe_dir(path, sizeof path - sizeof "nv2a.cache");
+        strcat(path, "nv2a.cache");
     }
     return path;
 }
 
 void *nv2a_vk_pipeline_cache_read(const char *path, const Nv2aVkPipelineCacheOf *of, size_t *bytes)
 {
-    FILE *f = *path ? fopen(path, "rb") : NULL;
+    FILE *f = *path ? xr_fopen(path, "rb") : NULL;
     uint8_t *data = NULL;
     uint32_t first[4];                  /* VkPipelineCacheHeaderVersionOne */
     Head h;
@@ -87,17 +78,13 @@ int nv2a_vk_pipeline_cache_write(const char *path, const void *data, size_t byte
         return 0;
     h.sum = sum_of((const uint8_t *)data, bytes);
     snprintf(tmp, sizeof tmp, "%s.new", path);
-    f = fopen(tmp, "wb");
+    f = xr_fopen(tmp, "wb");
     if (!f)
         return 0;
     ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(data, 1, bytes, f) == bytes;
     ok = fclose(f) == 0 && ok;
-#if defined(_WIN32)
-    ok = ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING);
-#else
-    ok = ok && rename(tmp, path) == 0;
-#endif
+    ok = ok && xr_replace(tmp, path);
     if (!ok)
-        remove(tmp);
+        xr_remove(tmp);
     return ok;
 }
