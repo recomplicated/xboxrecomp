@@ -6197,11 +6197,16 @@ static void click(int x, int y)
     menu_pictures();
 }
 
-/* The Basic tab's rows are 31 apart from y 122, a line and three below them. */
+/* The Basic tab's rows are 31 apart from y 122, a line and three below them.
+ * Exact depth is a row only on a card that can do it, after Anisotropic
+ * filtering: AFTER_EXACT is how far the rows below it move. */
+#define AFTER_EXACT (nv2a_vk_exact_depth_can() ? 1 : 0)
+#define ROWS    (9 + AFTER_EXACT)
 #define ROW(n)  (122 + 31 * (n))
-#define APPLY   (ROW(8) + 6)
-#define CANCEL  (ROW(9) + 6)
-#define DEFAULTS (ROW(10) + 6)
+#define APPLY   (ROW(ROWS) + 6)
+#define CANCEL  (ROW(ROWS + 1) + 6)
+#define DEFAULTS (ROW(ROWS + 2) + 6)
+#define HELP_Y  (ROW(ROWS) + 130)     /* a line of the text on what a row is for */
 static void click_apply(void) { click(100, APPLY); }
 /* And its first row, for the pad. */
 static void first_row(void)
@@ -6319,12 +6324,12 @@ static void test_menu(void)
     click_apply();
     CHECK(nv2a_vk_scale_is() == 2);
 
-    /* With the pad, A too goes to the next; eight down is Apply. */
+    /* With the pad, A too goes to the next; a row's way down past them all is Apply. */
     s_focused = 1;
     first_row();
     press_pad(PAD_A);
     CHECK(nv2a_vk_scale_is() == 2);
-    for (i = 0; i < 8; i++)
+    for (i = 0; i < ROWS; i++)
         press_pad(PAD_DOWN);
     press_pad(PAD_A);
     CHECK(nv2a_vk_scale_is() == 3);
@@ -6380,6 +6385,11 @@ static void test_menu(void)
     nv2a_vk_scale(2);
     menu_pictures();
 
+    /* All of the tab, for the mouse from here on: Defaults is below 480. */
+    SetWindowPos((HWND)s_window, NULL, AWAY, AWAY, 800, 600, SWP_NOACTIVATE | SWP_NOZORDER);
+    WAIT_FOR(s_seen_h == 600);
+    CHECK(s_seen_h == 600);
+
     /* Defaults, once applied. */
     click(100, DEFAULTS);
     CHECK(nv2a_vk_scale_is() == 2);
@@ -6412,7 +6422,7 @@ static void test_menu(void)
 
     /* Quit game, the last row: asks, on the answer that does not; B is that too. */
     first_row();
-    for (i = 0; i < 11; i++)
+    for (i = 0; i < ROWS + 3; i++)              /* past Apply, Cancel and Defaults */
         press_pad(PAD_DOWN);
     press_pad(PAD_A);
     press_pad(PAD_A);
@@ -6429,31 +6439,27 @@ static void test_menu(void)
     press_pad(PAD_B);
     CHECK(!nv2a_vk_menu_open() && s_on_key(VK_F1));
     menu_pictures();
-    /* All of the tab, for the mouse from here on. */
-    SetWindowPos((HWND)s_window, NULL, AWAY, AWAY, 800, 600, SWP_NOACTIVATE | SWP_NOZORDER);
-    WAIT_FOR(s_seen_h == 600);
-    CHECK(s_seen_h == 600);
 
     /* With the mouse, fullscreen's name, the edge smoothing's left arrow (it is at
      * its first value) and its right one, and the aspect's, then the Advanced
      * tab's performance panel. */
     CHECK(s_full == 0);
-    click(60, ROW(6));
+    click(60, ROW(7 + AFTER_EXACT));
     CHECK(s_full == 0);
     click_apply();
     CHECK(s_full == 1);
-    click(250, ROW(2));
+    click(250, ROW(3));
     click_apply();
     CHECK(nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_OFF);
-    click(570, ROW(2));
+    click(570, ROW(3));
     click_apply();
     CHECK(nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_FXAA);
     nv2a_vk_present_smooth(NV2A_VK_SMOOTH_OFF);
-    click(570, ROW(5));
+    click(570, ROW(6 + AFTER_EXACT));
     click_apply();
     CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_4_3 && nv2a_vk_scale_is() == 2);
     click(108, 91);
-    pick_next(253);
+    pick_next(ROW(2) + 7);              /* Advanced's third row */
     CHECK(nv2a_vk_panel_mode() == NV2A_VK_PANEL_LINE);
     nv2a_vk_panel_set(NV2A_VK_PANEL_OFF);
     click(48, 91);
@@ -6461,12 +6467,12 @@ static void test_menu(void)
     /* What a row is for, below them all while the mouse is on it: the aspect's. */
     s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(790, 800));
     menu_pictures();
-    WAIT_FOR(unlike(300, 500, 430, 516, 500, 508) == 0);
-    CHECK(unlike(300, 500, 430, 516, 500, 508) == 0);
-    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(50, ROW(5)));
+    WAIT_FOR(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) == 0);
+    CHECK(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) == 0);
+    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(50, ROW(6 + AFTER_EXACT)));
     menu_pictures();
-    WAIT_FOR(unlike(300, 500, 430, 516, 500, 508) > 100);
-    CHECK(unlike(300, 500, 430, 516, 500, 508) > 100);
+    WAIT_FOR(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) > 100);
+    CHECK(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) > 100);
 
     CHECK(s_on_input(WM_KEYDOWN, VK_ESCAPE, 0) && s_input_overlay == 0);
     CHECK(!s_on_input(WM_KEYDOWN, VK_ESCAPE, 0));
@@ -6520,8 +6526,8 @@ static int seen_as(uint32_t color)
     nv2a_vk_wait();
     side = at(40, 240) == color;
     top = at(400, 5) == color;
-    CHECK(at(400, 240) == color && at(90, 20) == color && (side || top));
-    return side && top ? NV2A_VK_ASPECT_STRETCH : side ? NV2A_VK_ASPECT_16_9 : NV2A_VK_ASPECT_4_3;
+    CHECK(at(400, 240) == color && at(90, 20) == color && side != top);
+    return side ? NV2A_VK_ASPECT_16_9 : NV2A_VK_ASPECT_4_3;
 }
 
 static void test_aspect(void)
@@ -6548,7 +6554,7 @@ static void test_aspect(void)
         CHECK(s_seen_count > n && seen_as(0x203040) == (int)i);
     }
     nv2a_vk_aspect(NV2A_VK_ASPECTS);
-    CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_STRETCH);
+    CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_16_9);
     /* And another vsync and filter. */
     for (i = 1; i < 8; i++) {
         unsigned n = s_seen_count, t;
@@ -6560,7 +6566,7 @@ static void test_aspect(void)
             nv2a_vk_present_vsync((int)(i / 2 + 1) & 3);
         for (t = 0; t < 400 && s_seen_count == n; t++)
             Sleep(5);
-        CHECK(i == 1 || (s_seen_count > n && seen_as(0x203040) == NV2A_VK_ASPECT_STRETCH));
+        CHECK(i == 1 || (s_seen_count > n && seen_as(0x203040) == NV2A_VK_ASPECT_16_9));
         CHECK(shown_stats().chains == chains + !(i & 1));
     }
     nv2a_vk_present_vsync(1);

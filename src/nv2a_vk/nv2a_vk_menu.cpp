@@ -173,9 +173,10 @@ bool offered(int which, int value)
 
 // The Basic tab's settings change only with its Apply button: until then what is
 // chosen is a draft. The other tabs' change at once. In the order of its rows.
-const int kDrafted[] = { NV2A_VK_SET_SCALE, NV2A_VK_SET_AA, NV2A_VK_SET_ALPHA_TEST_AA,
-                         NV2A_VK_SET_SMOOTH, NV2A_VK_SET_ANISO, NV2A_VK_SET_VSYNC,
-                         NV2A_VK_SET_ASPECT, NV2A_VK_SET_FULLSCREEN, NV2A_VK_SET_WIDESCREEN };
+const int kDrafted[] = { NV2A_VK_SET_SCALE, NV2A_VK_SET_SHARP_2D, NV2A_VK_SET_AA,
+                         NV2A_VK_SET_ALPHA_TEST_AA, NV2A_VK_SET_SMOOTH, NV2A_VK_SET_ANISO,
+                         NV2A_VK_SET_EXACT_DEPTH, NV2A_VK_SET_VSYNC, NV2A_VK_SET_ASPECT,
+                         NV2A_VK_SET_FULLSCREEN, NV2A_VK_SET_WIDESCREEN };
 struct Draft {
     bool set, to_default;       // to_default: and out of the file
     int value;
@@ -424,12 +425,12 @@ void capture_status(void)
 }
 
 // A tab's settings for its Defaults button; fullscreen stays as it is.
-const int kBasic[] = { NV2A_VK_SET_SCALE, NV2A_VK_SET_AA, NV2A_VK_SET_ALPHA_TEST_AA,
-                       NV2A_VK_SET_SMOOTH, NV2A_VK_SET_ANISO, NV2A_VK_SET_VSYNC,
-                       NV2A_VK_SET_ASPECT, NV2A_VK_SET_WIDESCREEN, -1 };
-const int kAdvanced[] = { NV2A_VK_SET_FILTER, NV2A_VK_SET_SHARP_2D, NV2A_VK_SET_EXACT_DEPTH,
-                          NV2A_VK_SET_FLIP_INTERVAL, NV2A_VK_SET_PANEL, NV2A_VK_SET_CAPTURE_FRAMES,
-                          NV2A_VK_SET_CAPTURE_EVERY, -1 };
+const int kBasic[] = { NV2A_VK_SET_SCALE, NV2A_VK_SET_SHARP_2D, NV2A_VK_SET_AA,
+                       NV2A_VK_SET_ALPHA_TEST_AA, NV2A_VK_SET_SMOOTH, NV2A_VK_SET_ANISO,
+                       NV2A_VK_SET_EXACT_DEPTH, NV2A_VK_SET_VSYNC, NV2A_VK_SET_ASPECT,
+                       NV2A_VK_SET_WIDESCREEN, -1 };
+const int kAdvanced[] = { NV2A_VK_SET_FILTER, NV2A_VK_SET_FLIP_INTERVAL, NV2A_VK_SET_PANEL,
+                          NV2A_VK_SET_CAPTURE_FRAMES, NV2A_VK_SET_CAPTURE_EVERY, -1 };
 
 // Over the middle, on the answer that changes nothing. B shuts it too.
 void quit_question(void)
@@ -462,7 +463,8 @@ void basic(float left)
 
     s_help = {};
     for (int which : kDrafted) {
-        if (which == NV2A_VK_SET_ALPHA_TEST_AA && !alpha_test_aa_used())
+        if ((which == NV2A_VK_SET_ALPHA_TEST_AA && !alpha_test_aa_used())
+            || (which == NV2A_VK_SET_EXACT_DEPTH && !nv2a_vk_exact_depth_can()))
             continue;
         setting(which, left);
         if (which == kDrafted[0])
@@ -575,9 +577,6 @@ void window(void)
             if (tab("Advanced", TAB_ADVANCED)) {
                 if (two("rows", left)) {
                     choice(NV2A_VK_SET_FILTER, true);
-                    choice(NV2A_VK_SET_SHARP_2D);
-                    if (nv2a_vk_exact_depth_can())
-                        choice(NV2A_VK_SET_EXACT_DEPTH);
                     choice(NV2A_VK_SET_FLIP_INTERVAL);
                     choice(NV2A_VK_SET_PANEL);
                     ImGui::EndTable();
