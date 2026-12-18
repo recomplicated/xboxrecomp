@@ -140,6 +140,7 @@ int nv2a_vk_present_smooth_is(void)
 #define OVER_H   480u
 #define PANEL_MS nv2a_vk_panel_ms()     /* the panel is drawn again, with no new picture */
 #define MENU_MS  15u            /* and the menu */
+#define STILL_MS 100u           /* the menu alone, after so long with no picture from the title */
 
 #define CHAIN_INSTANCE(F) \
     F(vkCreateWin32SurfaceKHR) F(vkDestroySurfaceKHR) F(vkGetPhysicalDeviceSurfaceSupportKHR) \
@@ -1328,7 +1329,8 @@ static DWORD WINAPI present_thread(LPVOID unused)
 {
     Picture *shown = NULL;
     unsigned count = 0;
-    ULONGLONG at = 0;                   /* of the last show() */
+    ULONGLONG at = 0, tick;             /* of the last show() */
+    ULONGLONG drawn = 0;                /* of the title's last picture shown */
     int was = 0;                        /* and the panel's mode then */
     Nv2aVkAspect aspect = NV2A_VK_ASPECT_AUTO;   /* and what was asked for */
     int filter = 0, smooth = 0;
@@ -1338,7 +1340,7 @@ static DWORD WINAPI present_thread(LPVOID unused)
         Picture *pic;
         VkSurfaceCapabilitiesKHR c;
         VkExtent2D size;
-        int ok, quiet, panel, overlay, again, shot;
+        int ok, quiet, panel, overlay, again, shot, still;
 
         AcquireSRWLockExclusive(&s_lock);
         quiet = !oldest();
@@ -1355,9 +1357,14 @@ static DWORD WINAPI present_thread(LPVOID unused)
         ok = xbox_FramebufferWindowHandle() ? window_size(&c, &size) : -1;
         panel = panel_mode();
         overlay = xbox_FramebufferOverlayState();
-        /* The last one again, with another panel or overlay or in a new size. */
-        again = panel != was || overlay == 2
-             || (panel && GetTickCount64() - at >= (panel & MENU ? MENU_MS : PANEL_MS))
+        /* The last one again, with another panel or overlay or in a new size. The
+         * panel rides on the title's pictures: one of its own would take a refresh
+         * from the title's next, so it is drawn alone only once the title stops. */
+        tick = GetTickCount64();
+        still = tick - drawn >= (panel & MENU || panel != was ? STILL_MS : PANEL_MS);
+        again = ((panel != was || (panel && tick - at >= (panel & MENU ? MENU_MS : PANEL_MS)))
+                 && still)
+             || overlay == 2
              || aspect != nv2a_vk_aspect_is() || filter != nv2a_vk_present_filter_is()
              || smooth != nv2a_vk_present_smooth_is();
         nv2a_vk_settings_poll();
@@ -1399,11 +1406,12 @@ static DWORD WINAPI present_thread(LPVOID unused)
             filter = nv2a_vk_present_filter_is();
             smooth = nv2a_vk_present_smooth_is();
             ok = show(pic, panel, overlay, (s_watch && count++ % s_watch_every == 0) | shot);
+            at = GetTickCount64();
             if (ok > 0) {
                 nv2a_perf_shown(pic->frame);
                 late();
+                drawn = at;
             }
-            at = GetTickCount64();
             was = panel;
         }
         if (pic) {
