@@ -5592,21 +5592,31 @@ static DWORD WINAPI window_thread(LPVOID opened)
 static void fits(uint32_t w, uint32_t h, uint32_t rows_of, uint32_t rows, int x0, int y0, int x1,
                  int y1, uint32_t want)
 {
-    VkOffset3D to[2];
-    uint32_t from;
+    VkOffset3D to[2], from[2];
 
-    nv2a_vk_present_fit(w, h, NV2A_VK_ASPECT_4_3, rows_of, rows, to, &from);
-    CHECK(to[0].x == x0 && to[0].y == y0 && to[1].x == x1 && to[1].y == y1 && from == want);
-    CHECK(to[0].z == 0 && to[1].z == 1);
+    nv2a_vk_present_fit(w, h, NV2A_VK_ASPECT_4_3, 640, rows_of, rows, 0, to, from);
+    CHECK(to[0].x == x0 && to[0].y == y0 && to[1].x == x1 && to[1].y == y1);
+    CHECK(from[0].x == 0 && from[0].y == 0 && from[1].x == 640 && from[1].y == (int32_t)want);
+    CHECK(to[0].z == 0 && to[1].z == 1 && from[0].z == 0 && from[1].z == 1);
 }
 
 static void fits_in(Nv2aVkAspect aspect, uint32_t w, uint32_t h, int x0, int y0, int x1, int y1)
 {
-    VkOffset3D to[2];
-    uint32_t from;
+    VkOffset3D to[2], from[2];
 
-    nv2a_vk_present_fit(w, h, aspect, 480, 480, to, &from);
-    CHECK(to[0].x == x0 && to[0].y == y0 && to[1].x == x1 && to[1].y == y1 && from == 480);
+    nv2a_vk_present_fit(w, h, aspect, 640, 480, 480, 0, to, from);
+    CHECK(to[0].x == x0 && to[0].y == y0 && to[1].x == x1 && to[1].y == y1 && from[1].y == 480);
+}
+
+/* The overscan crop: the same share of the width and the height at each edge. */
+static void crops(uint32_t pic_w, uint32_t h, uint32_t rows, unsigned crop, int fx0, int fy0,
+                  int fx1, int fy1, int y1)
+{
+    VkOffset3D to[2], from[2];
+
+    nv2a_vk_present_fit(1280, 960, NV2A_VK_ASPECT_4_3, pic_w, h, rows, crop, to, from);
+    CHECK(from[0].x == fx0 && from[0].y == fy0 && from[1].x == fx1 && from[1].y == fy1);
+    CHECK(to[0].x == 0 && to[0].y == 0 && to[1].x == 1280 && to[1].y == y1);
 }
 
 static void test_aspects(void)
@@ -5623,6 +5633,11 @@ static void test_aspects(void)
     fits_in(NV2A_VK_ASPECT_16_9, 1000, 450, 100, 0, 900, 450);
     fits_in(NV2A_VK_ASPECT_16_9, 640, 480, 0, 60, 640, 420);
     fits_in(NV2A_VK_ASPECT_4_3, 1920, 1080, 240, 0, 1680, 1080);
+    crops(640, 480, 480, 0, 0, 0, 640, 480, 960);
+    crops(640, 480, 480, 35, 22, 17, 618, 463, 960);    /* 3.5%: 22.4 and 16.8 */
+    crops(1280, 960, 960, 50, 64, 48, 1216, 912, 960);
+    crops(640, 400, 480, 50, 32, 24, 608, 400, 835);    /* ends early: 376 rows of 432 */
+    crops(640, 480, 480, 500, 32, 24, 608, 456, 960);   /* no more than 5% */
     CHECK(nv2a_vk_present_fill(0, 0) == 1 && nv2a_vk_present_fill(640, 480) == 1);
     CHECK(nv2a_vk_present_fill(641, 480) == 2 && nv2a_vk_present_fill(640, 481) == 2);
     CHECK(nv2a_vk_present_fill(1920, 1080) == 3 && nv2a_vk_present_fill(1440, 1080) == 3);
@@ -6200,19 +6215,20 @@ static void click(int x, int y)
  * before each but the first: fullscreen, widescreen, vsync; internal resolution
  * (R_SCALE), Sharp 2D; antialiasing, edge smoothing (no cut-out edges here);
  * anisotropic filtering and, on a card that can do it, exact depth. Then a line
- * and three below them. Advanced's (ADV()) are aspect, scaling to the window,
- * frame rate, a gap, the performance panel, frame capture, then Defaults. */
+ * and three below them. Advanced's (ADV()) are aspect, overscan crop, scaling to the
+ * window, frame rate, a gap, the performance panel, frame capture, then Defaults. */
 #define ROWS    (8 + (nv2a_vk_exact_depth_can() ? 1 : 0))
 #define ROW(n)  (122 + 31 * (n))
 #define AT(n)   (ROW(n) + 15 * (((n) >= 3) + ((n) >= 5) + ((n) >= 7)))
-#define ADV(n)  (ROW(n) + 15 * ((n) >= 3))
+#define ADV(n)  (ROW(n) + 15 * ((n) >= 4))
 #define R_FULLSCREEN 0
 #define R_VSYNC  2
 #define R_SCALE  3
 #define R_SMOOTH 6
 #define A_ASPECT 0
-#define A_PANEL  3
-#define A_DEFAULTS 5                    /* with frame capture off */
+#define A_OVERSCAN 1
+#define A_PANEL  4
+#define A_DEFAULTS 6                    /* with frame capture off */
 #define APPLY   (AT(ROWS) + 6)
 #define CANCEL  (AT(ROWS + 1) + 6)
 #define DEFAULTS (AT(ROWS + 2) + 6)
@@ -6386,10 +6402,11 @@ static void test_menu(void)
     click_apply();
     CHECK(nv2a_vk_scale_is() == 2);
 
-    /* The bumpers: the next tab, on its first row (the one below it is how the
+    /* The bumpers: the next tab, on its first row (two below it is how the
      * picture is scaled, changed at once); back; and round the end and back. */
     CHECK(nv2a_vk_present_filter_is() == 0);
     press_pad(PAD_RB);
+    press_pad(PAD_DOWN);
     press_pad(PAD_DOWN);
     press_pad(PAD_A);
     CHECK(nv2a_vk_present_filter_is() == 1 && nv2a_vk_scale_is() == 2);
@@ -6472,13 +6489,16 @@ static void test_menu(void)
     CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_4_3 && nv2a_vk_scale_is() == 2);
     click(570, ADV(A_PANEL));
     CHECK(nv2a_vk_panel_mode() == NV2A_VK_PANEL_LINE);
+    click(570, ADV(A_OVERSCAN));
+    click(570, ADV(A_OVERSCAN));
+    CHECK(nv2a_vk_present_overscan_is() == 2);          /* per mille: 0.2% */
     press_pad(PAD_LB);
     press_pad(PAD_RB);
     for (i = 0; i < A_DEFAULTS; i++)
         press_pad(PAD_DOWN);
     press_pad(PAD_A);
     CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_AUTO
-          && nv2a_vk_panel_mode() == NV2A_VK_PANEL_OFF);
+          && nv2a_vk_panel_mode() == NV2A_VK_PANEL_OFF && nv2a_vk_present_overscan_is() == 0);
     click(48, 91);
 
     /* What a row is for, below them all while the mouse is on it: vsync's. */

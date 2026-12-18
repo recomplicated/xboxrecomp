@@ -24,10 +24,11 @@ Nv2aVkAspect nv2a_vk_present_aspect(Nv2aVkAspect asked, int wide)
     return wide ? NV2A_VK_ASPECT_16_9 : NV2A_VK_ASPECT_4_3;
 }
 
-void nv2a_vk_present_fit(uint32_t win_w, uint32_t win_h, Nv2aVkAspect aspect, uint32_t h,
-                         uint32_t rows, VkOffset3D to[2], uint32_t *from_h)
+void nv2a_vk_present_fit(uint32_t win_w, uint32_t win_h, Nv2aVkAspect aspect, uint32_t pic_w,
+                         uint32_t h, uint32_t rows, unsigned crop, VkOffset3D to[2],
+                         VkOffset3D from[2])
 {
-    uint32_t w = win_w, full = win_h, x = 4, y = 3;
+    uint32_t w = win_w, full = win_h, x = 4, y = 3, cx, cy, last;
 
     if (aspect == NV2A_VK_ASPECT_16_9) {
         x = 16;
@@ -37,12 +38,24 @@ void nv2a_vk_present_fit(uint32_t win_w, uint32_t win_h, Nv2aVkAspect aspect, ui
         w = (uint32_t)(((uint64_t)win_h * x + y / 2) / y);
     else
         full = (uint32_t)(((uint64_t)win_w * y + x / 2) / x);
-    *from_h = h < rows ? h : rows;
+    if (crop > NV2A_VK_OVERSCAN_MAX)
+        crop = NV2A_VK_OVERSCAN_MAX;
+    /* The same share of the width and the height at each edge, so the shape stays. */
+    cx = (uint32_t)(((uint64_t)pic_w * crop + 500) / 1000);
+    cy = (uint32_t)(((uint64_t)rows * crop + 500) / 1000);
+    last = h < rows - cy ? h : rows - cy;
     memset(to, 0, 2 * sizeof *to);
+    memset(from, 0, 2 * sizeof *from);
+    from[0].x = (int32_t)cx;
+    from[0].y = (int32_t)cy;
+    from[1].x = (int32_t)(pic_w - cx);
+    from[1].y = (int32_t)(last > cy ? last : cy);
+    from[1].z = 1;
     to[0].x = (int32_t)((win_w - w) / 2);
     to[0].y = (int32_t)((win_h - full) / 2);
     to[1].x = to[0].x + (int32_t)w;
-    to[1].y = to[0].y + (int32_t)((uint64_t)full * *from_h / rows);
+    to[1].y = to[0].y + (int32_t)((uint64_t)full * (uint32_t)(from[1].y - from[0].y)
+                                  / (rows - 2 * cy));
     to[1].z = 1;
 }
 
@@ -89,6 +102,24 @@ int nv2a_vk_present_filter_is(void)
         s_filter = e && (*e == 'p' || *e == 'P');
     }
     return s_filter;
+}
+
+/* Per mille; -1: the environment has not been looked at. */
+static volatile int s_overscan = -1;
+
+void nv2a_vk_present_overscan(unsigned per_mille)
+{
+    s_overscan = (int)(per_mille > NV2A_VK_OVERSCAN_MAX ? NV2A_VK_OVERSCAN_MAX : per_mille);
+}
+
+unsigned nv2a_vk_present_overscan_is(void)
+{
+    if (s_overscan < 0) {
+        const char *e = getenv("RECOMP_NV2A_VK_OVERSCAN");      /* percent, as 3.5 */
+
+        nv2a_vk_present_overscan(e ? (unsigned)(atof(e) * 10.0 + 0.5) : 0);
+    }
+    return (unsigned)s_overscan;
 }
 
 static const char *const s_smooths[NV2A_VK_SMOOTHS] = { "off", "fxaa", "smaa" };
@@ -829,10 +860,8 @@ static int over_draw(const Picture *pic)
         memset(&b, 0, sizeof b);
         b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         b.srcSubresource.layerCount = b.dstSubresource.layerCount = 1;
-        nv2a_vk_present_fit(OVER_W, OVER_H, NV2A_VK_ASPECT_4_3, pic->h, pic->rows, b.dstOffsets,
-                            (uint32_t *)&b.srcOffsets[1].y);
-        b.srcOffsets[1].x = (int32_t)pic->w;
-        b.srcOffsets[1].z = 1;
+        nv2a_vk_present_fit(OVER_W, OVER_H, NV2A_VK_ASPECT_4_3, pic->w, pic->h, pic->rows, 0,
+                            b.dstOffsets, b.srcOffsets);
         /* Nearest: the colour key is looked for. */
         vkCmdBlitImage(s->cmd, pic->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, p.over.image,
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
@@ -882,13 +911,14 @@ int nv2a_vk_present_scale(void) { return p.opened && !p.closed ? (int)s_fill : 1
 
 static void note_fill(void)
 {
-    VkOffset3D to[2];
-    uint32_t from;
+    VkOffset3D to[2], from[2];
 
-    nv2a_vk_present_fit(p.size.width, p.size.height,
-                        aspect_now(), 480, 480, to, &from);
-    InterlockedExchange(&s_fill, nv2a_vk_present_fill((uint32_t)(to[1].x - to[0].x),
-                                                      (uint32_t)(to[1].y - to[0].y)));
+    /* The whole picture's size, of which the crop leaves out a part. */
+    nv2a_vk_present_fit(p.size.width, p.size.height, aspect_now(), 640, 480, 480,
+                        nv2a_vk_present_overscan_is(), to, from);
+    InterlockedExchange(&s_fill, nv2a_vk_present_fill(
+        (uint32_t)((int64_t)(to[1].x - to[0].x) * 640 / (from[1].x - from[0].x)),
+        (uint32_t)((int64_t)(to[1].y - to[0].y) * 480 / (from[1].y - from[0].y))));
 }
 
 /* ---- the display palette ------------------------------------------------- */
@@ -1149,10 +1179,8 @@ static void record(Slot *s, const Picture *pic, uint32_t image, int panel, Read 
     memset(&b, 0, sizeof b);
     b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     b.srcSubresource.layerCount = b.dstSubresource.layerCount = 1;
-    nv2a_vk_present_fit(p.size.width, p.size.height, aspect_now(), pic->h, pic->rows,
-                        b.dstOffsets, (uint32_t *)&b.srcOffsets[1].y);
-    b.srcOffsets[1].x = (int32_t)pic->w;
-    b.srcOffsets[1].z = 1;
+    nv2a_vk_present_fit(p.size.width, p.size.height, aspect_now(), pic->w, pic->h, pic->rows,
+                        nv2a_vk_present_overscan_is(), b.dstOffsets, b.srcOffsets);
     if (b.dstOffsets[1].x > b.dstOffsets[0].x && b.dstOffsets[1].y > b.dstOffsets[0].y)
         vkCmdBlitImage(s->cmd, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, now, 1, &b,
                        nv2a_vk_present_filter_is() ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
@@ -1332,6 +1360,7 @@ static DWORD WINAPI present_thread(LPVOID unused)
     int was = 0;                        /* and the panel's mode then */
     Nv2aVkAspect aspect = NV2A_VK_ASPECT_AUTO;   /* and what was asked for */
     int filter = 0, smooth = 0;
+    unsigned crop = 0;
 
     (void)unused;
     for (;;) {
@@ -1364,7 +1393,7 @@ static DWORD WINAPI present_thread(LPVOID unused)
                  && still)
              || overlay == 2
              || aspect != nv2a_vk_aspect_is() || filter != nv2a_vk_present_filter_is()
-             || smooth != nv2a_vk_present_smooth_is();
+             || crop != nv2a_vk_present_overscan_is() || smooth != nv2a_vk_present_smooth_is();
         nv2a_vk_settings_poll();
         shot_poll();
         if (s_shot.pending && !p.can_read && p.chain) {
@@ -1391,6 +1420,7 @@ static DWORD WINAPI present_thread(LPVOID unused)
         if (!pic && (shown || overlay) && again && ok > 0) {
             aspect = nv2a_vk_aspect_is();
             filter = nv2a_vk_present_filter_is();
+            crop = nv2a_vk_present_overscan_is();
             smooth = nv2a_vk_present_smooth_is();
             ok = show(shown, panel, overlay, (s_watch && s_watch_every == 1) | shot);
             at = GetTickCount64();
@@ -1402,6 +1432,7 @@ static DWORD WINAPI present_thread(LPVOID unused)
         if (pic && ok > 0) {
             aspect = nv2a_vk_aspect_is();
             filter = nv2a_vk_present_filter_is();
+            crop = nv2a_vk_present_overscan_is();
             smooth = nv2a_vk_present_smooth_is();
             ok = show(pic, panel, overlay, (s_watch && count++ % s_watch_every == 0) | shot);
             at = GetTickCount64();

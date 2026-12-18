@@ -80,9 +80,17 @@ VkPresentModeKHR nv2a_vk_present_mode(const char *asked, const VkPresentModeKHR 
 Nv2aVkAspect nv2a_vk_present_aspect(Nv2aVkAspect asked, int wide);
 
 /* Where the picture goes in a window: in that aspect ratio, as large as fits, centred.
- * `rows` as above; an image of fewer ends early, one of more is cut. */
-void nv2a_vk_present_fit(uint32_t win_w, uint32_t win_h, Nv2aVkAspect aspect, uint32_t h,
-                         uint32_t rows, VkOffset3D to[2], uint32_t *from_h);
+ * `rows` as above; an image of fewer ends early, one of more is cut. `crop` per mille of
+ * the picture's width and of its rows is left out at each edge, as a TV's overscan hid
+ * them: from[] is what is shown of the image (pic_w wide, h high), to[] where. */
+#define NV2A_VK_OVERSCAN_MAX 50u
+void nv2a_vk_present_fit(uint32_t win_w, uint32_t win_h, Nv2aVkAspect aspect, uint32_t pic_w,
+                         uint32_t h, uint32_t rows, unsigned crop, VkOffset3D to[2],
+                         VkOffset3D from[2]);
+
+/* The overscan crop, per mille at each edge (RECOMP_NV2A_VK_OVERSCAN, in percent). */
+void     nv2a_vk_present_overscan(unsigned per_mille);
+unsigned nv2a_vk_present_overscan_is(void);
 
 #ifdef __cplusplus
 }

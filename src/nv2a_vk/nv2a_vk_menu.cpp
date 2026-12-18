@@ -153,7 +153,7 @@ bool row(const char *name, bool marked, ImVec2 *at)
 // A row with a value between two arrows. Left and right, or a click on that side of
 // the value, give -1 or 1; A, Enter or a click on its name 1, and *round.
 int stepper(const char *name, bool marked, float left, const char *value, bool lower,
-            bool higher, bool *round)
+            bool higher, bool *round, bool repeat = false)
 {
     float wide = ImGui::GetContentRegionAvail().x, arrow = ImGui::GetFontSize();
     int by = 0;
@@ -166,7 +166,8 @@ int stepper(const char *name, bool marked, float left, const char *value, bool l
                                   ImGuiKey_LeftArrow, ImGuiKey_RightArrow };
         for (int i = 0; i < 4; i++) {
             ImGui::SetKeyOwner(keys[i], id);        // or they move to another row
-            if (ImGui::IsKeyPressed(keys[i], ImGuiInputFlags_None, id))
+            if (ImGui::IsKeyPressed(keys[i], repeat ? ImGuiInputFlags_Repeat
+                                                    : ImGuiInputFlags_None, id))
                 by = i & 1 ? 1 : -1;
         }
     }
@@ -196,7 +197,8 @@ void setting(int which, float left, bool drafted = true)
 
     ImGui::PushID(which);
     by = stepper(named(which, forced, t), changed(which), left, label(which, is),
-                 next(which, is, -1, false) != is, next(which, is, 1, false) != is, &round);
+                 next(which, is, -1, false) != is, next(which, is, 1, false) != is, &round,
+                 which == NV2A_VK_SET_OVERSCAN);        // 51 steps: held, it goes on
     if (by && drafted)
         draft(which, next(which, is, by, round));
     else if (by)
@@ -298,9 +300,9 @@ void capture_status(void)
 const int kBasic[] = { NV2A_VK_SET_SCALE, NV2A_VK_SET_SHARP_2D, NV2A_VK_SET_AA,
                        NV2A_VK_SET_ALPHA_TEST_AA, NV2A_VK_SET_SMOOTH, NV2A_VK_SET_ANISO,
                        NV2A_VK_SET_EXACT_DEPTH, NV2A_VK_SET_VSYNC, NV2A_VK_SET_WIDESCREEN, -1 };
-const int kAdvanced[] = { NV2A_VK_SET_ASPECT, NV2A_VK_SET_FILTER, NV2A_VK_SET_FLIP_INTERVAL,
-                          NV2A_VK_SET_PANEL, NV2A_VK_SET_CAPTURE_FRAMES,
-                          NV2A_VK_SET_CAPTURE_EVERY, -1 };
+const int kAdvanced[] = { NV2A_VK_SET_ASPECT, NV2A_VK_SET_OVERSCAN, NV2A_VK_SET_FILTER,
+                          NV2A_VK_SET_FLIP_INTERVAL, NV2A_VK_SET_PANEL,
+                          NV2A_VK_SET_CAPTURE_FRAMES, NV2A_VK_SET_CAPTURE_EVERY, -1 };
 
 // Over the middle, on the answer that changes nothing. B shuts it too.
 void quit_question(void)
@@ -388,11 +390,12 @@ void basic(float left)
         ImGui::Text("Compiling shaders, %d of %d: the change follows", done, count);
 }
 
-// Changed at once: the picture's shape, fit and rate; then the panel and frame capture.
+// Changed at once: the picture's shape, crop, fit and rate; then the panel and frame
+// capture.
 void advanced(float left)
 {
-    const int kRows[] = { NV2A_VK_SET_ASPECT, NV2A_VK_SET_FILTER, NV2A_VK_SET_FLIP_INTERVAL,
-                          NV2A_VK_SET_PANEL };
+    const int kRows[] = { NV2A_VK_SET_ASPECT, NV2A_VK_SET_OVERSCAN, NV2A_VK_SET_FILTER,
+                          NV2A_VK_SET_FLIP_INTERVAL, NV2A_VK_SET_PANEL };
     const int kCapture[] = { NV2A_VK_SET_CAPTURE_FRAMES, NV2A_VK_SET_CAPTURE_EVERY };
     float wrap = ImGui::GetContentRegionAvail().x, high = 0.0f;
 

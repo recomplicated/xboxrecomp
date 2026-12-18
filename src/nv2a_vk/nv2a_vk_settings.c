@@ -62,6 +62,8 @@ static int  exact_depth_is(void)  { return nv2a_vk_exact_depth_is(); }
 static void exact_depth_set(int v) { nv2a_vk_exact_depth(v); }
 static int  sharp_2d_is(void)    { return nv2a_vk_sharp_2d_is(); }
 static void sharp_2d_set(int v)  { nv2a_vk_sharp_2d(v); }
+static int  overscan_is(void)    { return (int)nv2a_vk_present_overscan_is(); }
+static void overscan_set(int v)  { nv2a_vk_present_overscan((unsigned)v); }
 static int  interval_is(void)    { return (int)nv2a_pb_flip_interval(); }
 static void interval_set(int v)  { nv2a_pb_flip_interval_set((unsigned)v); }
 
@@ -111,6 +113,12 @@ static const char *const kVsync[] = { "mailbox", "fifo", "adaptive", "immediate"
 static const char *const kPanel[] = { "off", "line", "graph", "full", NULL };
 static const char *const kOpened[] = { "no", "key", "pad", NULL };
 static const char *const kInterval[] = { "0", "1", "2", "3", NULL };
+/* Percent at each edge, in tenths. */
+static const char *const kOverscan[] = {
+    "0", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1", "1.1", "1.2",
+    "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "2", "2.1", "2.2", "2.3", "2.4", "2.5",
+    "2.6", "2.7", "2.8", "2.9", "3", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8",
+    "3.9", "4", "4.1", "4.2", "4.3", "4.4", "4.5", "4.6", "4.7", "4.8", "4.9", "5", NULL };
 
 static const struct {
     const char *name, *env[2];
@@ -140,6 +148,7 @@ static const struct {
     { "sharp_2d", { "RECOMP_NV2A_VK_SHARP_2D" }, kOff, sharp_2d_is, sharp_2d_set },
     { "edge_smoothing", { "RECOMP_PRESENT_SMOOTHING" }, kSmooth, nv2a_vk_present_smooth_is,
       nv2a_vk_present_smooth },
+    { "overscan", { "RECOMP_NV2A_VK_OVERSCAN" }, kOverscan, overscan_is, overscan_set },
     { "menu_opened", { NULL }, kOpened, menu_opened_is, menu_opened_set } };
 
 static SRWLOCK s_lock = SRWLOCK_INIT;
@@ -175,7 +184,7 @@ const char *nv2a_vk_setting_name(int which) { return valid(which) ? k[which].nam
 /* As a player reads them: the in-game menu's and a launcher's. */
 static const struct {
     const char *label, *tip;
-    const char *values[7];      /* as a player reads them; none: the file's words */
+    const char *values[51];     /* as a player reads them; none: the file's words */
 } kText[NV2A_VK_SETTINGS] = {
     { "Internal resolution",
       "How many times as wide and high as the game's own its pictures are drawn.",
@@ -243,7 +252,16 @@ static const struct {
       "lines still break up and shimmer.\n"
       "FXAA: the cheapest, and softens textures and text a little.\n"
       "SMAA: finds the shape of each edge, and leaves the rest sharper.",
-      { "Off", "FXAA", "SMAA" } } };
+      { "Off", "FXAA", "SMAA" } },
+    { "Overscan crop",
+      "Leaves out this much of the picture at each edge, as a TV of the time did, and "
+      "enlarges the rest: the same share of the width and of the height, so nothing is "
+      "stretched. For black bands a game leaves at the edges.",
+      { "Off", "0.1%", "0.2%", "0.3%", "0.4%", "0.5%", "0.6%", "0.7%", "0.8%", "0.9%", "1%",
+        "1.1%", "1.2%", "1.3%", "1.4%", "1.5%", "1.6%", "1.7%", "1.8%", "1.9%", "2%", "2.1%",
+        "2.2%", "2.3%", "2.4%", "2.5%", "2.6%", "2.7%", "2.8%", "2.9%", "3%", "3.1%", "3.2%",
+        "3.3%", "3.4%", "3.5%", "3.6%", "3.7%", "3.8%", "3.9%", "4%", "4.1%", "4.2%", "4.3%",
+        "4.4%", "4.5%", "4.6%", "4.7%", "4.8%", "4.9%", "5%" } } };
 
 const char *nv2a_vk_setting_label(int which) { return valid(which) ? kText[which].label : NULL; }
 const char *nv2a_vk_setting_tip(int which) { return valid(which) ? kText[which].tip : NULL; }
@@ -252,7 +270,9 @@ const char *nv2a_vk_setting_value_label(int which, int value)
 {
     const char *word = nv2a_vk_setting_value(which, value);
 
-    if (!word || !kText[which].values[0] || value >= 7 || !kText[which].values[value])
+    if (!word || !kText[which].values[0] || value >= (int)(sizeof kText[which].values
+                                                            / sizeof *kText[which].values)
+        || !kText[which].values[value])
         return word;
     return kText[which].values[value];
 }
