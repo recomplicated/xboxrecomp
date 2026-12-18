@@ -427,10 +427,10 @@ int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState)
     if (MK_VK('F'))       analog[XBOX_BUTTON_BLACK] = 255; /* alt gren. */
     if (btn & 0x08)       analog[XBOX_BUTTON_WHITE] = 255; /* X1        */
     if (btn & 0x10)       analog[XBOX_BUTTON_BLACK] = 255; /* X2        */
-    if (MK_VK(VK_RETURN) || MK_VK(VK_ESCAPE)) b |= XBOX_GAMEPAD_START;
-    if (MK_VK(VK_TAB))                         b |= XBOX_GAMEPAD_BACK;
-    if (MK_VK(VK_LSHIFT))                      b |= XBOX_GAMEPAD_LEFT_THUMB;
-    if (MK_VK(VK_LCONTROL))                    b |= XBOX_GAMEPAD_RIGHT_THUMB;
+    if (MK_VK(VK_RETURN))   b |= XBOX_GAMEPAD_START;     /* Esc is the settings menu's */
+    if (MK_VK(VK_TAB))      b |= XBOX_GAMEPAD_BACK;
+    if (MK_VK(VK_LSHIFT))   b |= XBOX_GAMEPAD_LEFT_THUMB;
+    if (MK_VK(VK_LCONTROL)) b |= XBOX_GAMEPAD_RIGHT_THUMB;
     if (MK_VK(VK_UP))    b |= XBOX_GAMEPAD_DPAD_UP;
     if (MK_VK(VK_DOWN))  b |= XBOX_GAMEPAD_DPAD_DOWN;
     if (MK_VK(VK_LEFT))  b |= XBOX_GAMEPAD_DPAD_LEFT;

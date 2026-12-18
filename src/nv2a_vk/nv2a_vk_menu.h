@@ -1,6 +1,7 @@
 /*
- * The settings (nv2a_vk_settings.h) as a menu over the picture: F1, or Back held
- * on a pad (../input/pad_hold.h). While it is
+ * The settings (nv2a_vk_settings.h) as a menu over the picture: Esc, or Back held
+ * on a pad (../input/pad_hold.h). F1 opens the other one, of the sound and rumble
+ * (the Audio, DSP and Rumble tabs). While one is
  * open the keyboard, the mouse and the pads are its own. Built
  * with XBOXRECOMP_IMGUI, and drawn where the performance panel is.
  */
@@ -13,10 +14,13 @@
 extern "C" {
 #endif
 
+enum { NV2A_VK_MENU_SETTINGS = 1, NV2A_VK_MENU_DEBUG = 2 };
+
+/* Which is open; 0: none. */
 int  nv2a_vk_menu_open(void);
-/* The window's thread. */
-void nv2a_vk_menu_show(int on);
-/* A pad asked for the next of those (pad_hold.h), not F1. */
+/* The window's thread. One of those, or 0 to shut it. */
+void nv2a_vk_menu_show(int which);
+/* A pad asked for the next of those (pad_hold.h), not Esc. */
 void nv2a_vk_menu_by_pad(void);
 /* A window message; nonzero, it is the menu's. */
 int  nv2a_vk_menu_message(unsigned message, uintptr_t w, intptr_t l);

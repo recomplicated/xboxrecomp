@@ -28,7 +28,7 @@ namespace {
 
 struct Event { unsigned message; WPARAM w; int x, y; };
 
-std::atomic<bool> s_open;
+std::atomic<int> s_open;        // NV2A_VK_MENU_*; 0: shut
 std::atomic<bool> s_key_used;   // a key was pressed in the window
 std::atomic<bool> s_by_pad;     // the next nv2a_vk_menu_show() is a pad's
 std::atomic<bool> s_pad_new;    // the pads are the menu's from now on
@@ -424,13 +424,14 @@ void advanced(float left)
     help_area(high);
 }
 
-// The tabs, in the order they are drawn; the bumpers go round them.
+// The tabs, in the order they are drawn: the settings', then the other menu's. The
+// bumpers go round the open menu's.
 enum { TAB_BASIC, TAB_ADVANCED, TAB_AUDIO, TAB_DSP, TAB_RUMBLE, TABS };
 int s_tab;              // the open one
 bool s_back;            // B: shut the menu after this picture
 int s_tab_to = -1;      // a bumper's, until it is open
 
-void bumpers(void)
+void bumpers(int first, int count)
 {
     int by = int(ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false))
            - int(ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false));
@@ -439,7 +440,11 @@ void bumpers(void)
     if (!by || ImGui::IsAnyItemActive() || ImGui::IsKeyDown(ImGuiKey_GamepadFaceLeft)
         || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
         return;
-    s_tab_to = ((s_tab_to < 0 ? s_tab : s_tab_to) + by + TABS) % TABS;
+    int at = (s_tab_to < 0 ? s_tab : s_tab_to) - first;
+
+    if (at < 0 || at >= count)
+        at = 0;
+    s_tab_to = first + (at + by + count) % count;
 }
 
 bool tab(const char *name, int which)
@@ -458,9 +463,10 @@ bool tab(const char *name, int which)
     return true;
 }
 
-void window(void)
+void window(int which)
 {
     const ImGuiViewport *view = ImGui::GetMainViewport();
+    bool settings = which == NV2A_VK_MENU_SETTINGS;
     float em = ImGui::GetFontSize(), left = em * 11.0f, wide = em * 32.0f;
     bool open = true;
 
@@ -473,11 +479,14 @@ void window(void)
     ImGui::SetNextWindowPos(ImVec2(em, em), ImGuiCond_Once);
     ImGui::SetNextWindowSize(ImVec2(wide, 0.0f));       // as high as what is in it
     ImGui::SetNextWindowBgAlpha(0.9f);
-    if (ImGui::Begin("Settings (F1)###settings", &open,
-                     ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse)) {
+    if (ImGui::Begin(settings ? "Settings (Esc)###settings" : "Sound and rumble (F1)###debug",
+                     &open, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse)) {
         status();
-        bumpers();
-        if (ImGui::BeginTabBar("tabs")) {
+        if (settings)
+            bumpers(TAB_BASIC, TAB_AUDIO - TAB_BASIC);
+        else
+            bumpers(TAB_AUDIO, TABS - TAB_AUDIO);
+        if (settings && ImGui::BeginTabBar("tabs")) {
             if (tab("Basic", TAB_BASIC)) {
                 basic(left);
                 ImGui::EndTabItem();
@@ -486,6 +495,9 @@ void window(void)
                 advanced(left);
                 ImGui::EndTabItem();
             }
+            ImGui::EndTabBar();
+        }
+        if (!settings && ImGui::BeginTabBar("tabs")) {
             if (tab("Audio", TAB_AUDIO)) {
                 nv2a_vk_audio_tab();
                 ImGui::EndTabItem();
@@ -676,7 +688,7 @@ void nv2a_vk_menu_hint_draw(void)
             ImGui::SameLine();
             ImGui::TextUnformatted("Back / View for settings");
         } else {
-            ImGui::TextUnformatted("Press F1 for settings");
+            ImGui::TextUnformatted("Press Esc for settings");
         }
     }
     ImGui::End();
@@ -735,28 +747,33 @@ void nv2a_vk_menu_draw(void)
     padding(ImGuiStyleVar_ItemSpacing, style.ItemSpacing);
     padding(ImGuiStyleVar_ItemInnerSpacing, style.ItemInnerSpacing);
     padding(ImGuiStyleVar_CellPadding, style.CellPadding);
-    window();
+    if (int which = s_open)
+        window(which);
     ImGui::PopStyleVar(5);
     ImGui::PopFont();
 }
 
 int nv2a_vk_menu_open(void) { return s_open; }
 
-void nv2a_vk_menu_show(int on)
+void nv2a_vk_menu_show(int which)
 {
-    int by = s_by_pad.exchange(false) ? BY_PAD : BY_KEY;
+    int by = s_by_pad.exchange(false) ? BY_PAD : BY_KEY, was;
 
-    if (s_open.exchange(on != 0) == (on != 0))
+    if (which != NV2A_VK_MENU_SETTINGS && which != NV2A_VK_MENU_DEBUG)
+        which = 0;
+    was = s_open.exchange(which);
+    if (was == which)
         return;
-    if (on && nv2a_vk_setting_is(NV2A_VK_SET_MENU_OPENED) < by)
+    if (which == NV2A_VK_MENU_SETTINGS && nv2a_vk_setting_is(NV2A_VK_SET_MENU_OPENED) < by)
         nv2a_vk_setting_choose(NV2A_VK_SET_MENU_OPENED, by);
     s_pad_new = true;
     s_draft_drop = true;
-    xbox_InputSetOverlay(on);
-    if (!on) {
+    if (was == NV2A_VK_MENU_DEBUG)
         nv2a_vk_rumble_closed();
-        return;
-    }
+    if (!was != !which)
+        xbox_InputSetOverlay(which != 0);
+    if (!which || was)
+        return;                         // shut, or the keys were already the menu's
     xbox_InputKeysClear();
     AcquireSRWLockExclusive(&s_lock);
     s_count = 0;
@@ -774,11 +791,6 @@ int nv2a_vk_menu_message(unsigned message, uintptr_t w, intptr_t l)
     }
     switch (message) {
     case WM_KEYDOWN:
-        if (w == VK_ESCAPE) {
-            nv2a_vk_menu_show(0);
-            return 1;
-        }
-        break;
     case WM_KEYUP: case WM_MOUSEMOVE: case WM_MOUSEWHEEL: case WM_KILLFOCUS:
     case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_RBUTTONDOWN: case WM_RBUTTONUP:
     case WM_MBUTTONDOWN: case WM_MBUTTONUP:

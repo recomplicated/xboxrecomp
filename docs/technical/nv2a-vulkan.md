@@ -699,8 +699,10 @@ for one run.
   path and Vulkan's depth bias. Not for a w-buffer, lines or points. A game
   may turn it off before
   the renderer starts (`nv2a_vk_exact_depth()`); the file and the variable win.
-- **The menu** (`nv2a_vk_menu.cpp`, F1 or a pad's Back held for
-  `RECOMP_PAD_MENU_MS`, in a build with `XBOXRECOMP_IMGUI`) is
+- **The menus** (`nv2a_vk_menu.cpp`, in a build with `XBOXRECOMP_IMGUI`): the
+  settings, Basic and Advanced, with Esc or a pad's Back held for
+  `RECOMP_PAD_MENU_MS`; and the sound and rumble one, Audio, DSP and Rumble, with
+  F1. Esc shuts either, F1 its own. One is open at a time,
   drawn in the panel's Dear ImGui context, by the thread that presents. The
   window's thread hands it the messages (`xbox_FramebufferWindowOnInput()`); the
   title sees no key, mouse or pad meanwhile (`xbox_InputSetOverlay()`). The pads

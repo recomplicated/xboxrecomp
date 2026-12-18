@@ -6275,17 +6275,17 @@ static void test_hint(void)
     nv2a_vk_settings_load_from(s_ini);
     WAIT_FOR(hint() > 300);
     CHECK(hint() > 300);
-    CHECK(s_on_key(VK_F1) && s_on_key(VK_F1) && ini_is("menu_opened=key\n"));
+    CHECK(s_on_key(VK_ESCAPE) && s_on_key(VK_ESCAPE) && ini_is("menu_opened=key\n"));
     WAIT_FOR(hint() == 0);
     CHECK(hint() == 0);
     s_pad_used = 1;
     WAIT_FOR(hint() > 300);
     CHECK(hint() > 300);
     nv2a_vk_menu_by_pad();
-    CHECK(s_on_key(VK_F1) && s_on_key(VK_F1) && ini_is("menu_opened=pad\n"));
+    CHECK(s_on_key(VK_ESCAPE) && s_on_key(VK_ESCAPE) && ini_is("menu_opened=pad\n"));
     WAIT_FOR(hint() == 0);
     CHECK(hint() == 0);
-    CHECK(s_on_key(VK_F1) && s_on_key(VK_F1) && ini_is("menu_opened=pad\n"));
+    CHECK(s_on_key(VK_ESCAPE) && s_on_key(VK_ESCAPE) && ini_is("menu_opened=pad\n"));
 
     /* While Back is held, with the focus; without it, a button pressed. */
     s_pad_far = 500;
@@ -6324,7 +6324,7 @@ static void test_menu(void)
     CHECK(s_on_input && !s_on_input(WM_KEYDOWN, VK_RETURN, 0) && !s_on_input(WM_MOUSEMOVE, 0, 0));
     CHECK(drawn(0, 100, 800, 400) == 0 && s_keys_cleared == 0);
     CHECK(s_pad_menu != NULL);
-    CHECK(s_on_key(VK_F1) && s_input_overlay == 1 && s_keys_cleared == 1);
+    CHECK(s_on_key(VK_ESCAPE) && s_input_overlay == 1 && s_keys_cleared == 1);
     WAIT_FOR(drawn(0, 100, 800, 400) > 10000); /* with no new picture */
     n = drawn(0, 100, 800, 400);
     CHECK(n > 10000 && nv2a_vk_panel_mode() == NV2A_VK_PANEL_OFF);
@@ -6397,7 +6397,7 @@ static void test_menu(void)
     CHECK(nv2a_vk_scale_is() == 2);
     scale_row();
     press_pad(PAD_RIGHT);
-    CHECK(s_on_input(WM_KEYDOWN, VK_ESCAPE, 0) && s_on_key(VK_F1) && s_input_overlay == 1);
+    CHECK(s_on_key(VK_ESCAPE) && s_on_key(VK_ESCAPE) && s_input_overlay == 1);
     menu_pictures();
     click_apply();
     CHECK(nv2a_vk_scale_is() == 2);
@@ -6437,7 +6437,7 @@ static void test_menu(void)
     press_pad(PAD_RB);
     press_pad(PAD_B);
     CHECK(!nv2a_vk_menu_open() && s_input_overlay == 0);
-    CHECK(s_on_key(VK_F1));
+    CHECK(s_on_key(VK_ESCAPE));
     menu_pictures();
     press_pad(PAD_LB);
     press_pad(PAD_RIGHT);
@@ -6446,7 +6446,7 @@ static void test_menu(void)
     click_apply();
     CHECK(nv2a_vk_scale_is() == 2);
     press_pad(PAD_B);
-    CHECK(!nv2a_vk_menu_open() && s_on_key(VK_F1));
+    CHECK(!nv2a_vk_menu_open() && s_on_key(VK_ESCAPE));
     menu_pictures();
 
     /* Quit game, the last row: asks, on the answer that does not; B is that too. */
@@ -6466,7 +6466,7 @@ static void test_menu(void)
     CHECK(s_closed == 1);
     first_row();
     press_pad(PAD_B);
-    CHECK(!nv2a_vk_menu_open() && s_on_key(VK_F1));
+    CHECK(!nv2a_vk_menu_open() && s_on_key(VK_ESCAPE));
     menu_pictures();
 
     /* With the mouse, fullscreen's name, the edge smoothing's left arrow (it is at
@@ -6511,7 +6511,16 @@ static void test_menu(void)
     WAIT_FOR(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) > 100);
     CHECK(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) > 100);
 
-    CHECK(s_on_input(WM_KEYDOWN, VK_ESCAPE, 0) && s_input_overlay == 0);
+    /* F1: the other menu, for the sound and rumble, in place of this one; F1 or Esc
+     * shut it, and Esc opens the settings again. */
+    CHECK(s_on_key(VK_F1) && nv2a_vk_menu_open() == NV2A_VK_MENU_DEBUG && s_input_overlay == 1);
+    menu_pictures();
+    CHECK(s_on_key(VK_F1) && !nv2a_vk_menu_open() && s_input_overlay == 0);
+    CHECK(s_on_key(VK_F1) && s_on_key(VK_ESCAPE) && !nv2a_vk_menu_open());
+    CHECK(s_on_key(VK_ESCAPE) && nv2a_vk_menu_open() == NV2A_VK_MENU_SETTINGS);
+    menu_pictures();
+
+    CHECK(s_on_key(VK_ESCAPE) && s_input_overlay == 0);
     CHECK(!s_on_input(WM_KEYDOWN, VK_ESCAPE, 0));
     WAIT_FOR(drawn(0, 100, 800, 400) == 0);
     CHECK(drawn(0, 100, 800, 400) == 0);
@@ -6525,8 +6534,9 @@ static void test_menu(void)
     Sleep(200);
     CHECK(s_seen_count == count);               /* and is not drawn again */
     SetWindowPos((HWND)s_window, NULL, AWAY, AWAY, 800, 480, SWP_NOACTIVATE | SWP_NOZORDER);
-    CHECK(s_on_key(VK_F1) && s_input_overlay == 1 && s_on_key(VK_F1) && s_input_overlay == 0);
-    CHECK(s_on_key(VK_F1));                     /* open when the output is stopped */
+    CHECK(s_on_key(VK_ESCAPE) && s_input_overlay == 1 && s_on_key(VK_ESCAPE)
+          && s_input_overlay == 0);
+    CHECK(s_on_key(VK_ESCAPE));                 /* open when the output is stopped */
     s_full = 0;
     nv2a_vk_scale(1);
     nv2a_vk_anisotropy(1);
@@ -6535,7 +6545,7 @@ static void test_menu(void)
     nv2a_vk_present_vsync(1);
     nv2a_vk_panel_set(NV2A_VK_PANEL_OFF);
     nv2a_vk_settings_load_from(NULL);
-    s_on_key(VK_F1);
+    s_on_key(VK_ESCAPE);
     flip();
     clear(0xFF665544u);                         /* at the scale from that flip on */
     flip();
@@ -6847,7 +6857,7 @@ static void test_present(void)
     CHECK(i == 0xFF00FFFFu);
     nv2a_vk_copyback(NV2A_VK_COPYBACK_NEVER);
 
-    /* The renderer's keys are F1 and F10; each scale from one flip to the next. */
+    /* The renderer's keys are Esc, F1 and F10; each scale from one flip to the next. */
     CHECK(s_on_key);
     for (i = VK_F1 + 1; i <= VK_F1 + 11; i++)
         CHECK(i == VK_F10 || !s_on_key(i));

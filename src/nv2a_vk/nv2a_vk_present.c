@@ -1592,7 +1592,8 @@ static const char *slot_make(Slot *s)
     return NULL;
 }
 
-/* F1: the menu. F10: the performance panel. F8: a frame capture, when capture
+/* Esc: the settings menu, or shuts either. F1: the sound and rumble menu. F10: the
+ * performance panel. F8: a frame capture, when capture
  * is on (RECOMP_FRAME_CAPTURE, or the menu). Pause: an audio mark. F9: the
  * DSP effects on or off. */
 static int key_pressed(unsigned key)
@@ -1606,8 +1607,12 @@ static int key_pressed(unsigned key)
         nv2a_vk_panel_next();
         return 1;
     }
+    if (key == VK_ESCAPE) {
+        nv2a_vk_menu_show(nv2a_vk_menu_open() ? 0 : NV2A_VK_MENU_SETTINGS);
+        return 1;
+    }
     if (key == VK_F1) {
-        nv2a_vk_menu_show(!nv2a_vk_menu_open());
+        nv2a_vk_menu_show(nv2a_vk_menu_open() == NV2A_VK_MENU_DEBUG ? 0 : NV2A_VK_MENU_DEBUG);
         return 1;
     }
     if (key == VK_PAUSE) {
@@ -1622,12 +1627,12 @@ static int key_pressed(unsigned key)
 }
 
 #if defined(XBOXRECOMP_IMGUI)
-/* Back held on a pad (pad_hold.h) is F1, sent to the window: the menu is its
+/* Back held on a pad (pad_hold.h) is Esc, sent to the window: the menu is its
  * thread's. */
 static int pad_menu(void)
 {
     nv2a_vk_menu_by_pad();
-    return PostMessageA(p.window, WM_KEYDOWN, VK_F1, 0);
+    return PostMessageA(p.window, WM_KEYDOWN, VK_ESCAPE, 0);
 }
 #endif
 

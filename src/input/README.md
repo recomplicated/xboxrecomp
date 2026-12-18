@@ -157,7 +157,7 @@ the map read the same table. The pad is the same as before the map used them:
 `tests/input_keyboard_map` compares it, byte for byte, with a frozen copy of
 v0.14.0's resolver.
 
-- Input is the game's, and the F1 menu's, only while the game's window has the
+- Input is the game's, and the renderer's menus', only while the game's window has the
   focus (`input_focus.c`): keys, the mouse and the pads, which rumble only then too.
   Windows would give it the pads without. What is held on a pad when the focus goes
   or comes waits for its release. A button pressed without it is answered with
