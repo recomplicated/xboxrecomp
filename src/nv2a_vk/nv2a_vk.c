@@ -250,7 +250,7 @@ static volatile LONG s_scale = 1;       /* as asked for */
 static volatile LONG s_aniso = 1;       /* likewise */
 static volatile LONG s_samples = 1, s_shade_samples;
 static volatile LONG s_alpha_test_aa = NV2A_VK_ALPHA_TEST_AA_SHARP;
-static volatile LONG s_exact_depth;    /* as asked for */
+static volatile LONG s_exact_depth = 1;    /* as asked for; on where the card can */
 /* Of those, what chooses shaders, as drawn now: what is asked for, once its shaders are
  * there in a title's run. The samples are g.samples. */
 static Nv2aVkQuality s_now = { 1, 0, NV2A_VK_ALPHA_TEST_AA_SHARP, 0 };

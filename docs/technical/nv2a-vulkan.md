@@ -687,7 +687,7 @@ for one run.
 - **Anisotropy** is the title's, or at least the chosen one for a texture with
   mip levels, linear in and between texels, whose levels the title does not
   clamp to the first. What is nearest (text, pixel art, depths) stays so.
-- **Exact depth** (`exact_depth`, off by default) draws triangles with their own
+- **Exact depth** (`exact_depth`, on by default where the card can) draws triangles with their own
   shaders: the vertex program in double, its depth passed to the fragment shader as
   two floats per corner and interpolated there from the corners' differences
   (fragment shader barycentrics, float-float sums), written as `gl_FragDepth`.
@@ -697,7 +697,7 @@ for one run.
   across one of the title's pixels, plus the units, in steps of the depth.
   Draws with an offset on a float depth, or on one side only, keep the plain
   path and Vulkan's depth bias. Not for a w-buffer, lines or points. A game
-  may turn it on before
+  may turn it off before
   the renderer starts (`nv2a_vk_exact_depth()`); the file and the variable win.
 - **The menu** (`nv2a_vk_menu.cpp`, F1 or a pad's Back held for
   `RECOMP_PAD_MENU_MS`, in a build with `XBOXRECOMP_IMGUI`) is

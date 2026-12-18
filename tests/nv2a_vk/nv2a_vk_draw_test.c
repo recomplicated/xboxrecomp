@@ -7376,6 +7376,13 @@ int main(int argc, char **argv)
 {
     Nv2aVkStats st;
 
+    /* On unless a game turns it off before the renderer starts; the tests were
+     * written for it off, and its own turn it on. */
+    if (nv2a_vk_exact_depth_is() != 1) {
+        printf("FAIL: exact depth is not on by default\n");
+        return 1;
+    }
+    nv2a_vk_exact_depth(0);
 #if defined(_WIN32)
     if (argc > 1 && strcmp(argv[1], "present") == 0)
         return present_main();
