@@ -5853,21 +5853,6 @@ int nv2a_vk_samples_is(void) { return (int)s_samples; }
 void nv2a_vk_shade_samples(int on) { InterlockedExchange(&s_shade_samples, on != 0); }
 int nv2a_vk_shade_samples_is(void) { return (int)s_shade_samples; }
 
-static void aa_named(const char *e)
-{
-    static const char *const names[7] = { "off", "msaa2", "msaa4", "msaa8",
-                                          "ssaa2", "ssaa4", "ssaa8" };
-    int i;
-
-    for (i = 0; i < 7; i++)
-        if (strcmp(e, names[i]) == 0) {
-            nv2a_vk_samples(1 << (i > 3 ? i - 3 : i));
-            nv2a_vk_shade_samples(i > 3);
-            return;
-        }
-    fprintf(stderr, "[NV2A-VK] no antialiasing %s: off, msaa2, 4 or 8, ssaa2, 4 or 8\n", e);
-}
-
 /* As asked for, or what the card has below that. */
 static uint32_t samples_wanted(void)
 {
@@ -5906,20 +5891,6 @@ void nv2a_vk_alpha_test_aa(Nv2aVkAlphaTestAa how)
 
 Nv2aVkAlphaTestAa nv2a_vk_alpha_test_aa_is(void) { return (Nv2aVkAlphaTestAa)s_alpha_test_aa; }
 
-static void alpha_test_aa_named(const char *e)
-{
-    static const char *const names[NV2A_VK_ALPHA_TEST_AA_MODES] = {
-        "pixel", "soft", "sharp", "sample" };
-    int i;
-
-    for (i = 0; i < NV2A_VK_ALPHA_TEST_AA_MODES; i++)
-        if (strcmp(e, names[i]) == 0) {
-            nv2a_vk_alpha_test_aa((Nv2aVkAlphaTestAa)i);
-            return;
-        }
-    fprintf(stderr, "[NV2A-VK] no alpha-test antialiasing %s: pixel, soft, sharp or sample\n", e);
-}
-
 void nv2a_vk_anisotropy(int most)
 {
     if (most >= 1 && most <= NV2A_VK_ANISOTROPY && !(most & (most - 1)))
@@ -5956,19 +5927,6 @@ void nv2a_vk_aspect(Nv2aVkAspect aspect)
 }
 
 Nv2aVkAspect nv2a_vk_aspect_is(void) { return (Nv2aVkAspect)s_aspect; }
-
-static void aspect_named(const char *name)
-{
-    static const char *const names[NV2A_VK_ASPECTS] = { "auto", "4:3", "16:9" };
-    int i;
-
-    for (i = 0; i < NV2A_VK_ASPECTS; i++)
-        if (strcmp(name, names[i]) == 0) {
-            nv2a_vk_aspect((Nv2aVkAspect)i);
-            return;
-        }
-    fprintf(stderr, "[NV2A-VK] no aspect ratio %s: auto, 4:3 or 16:9\n", name);
-}
 
 static void present(const Nv2aPresent *p)
 {
@@ -7064,33 +7022,13 @@ static const char *start(void)
     s_submit_draws = e && atol(e) > 0 ? (uint32_t)atol(e) : 0;
     e = getenv("RECOMP_NV2A_VK_CHECK");
     s_check = e && strcmp(e, "0") != 0;
-    e = getenv("RECOMP_NV2A_VK_SCALE");
-    if (e)
-        nv2a_vk_scale(strcmp(e, "fit") ? atoi(e) : NV2A_VK_SCALE_FIT);
+    nv2a_vk_settings_env();             /* RECOMP_NV2A_VK_SCALE, _AA and the rest */
     if (s_scale != NV2A_VK_SCALE_FIT)
         g.scale = (uint32_t)s_scale;
-    e = getenv("RECOMP_NV2A_VK_ANISO");
-    if (e)
-        nv2a_vk_anisotropy(strcmp(e, "title") ? atoi(e) : 1);
-    e = getenv("RECOMP_NV2A_VK_EXACT_DEPTH");
-    if (e)
-        nv2a_vk_exact_depth(strcmp(e, "on") == 0 || strcmp(e, "1") == 0);
     e = getenv("RECOMP_NV2A_VK_FADE");
     if (e && *e)
         g.fades = strcmp(e, "0") != 0;
-    e = getenv("RECOMP_NV2A_VK_SHARP_2D");
-    if (e)
-        nv2a_vk_sharp_2d(strcmp(e, "off") != 0 && strcmp(e, "0") != 0);
-    e = getenv("RECOMP_NV2A_VK_ASPECT");
-    if (e)
-        aspect_named(e);
-    e = getenv("RECOMP_NV2A_VK_AA");
-    if (e)
-        aa_named(e);
     g.samples = samples_wanted();
-    e = getenv("RECOMP_NV2A_VK_ALPHA_TEST_AA");
-    if (e)
-        alpha_test_aa_named(e);
     e = getenv("RECOMP_NV2A_VK_SHADER_COMPILE");
     if (e)
         nv2a_vk_shader_compile_named(e);

@@ -296,13 +296,6 @@ void capture_status(void)
         ImGui::TextDisabled("Last: %s", base);
 }
 
-// A tab's settings for its Defaults button; fullscreen stays as it is.
-const int kBasic[] = { NV2A_VK_SET_SCALE, NV2A_VK_SET_SHARP_2D, NV2A_VK_SET_AA,
-                       NV2A_VK_SET_ALPHA_TEST_AA, NV2A_VK_SET_SMOOTH, NV2A_VK_SET_ANISO,
-                       NV2A_VK_SET_EXACT_DEPTH, NV2A_VK_SET_VSYNC, NV2A_VK_SET_WIDESCREEN, -1 };
-const int kAdvanced[] = { NV2A_VK_SET_ASPECT, NV2A_VK_SET_OVERSCAN, NV2A_VK_SET_FILTER,
-                          NV2A_VK_SET_FLIP_INTERVAL, NV2A_VK_SET_PANEL,
-                          NV2A_VK_SET_CAPTURE_FRAMES, NV2A_VK_SET_CAPTURE_EVERY, -1 };
 
 // Over the middle, on the answer that changes nothing. B shuts it too.
 void quit_question(void)
@@ -378,8 +371,9 @@ void basic(float left)
         drafts_drop();
     if (action("Defaults", "This tab's settings as they are with no nv2a.ini, once applied; an "
                            "environment variable still wins. Fullscreen stays."))
-        for (const int *which = kBasic; *which >= 0; which++)
-            s_draft[*which] = { true, true, nv2a_vk_setting_default_is(*which) };
+        for (int which : kDrafted)
+            if (which != NV2A_VK_SET_FULLSCREEN)        // it stays as it is
+                s_draft[which] = { true, true, nv2a_vk_setting_default_is(which) };
     ImGui::Separator();
     if (action("Quit game", "Closes the game. It asks first."))
         ImGui::OpenPopup("quit");
@@ -394,32 +388,28 @@ void basic(float left)
 // capture.
 void advanced(float left)
 {
-    const int kRows[] = { NV2A_VK_SET_ASPECT, NV2A_VK_SET_OVERSCAN, NV2A_VK_SET_FILTER,
-                          NV2A_VK_SET_FLIP_INTERVAL, NV2A_VK_SET_PANEL };
-    const int kCapture[] = { NV2A_VK_SET_CAPTURE_FRAMES, NV2A_VK_SET_CAPTURE_EVERY };
     float wrap = ImGui::GetContentRegionAvail().x, high = 0.0f;
 
     s_help = {};
-    for (int which : kRows) {
+    for (int which : nv2a_vk_advanced_rows) {
+        bool capture = which == NV2A_VK_SET_CAPTURE_FRAMES || which == NV2A_VK_SET_CAPTURE_EVERY;
+
         if (which == NV2A_VK_SET_PANEL)
             gap();
-        setting(which, left, false);
-        if (which == kRows[0])
-            ImGui::SetItemDefaultFocus();       // for the keyboard
-        high = ImMax(high, ImGui::CalcTextSize(tip(which), nullptr, false, wrap).y);
-    }
-    high = ImMax(high, capture_switch(left, wrap));
-    for (int which : kCapture) {
-        if (nv2a_capture_on())
+        if (which == NV2A_VK_SET_CAPTURE_FRAMES)
+            high = ImMax(high, capture_switch(left, wrap));
+        if (!capture || nv2a_capture_on())
             setting(which, left, false);
+        if (which == nv2a_vk_advanced_rows[0])
+            ImGui::SetItemDefaultFocus();       // for the keyboard
         high = ImMax(high, ImGui::CalcTextSize(tip(which), nullptr, false, wrap).y);
     }
     capture_status();
     ImGui::Separator();
     if (action("Defaults", "This tab's settings as they are with no nv2a.ini; an environment "
                            "variable still wins. Frame capture stays."))
-        for (const int *which = kAdvanced; *which >= 0; which++)
-            nv2a_vk_setting_default(*which);
+        for (int which : nv2a_vk_advanced_rows)
+            nv2a_vk_setting_default(which);
     ImGui::Separator();
     help_area(high);
 }

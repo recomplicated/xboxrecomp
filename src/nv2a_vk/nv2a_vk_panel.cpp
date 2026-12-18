@@ -426,16 +426,8 @@ unsigned nv2a_vk_panel_ms(void)
 int nv2a_vk_panel_mode(void)
 {
     if (s_mode < 0) {
-        static const char *const names[NV2A_VK_PANEL_MODES] = { "off", "line", "graph", "full" };
-        const char *e = getenv("RECOMP_NV2A_VK_PANEL");
-        int mode = 0, unset = -1;
+        int mode = NV2A_VK_PANEL_OFF, unset = -1;   // RECOMP_NV2A_VK_PANEL: nv2a_vk_settings.c
 
-        while (e && *e && mode < NV2A_VK_PANEL_MODES && strcmp(e, names[mode]))
-            mode++;
-        if (mode == NV2A_VK_PANEL_MODES) {
-            fprintf(stderr, "[NV2A-VK] no panel %s: off, line, graph or full\n", e);
-            mode = NV2A_VK_PANEL_OFF;
-        }
         if (s_mode.compare_exchange_strong(unset, mode))
             set_mode(mode);
     }

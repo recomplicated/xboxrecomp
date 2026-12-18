@@ -67,8 +67,8 @@ int nv2a_vk_present_fill(uint32_t w, uint32_t h)
     return n < 1 ? 1 : n > NV2A_VK_SCALES ? NV2A_VK_SCALES : (int)n;
 }
 
-/* As asked for; -1: the environment has not been looked at. */
-static volatile int s_vsync = -1, s_filter = -1, s_smooth = -1;
+/* As asked for (nv2a_vk_settings.c reads their environment variables). */
+static volatile int s_vsync = 1, s_filter, s_smooth;    /* fifo, linear, off */
 
 static const char *const s_vsyncs[4] = { "mailbox", "fifo", "adaptive", "immediate" };
 
@@ -78,51 +78,20 @@ void nv2a_vk_present_vsync(int mode)
         s_vsync = mode;
 }
 
-int nv2a_vk_present_vsync_is(void)
-{
-    if (s_vsync < 0) {
-        const char *e = getenv("RECOMP_PRESENT_VSYNC");
-        int i, mode = e && *e == '0' ? 3 : 1;
-
-        for (i = 0; e && i < 4; i++)
-            if (strcmp(e, s_vsyncs[i]) == 0)
-                mode = i;
-        s_vsync = mode;
-    }
-    return s_vsync;
-}
+int nv2a_vk_present_vsync_is(void) { return s_vsync; }
 
 void nv2a_vk_present_filter(int filter) { s_filter = filter != 0; }
 
-int nv2a_vk_present_filter_is(void)
-{
-    if (s_filter < 0) {
-        const char *e = getenv("RECOMP_PRESENT_FILTER");
+int nv2a_vk_present_filter_is(void) { return s_filter; }
 
-        s_filter = e && (*e == 'p' || *e == 'P');
-    }
-    return s_filter;
-}
-
-/* Per mille; -1: the environment has not been looked at. */
-static volatile int s_overscan = -1;
+static volatile int s_overscan;         /* per mille */
 
 void nv2a_vk_present_overscan(unsigned per_mille)
 {
     s_overscan = (int)(per_mille > NV2A_VK_OVERSCAN_MAX ? NV2A_VK_OVERSCAN_MAX : per_mille);
 }
 
-unsigned nv2a_vk_present_overscan_is(void)
-{
-    if (s_overscan < 0) {
-        const char *e = getenv("RECOMP_NV2A_VK_OVERSCAN");      /* percent, as 3.5 */
-
-        nv2a_vk_present_overscan(e ? (unsigned)(atof(e) * 10.0 + 0.5) : 0);
-    }
-    return (unsigned)s_overscan;
-}
-
-static const char *const s_smooths[NV2A_VK_SMOOTHS] = { "off", "fxaa", "smaa" };
+unsigned nv2a_vk_present_overscan_is(void) { return (unsigned)s_overscan; }
 
 void nv2a_vk_present_smooth(int how)
 {
@@ -130,19 +99,7 @@ void nv2a_vk_present_smooth(int how)
         s_smooth = how;
 }
 
-int nv2a_vk_present_smooth_is(void)
-{
-    if (s_smooth < 0) {
-        const char *e = getenv("RECOMP_PRESENT_SMOOTHING");
-        int i, how = NV2A_VK_SMOOTH_OFF;
-
-        for (i = 0; e && i < NV2A_VK_SMOOTHS; i++)
-            if (strcmp(e, s_smooths[i]) == 0)
-                how = i;
-        s_smooth = how;
-    }
-    return s_smooth;
-}
+int nv2a_vk_present_smooth_is(void) { return s_smooth; }
 
 #if defined(_WIN32)
 

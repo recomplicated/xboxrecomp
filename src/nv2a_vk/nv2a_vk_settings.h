@@ -38,8 +38,13 @@ void nv2a_vk_setting_choose(int which, int value);
  * as built in. Its environment variable still wins. */
 void nv2a_vk_setting_default(int which);
 int  nv2a_vk_setting_default_is(int which);
-/* Its environment variable, if that is set: it wins at the next start too. */
+/* Its environment variable, if that is set (to one of its values): it wins at the next
+ * start too. */
 const char *nv2a_vk_setting_forced(int which);
+/* The renderer's own settings from their environment variables, as it starts, before
+ * the file: with the file's words, and nothing else. The rest (the window, the console's
+ * video setting, the flip interval, frame capture) the runtime reads itself. */
+void nv2a_vk_settings_env(void);
 
 /* As a player reads them, in the menu and in a launcher: a setting's name, what it
  * is for, and a value's name (the file's word where it has none). */
@@ -54,6 +59,9 @@ int  nv2a_vk_setting_offered(int which, int value);
 #define NV2A_VK_BASIC_ROWS 10
 extern const int nv2a_vk_basic_rows[NV2A_VK_BASIC_ROWS];
 int  nv2a_vk_basic_group_starts(int which);
+/* The Advanced tab's, in order. */
+#define NV2A_VK_ADVANCED_ROWS 7
+extern const int nv2a_vk_advanced_rows[NV2A_VK_ADVANCED_ROWS];
 
 /* For a launcher (the game's --settings): the Basic tab as text, before anything
  * else has started. "group" before each group, then a line per row, separated by

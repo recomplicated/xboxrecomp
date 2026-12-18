@@ -5780,15 +5780,17 @@ static void test_settings(void)
     /* The environment wins, and is not written. */
 #if defined(_WIN32)
     _putenv_s("RECOMP_NV2A_VK_SCALE", "2");
-    _putenv_s("RECOMP_VIDEO", "p");
+    _putenv_s("RECOMP_VIDEO_WIDESCREEN", "off");
     ini_write("scale=4\nwidescreen=on\nfullscreen=on\n");
     s_console_wide = -1;
-    nv2a_vk_scale(2);
+    nv2a_vk_scale(1);
+    nv2a_vk_settings_env();                     /* as the renderer starts */
+    CHECK(nv2a_vk_scale_is() == 2);
     nv2a_vk_settings_load_from(s_ini);
     CHECK(nv2a_vk_scale_is() == 2 && s_console_wide == -1);
     CHECK(nv2a_vk_setting_default_is(NV2A_VK_SET_SCALE) != 3);
     CHECK(!strcmp(nv2a_vk_setting_forced(NV2A_VK_SET_SCALE), "RECOMP_NV2A_VK_SCALE"));
-    CHECK(!strcmp(nv2a_vk_setting_forced(NV2A_VK_SET_WIDESCREEN), "RECOMP_VIDEO"));
+    CHECK(!strcmp(nv2a_vk_setting_forced(NV2A_VK_SET_WIDESCREEN), "RECOMP_VIDEO_WIDESCREEN"));
     CHECK(!nv2a_vk_setting_forced(NV2A_VK_SET_ASPECT));
     nv2a_vk_setting_choose(NV2A_VK_SET_FILTER, 1);
     CHECK(ini_is("scale=4\nwidescreen=on\nfilter=linear\nfullscreen=on\n"));
@@ -5796,7 +5798,19 @@ static void test_settings(void)
     CHECK(nv2a_vk_scale_is() == 1);
     CHECK(ini_is("scale=1\nwidescreen=on\nfilter=linear\nfullscreen=on\n"));
     _putenv_s("RECOMP_NV2A_VK_SCALE", "");
-    _putenv_s("RECOMP_VIDEO", "");
+    _putenv_s("RECOMP_VIDEO_WIDESCREEN", "");
+    /* Only the file's words: another is said, and left out. */
+    _putenv_s("RECOMP_NV2A_VK_SHARP_2D", "1");
+    _putenv_s("RECOMP_PRESENT_FILTER", "point");
+    nv2a_vk_sharp_2d(0);
+    nv2a_vk_present_filter(0);
+    nv2a_vk_settings_env();
+    CHECK(!nv2a_vk_sharp_2d_is() && !nv2a_vk_setting_forced(NV2A_VK_SET_SHARP_2D));
+    CHECK(nv2a_vk_present_filter_is() == 1
+          && !strcmp(nv2a_vk_setting_forced(NV2A_VK_SET_FILTER), "RECOMP_PRESENT_FILTER"));
+    _putenv_s("RECOMP_NV2A_VK_SHARP_2D", "");
+    _putenv_s("RECOMP_PRESENT_FILTER", "");
+    nv2a_vk_present_filter(0);
     /* RECOMP_NV2A_VK_SETTINGS: another file, or none. */
     _putenv_s("RECOMP_NV2A_VK_SETTINGS", s_ini);
     nv2a_vk_settings_load();
@@ -7015,6 +7029,7 @@ static int present_main(void)
 #if defined(XBOXRECOMP_IMGUI)
     _putenv_s("RECOMP_NV2A_VK_PANEL_MS", "20");    /* not 500: no waiting on it */
     _putenv_s("RECOMP_NV2A_VK_PANEL", "graph");
+    nv2a_vk_settings_env();
     CHECK(nv2a_vk_panel_mode() == NV2A_VK_PANEL_GRAPH);
     nv2a_vk_panel_set(NV2A_VK_PANEL_OFF);
     _putenv_s("RECOMP_NV2A_VK_PANEL", "");
