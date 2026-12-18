@@ -322,8 +322,67 @@ static void fb_toggle_fullscreen(HWND h)
     InterlockedExchange(&s_full, full);
 }
 
+/* The pointer hides over the picture once the mouse has been still for
+ * 2 s, unless the F1 menu is open: a pad player has no use for it, and
+ * moving the mouse brings it back. The title bar and edges keep it. */
+#define FB_POINTER_IDLE_MS 2000
+#define FB_POINTER_TIMER   1        /* checks every 250 ms while it is still */
+static POINT s_ptr_at;
+static DWORD s_ptr_moved;           /* GetTickCount of the last movement */
+static int   s_ptr_hidden;
+
+/* Windows also sends mouse messages when nothing moved (a window
+ * appearing under the pointer), so only a new position counts. */
+static void fb_pointer_seen(void)
+{
+    POINT p;
+    if (GetCursorPos(&p) && (p.x != s_ptr_at.x || p.y != s_ptr_at.y)) {
+        s_ptr_at = p;
+        s_ptr_moved = GetTickCount();
+    }
+}
+
+static int fb_pointer_should_hide(void)
+{
+    return !xbox_InputOverlay() && GetTickCount() - s_ptr_moved >= FB_POINTER_IDLE_MS;
+}
+
+static int fb_pointer_over_picture(HWND h)
+{
+    POINT p;
+    RECT r;
+    if (!GetCursorPos(&p) || WindowFromPoint(p) != h)
+        return 0;
+    ScreenToClient(h, &p);
+    GetClientRect(h, &r);
+    return PtInRect(&r, p);
+}
+
+/* Windows asks for the cursor only when the mouse moves, so the timer
+ * hides a still pointer, and shows it when the menu opens. */
+static void fb_pointer_tick(HWND h)
+{
+    int hide = fb_pointer_should_hide();
+    if (hide != s_ptr_hidden && fb_pointer_over_picture(h)) {
+        s_ptr_hidden = hide;
+        SetCursor(hide ? NULL : LoadCursorA(NULL, IDC_ARROW));
+    }
+}
+
 static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    if (m == WM_SETCURSOR && LOWORD(l) == HTCLIENT) {
+        fb_pointer_seen();
+        s_ptr_hidden = fb_pointer_should_hide();
+        if (s_ptr_hidden) {
+            SetCursor(NULL);
+            return TRUE;
+        }
+    }
+    if (m == WM_TIMER && w == FB_POINTER_TIMER) {
+        fb_pointer_tick(h);
+        return 0;
+    }
     /* First press only (bit 30: the key was already down), and with Alt held
      * (bit 29) for Enter; neither reaches the key table. */
     if ((m == WM_SYSKEYDOWN && w == VK_RETURN && (l & (1 << 29)) && !(l & (1 << 30)))
@@ -620,6 +679,9 @@ static DWORD WINAPI fb_thread(LPVOID unused)
     }
     hdc = GetDC(hwnd);
     s_fb_hwnd = hwnd;
+    GetCursorPos(&s_ptr_at);
+    s_ptr_moved = GetTickCount();
+    SetTimer(hwnd, FB_POINTER_TIMER, 250, NULL);
     xbox_InputFocusWindow(hwnd);
     fb_ask_focus(hwnd);
     {
