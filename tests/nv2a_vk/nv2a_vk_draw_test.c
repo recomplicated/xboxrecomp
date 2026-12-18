@@ -6196,22 +6196,37 @@ static void click(int x, int y)
     menu_pictures();
 }
 
-/* The Basic tab's rows are 31 apart from y 122, a line and three below them.
- * Exact depth is a row only on a card that can do it, after Anisotropic
- * filtering: AFTER_EXACT is how far the rows below it move. */
-#define AFTER_EXACT (nv2a_vk_exact_depth_can() ? 1 : 0)
-#define ROWS    (9 + AFTER_EXACT)
+/* The Basic tab's rows are 31 apart from y 122, in four groups with a gap of 15
+ * before each but the first: fullscreen, aspect, widescreen, vsync; internal
+ * resolution (R_SCALE), Sharp 2D; antialiasing, edge smoothing (no cut-out edges
+ * here); anisotropic filtering and, on a card that can do it, exact depth. Then
+ * a line and three below them. ROW() is for the other tabs, AT() for Basic. */
+#define ROWS    (9 + (nv2a_vk_exact_depth_can() ? 1 : 0))
 #define ROW(n)  (122 + 31 * (n))
-#define APPLY   (ROW(ROWS) + 6)
-#define CANCEL  (ROW(ROWS + 1) + 6)
-#define DEFAULTS (ROW(ROWS + 2) + 6)
-#define HELP_Y  (ROW(ROWS) + 130)     /* a line of the text on what a row is for */
+#define AT(n)   (ROW(n) + 15 * (((n) >= 4) + ((n) >= 6) + ((n) >= 8)))
+#define R_FULLSCREEN 0
+#define R_ASPECT 1
+#define R_SCALE  4
+#define R_SMOOTH 7
+#define APPLY   (AT(ROWS) + 6)
+#define CANCEL  (AT(ROWS + 1) + 6)
+#define DEFAULTS (AT(ROWS + 2) + 6)
+#define HELP_Y  (AT(ROWS) + 130)      /* a line of the text on what a row is for */
 static void click_apply(void) { click(100, APPLY); }
 /* And its first row, for the pad. */
 static void first_row(void)
 {
     press_pad(PAD_RB);
     press_pad(PAD_LB);
+}
+/* Its internal resolution, for the pad. */
+static void scale_row(void)
+{
+    int i;
+
+    first_row();
+    for (i = 0; i < R_SCALE; i++)
+        press_pad(PAD_DOWN);
 }
 
 /* On the first setting of the tab that is open. */
@@ -6311,41 +6326,51 @@ static void test_menu(void)
         CHECK(drawn(0, 100, 800, 400) > 10000);
     }
 
-    /* The first setting (Basic's internal resolution), the one after its value:
-     * not before it is applied. A pad is the menu's only with the focus (lost
-     * above): it moves nothing on here. */
-    CHECK(nv2a_vk_scale_is() == 1);
+    /* All of the Basic tab, for the mouse from here on: Apply is below 480, the
+     * text on what a row is for below 600. */
+    SetWindowPos((HWND)s_window, NULL, AWAY, AWAY, 800, 720, SWP_NOACTIVATE | SWP_NOZORDER);
+    WAIT_FOR(s_seen_h == 720);
+    CHECK(s_seen_h == 720);
+
+    /* Basic's first row (fullscreen) by the keyboard: not before it is applied.
+     * A pad is the menu's only with the focus (lost above): it moves nothing on
+     * here. Then the internal resolution at 2, as the rest starts from. */
+    CHECK(nv2a_vk_scale_is() == 1 && s_full == 0);
     press(VK_RETURN);
     CHECK(s_pad_shut > 0);
     press_pad(PAD_A);
     press_pad(PAD_RIGHT);
-    CHECK(nv2a_vk_scale_is() == 1);
+    CHECK(nv2a_vk_scale_is() == 1 && s_full == 0);
     click_apply();
-    CHECK(nv2a_vk_scale_is() == 2);
+    CHECK(nv2a_vk_scale_is() == 1 && s_full == 1);
+    nv2a_vk_setting_choose(NV2A_VK_SET_FULLSCREEN, 0);
+    s_full = 0;
+    nv2a_vk_scale(2);
+    menu_pictures();
 
     /* With the pad, A too goes to the next; a row's way down past them all is Apply. */
     s_focused = 1;
-    first_row();
+    scale_row();
     press_pad(PAD_A);
     CHECK(nv2a_vk_scale_is() == 2);
-    for (i = 0; i < ROWS; i++)
+    for (i = R_SCALE; i < ROWS; i++)
         press_pad(PAD_DOWN);
     press_pad(PAD_A);
     CHECK(nv2a_vk_scale_is() == 3);
-    first_row();                                /* and A goes round, past 4 to 1 */
+    scale_row();                                /* and A goes round, past 4 to 1 */
     press_pad(PAD_A);
     press_pad(PAD_A);
     click_apply();
     CHECK(nv2a_vk_scale_is() == 1);
 
     /* Left and right on the row, on a pad and on the keyboard, to its ends. */
-    first_row();
+    scale_row();
     for (i = 0; i < 4; i++)
         press_pad(PAD_RIGHT);
     CHECK(nv2a_vk_scale_is() == 1);
     click_apply();
     CHECK(nv2a_vk_scale_is() == 4);
-    first_row();
+    scale_row();
     for (i = 0; i < 4; i++)
         press(VK_LEFT);
     press(VK_RIGHT);
@@ -6353,12 +6378,12 @@ static void test_menu(void)
     CHECK(nv2a_vk_scale_is() == 2);
 
     /* Dropped by Cancel, and by closing the menu. */
-    first_row();
+    scale_row();
     press_pad(PAD_RIGHT);
     click(100, CANCEL);
     click_apply();
     CHECK(nv2a_vk_scale_is() == 2);
-    first_row();
+    scale_row();
     press_pad(PAD_RIGHT);
     CHECK(s_on_input(WM_KEYDOWN, VK_ESCAPE, 0) && s_on_key(VK_F1) && s_input_overlay == 1);
     menu_pictures();
@@ -6378,16 +6403,13 @@ static void test_menu(void)
     press_pad(PAD_LB);
     press_pad(PAD_LB);
     press_pad(PAD_RB);
+    for (i = 0; i < R_SCALE; i++)
+        press_pad(PAD_DOWN);
     press_pad(PAD_RIGHT);
     click_apply();
     CHECK(nv2a_vk_scale_is() == 3 && nv2a_vk_present_filter_is() == 0);
     nv2a_vk_scale(2);
     menu_pictures();
-
-    /* All of the tab, for the mouse from here on: Defaults is below 480. */
-    SetWindowPos((HWND)s_window, NULL, AWAY, AWAY, 800, 600, SWP_NOACTIVATE | SWP_NOZORDER);
-    WAIT_FOR(s_seen_h == 600);
-    CHECK(s_seen_h == 600);
 
     /* Defaults, once applied. */
     click(100, DEFAULTS);
@@ -6443,18 +6465,18 @@ static void test_menu(void)
      * its first value) and its right one, and the aspect's, then the Advanced
      * tab's performance panel. */
     CHECK(s_full == 0);
-    click(60, ROW(7 + AFTER_EXACT));
+    click(60, AT(R_FULLSCREEN));
     CHECK(s_full == 0);
     click_apply();
     CHECK(s_full == 1);
-    click(250, ROW(3));
+    click(250, AT(R_SMOOTH));
     click_apply();
     CHECK(nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_OFF);
-    click(570, ROW(3));
+    click(570, AT(R_SMOOTH));
     click_apply();
     CHECK(nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_FXAA);
     nv2a_vk_present_smooth(NV2A_VK_SMOOTH_OFF);
-    click(570, ROW(6 + AFTER_EXACT));
+    click(570, AT(R_ASPECT));
     click_apply();
     CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_4_3 && nv2a_vk_scale_is() == 2);
     click(108, 91);
@@ -6468,7 +6490,7 @@ static void test_menu(void)
     menu_pictures();
     WAIT_FOR(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) == 0);
     CHECK(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) == 0);
-    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(50, ROW(6 + AFTER_EXACT)));
+    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(50, AT(R_ASPECT)));
     menu_pictures();
     WAIT_FOR(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) > 100);
     CHECK(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) > 100);

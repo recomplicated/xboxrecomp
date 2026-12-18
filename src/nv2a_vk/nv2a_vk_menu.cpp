@@ -172,11 +172,14 @@ bool offered(int which, int value)
 }
 
 // The Basic tab's settings change only with its Apply button: until then what is
-// chosen is a draft. The other tabs' change at once. In the order of its rows.
-const int kDrafted[] = { NV2A_VK_SET_SCALE, NV2A_VK_SET_SHARP_2D, NV2A_VK_SET_AA,
-                         NV2A_VK_SET_ALPHA_TEST_AA, NV2A_VK_SET_SMOOTH, NV2A_VK_SET_ANISO,
-                         NV2A_VK_SET_EXACT_DEPTH, NV2A_VK_SET_VSYNC, NV2A_VK_SET_ASPECT,
-                         NV2A_VK_SET_FULLSCREEN, NV2A_VK_SET_WIDESCREEN };
+// chosen is a draft. The other tabs' change at once. In the order of its rows, in
+// four groups with a gap before each but the first (basic()): the display, the
+// resolution, the smoothing of edges, the detail.
+const int kDrafted[] = { NV2A_VK_SET_FULLSCREEN, NV2A_VK_SET_ASPECT, NV2A_VK_SET_WIDESCREEN,
+                         NV2A_VK_SET_VSYNC,
+                         NV2A_VK_SET_SCALE, NV2A_VK_SET_SHARP_2D,
+                         NV2A_VK_SET_AA, NV2A_VK_SET_ALPHA_TEST_AA, NV2A_VK_SET_SMOOTH,
+                         NV2A_VK_SET_ANISO, NV2A_VK_SET_EXACT_DEPTH };
 struct Draft {
     bool set, to_default;       // to_default: and out of the file
     int value;
@@ -455,6 +458,14 @@ void quit_question(void)
     ImGui::EndPopup();
 }
 
+// Half a row of space, between Basic's groups.
+void gap(void)
+{
+    float half = std::floor(ImGui::GetFrameHeightWithSpacing() * 0.5f);
+
+    ImGui::Dummy(ImVec2(0.0f, ImMax(half - ImGui::GetStyle().ItemSpacing.y, 0.0f)));
+}
+
 void basic(float left)
 {
     float wrap = ImGui::GetContentRegionAvail().x, high = 0.0f;
@@ -466,6 +477,8 @@ void basic(float left)
         if ((which == NV2A_VK_SET_ALPHA_TEST_AA && !alpha_test_aa_used())
             || (which == NV2A_VK_SET_EXACT_DEPTH && !nv2a_vk_exact_depth_can()))
             continue;
+        if (which == NV2A_VK_SET_SCALE || which == NV2A_VK_SET_AA || which == NV2A_VK_SET_ANISO)
+            gap();
         setting(which, left);
         if (which == kDrafted[0])
             ImGui::SetItemDefaultFocus();       // for the keyboard
