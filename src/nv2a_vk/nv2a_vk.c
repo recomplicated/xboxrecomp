@@ -5959,7 +5959,7 @@ Nv2aVkAspect nv2a_vk_aspect_is(void) { return (Nv2aVkAspect)s_aspect; }
 
 static void aspect_named(const char *name)
 {
-    static const char *const names[NV2A_VK_ASPECTS] = { "auto", "4:3", "16:9", "stretch" };
+    static const char *const names[NV2A_VK_ASPECTS] = { "auto", "4:3", "16:9" };
     int i;
 
     for (i = 0; i < NV2A_VK_ASPECTS; i++)
@@ -5967,7 +5967,7 @@ static void aspect_named(const char *name)
             nv2a_vk_aspect((Nv2aVkAspect)i);
             return;
         }
-    fprintf(stderr, "[NV2A-VK] no aspect ratio %s: auto, 4:3, 16:9 or stretch\n", name);
+    fprintf(stderr, "[NV2A-VK] no aspect ratio %s: auto, 4:3 or 16:9\n", name);
 }
 
 static void present(const Nv2aPresent *p)

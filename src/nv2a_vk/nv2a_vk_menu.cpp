@@ -88,7 +88,7 @@ const Text kText[NV2A_VK_SETTINGS] = {
       { "Off", "2x", "4x", "8x", "16x" } },
     { "Aspect ratio",
       "Auto: 16:9 when the game set a widescreen mode, else 4:3.",
-      { "Auto", "4:3", "16:9", "Stretched" } },
+      { "Auto", "4:3", "16:9" } },
     { "Widescreen",
       "The console's widescreen setting, for games that offer it. From the next start.",
       { "Off", "On" } },

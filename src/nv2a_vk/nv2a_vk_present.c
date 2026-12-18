@@ -33,9 +33,7 @@ void nv2a_vk_present_fit(uint32_t win_w, uint32_t win_h, Nv2aVkAspect aspect, ui
         x = 16;
         y = 9;
     }
-    if (aspect == NV2A_VK_ASPECT_STRETCH)
-        ;
-    else if ((uint64_t)win_w * y > (uint64_t)win_h * x)
+    if ((uint64_t)win_w * y > (uint64_t)win_h * x)
         w = (uint32_t)(((uint64_t)win_h * x + y / 2) / y);
     else
         full = (uint32_t)(((uint64_t)win_w * y + x / 2) / x);

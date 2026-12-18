@@ -745,7 +745,7 @@ tools and the tests draw without a window.
   and centred, and presents it. Flips are not evenly spaced, as the executor
   reaches them ahead of the hold; what is shown is. A flip that is late is shown
   at once, and with no vblanks or no pacing, all are.
-- **The aspect ratio** (`RECOMP_NV2A_VK_ASPECT=auto|4:3|16:9|stretch`, or
+- **The aspect ratio** (`RECOMP_NV2A_VK_ASPECT=auto|4:3|16:9`, or
   `nv2a_vk_aspect()` at any time): `auto` is 16:9 when the title set a widescreen
   display mode (`xbox_DisplayIsWide()`), else 4:3. Direct3D 8's mode tables hold
   each mode twice, with bit 28 for the widescreen one (seen in six titles'

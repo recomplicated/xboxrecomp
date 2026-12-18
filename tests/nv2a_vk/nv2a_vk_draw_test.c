@@ -5622,7 +5622,6 @@ static void test_aspects(void)
     fits_in(NV2A_VK_ASPECT_16_9, 800, 480, 0, 15, 800, 465);
     fits_in(NV2A_VK_ASPECT_16_9, 1000, 450, 100, 0, 900, 450);
     fits_in(NV2A_VK_ASPECT_16_9, 640, 480, 0, 60, 640, 420);
-    fits_in(NV2A_VK_ASPECT_STRETCH, 1000, 450, 0, 0, 1000, 450);
     fits_in(NV2A_VK_ASPECT_4_3, 1920, 1080, 240, 0, 1680, 1080);
     CHECK(nv2a_vk_present_fill(0, 0) == 1 && nv2a_vk_present_fill(640, 480) == 1);
     CHECK(nv2a_vk_present_fill(641, 480) == 2 && nv2a_vk_present_fill(640, 481) == 2);
@@ -5738,7 +5737,7 @@ static void test_settings(void)
 
     /* All of them, with what is not known left out. */
     ini_write("# a line\r\nscale=fit\r\nantialiasing=msaa4\r\nalpha_test_aa=soft\r\n"
-              "anisotropy=16\r\naspect=stretch\r\nwidescreen=on\r\n"
+              "anisotropy=16\r\naspect=16:9\r\nwidescreen=on\r\n"
               "filter=point\r\nvsync=fifo\r\nfullscreen=on\r\npanel=3\r\nother=1\r\nscale=9\r\n"
               "nonsense");
     nv2a_vk_settings_load_from(s_ini);
@@ -5746,7 +5745,7 @@ static void test_settings(void)
     CHECK(nv2a_vk_alpha_test_aa_is() == NV2A_VK_ALPHA_TEST_AA_SOFT);
     CHECK(set_to(NV2A_VK_SET_AA, "msaa4") && set_to(NV2A_VK_SET_ALPHA_TEST_AA, "soft"));
     CHECK(set_to(NV2A_VK_SET_SCALE, "fit") && set_to(NV2A_VK_SET_ANISO, "16")
-          && set_to(NV2A_VK_SET_ASPECT, "stretch") && set_to(NV2A_VK_SET_WIDESCREEN, "on")
+          && set_to(NV2A_VK_SET_ASPECT, "16:9") && set_to(NV2A_VK_SET_WIDESCREEN, "on")
           && set_to(NV2A_VK_SET_FILTER, "point") && set_to(NV2A_VK_SET_VSYNC, "fifo")
           && set_to(NV2A_VK_SET_PANEL, "off"));
     CHECK(s_console_wide == 1 && s_full == 0);  /* that when there is a window */
@@ -5757,11 +5756,11 @@ static void test_settings(void)
     nv2a_vk_setting_choose(NV2A_VK_SET_WIDESCREEN, 0);
     CHECK(s_console_wide == 1 && set_to(NV2A_VK_SET_WIDESCREEN, "off"));
     CHECK(ini_is("scale=fit\nantialiasing=msaa4\nalpha_test_aa=soft\nanisotropy=16\n"
-                 "aspect=stretch\nwidescreen=off\nfilter=point\nvsync=fifo\nfullscreen=on\n"));
+                 "aspect=16:9\nwidescreen=off\nfilter=point\nvsync=fifo\nfullscreen=on\n"));
     s_full = 0;                                 /* by the window's own key */
     nv2a_vk_settings_poll();
     CHECK(ini_is("scale=fit\nantialiasing=msaa4\nalpha_test_aa=soft\nanisotropy=16\n"
-                 "aspect=stretch\nwidescreen=off\nfilter=point\nvsync=fifo\nfullscreen=off\n"));
+                 "aspect=16:9\nwidescreen=off\nfilter=point\nvsync=fifo\nfullscreen=off\n"));
 
     /* The environment wins, and is not written. */
 #if defined(_WIN32)

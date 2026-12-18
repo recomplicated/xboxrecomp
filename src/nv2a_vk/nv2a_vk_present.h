@@ -76,7 +76,7 @@ int  nv2a_vk_present_smooth_is(void);
 VkPresentModeKHR nv2a_vk_present_mode(const char *asked, const VkPresentModeKHR *modes,
                                       uint32_t n);
 
-/* 4:3, 16:9 or STRETCH, of a picture now. */
+/* 4:3 or 16:9, of a picture now. */
 Nv2aVkAspect nv2a_vk_present_aspect(Nv2aVkAspect asked, int wide);
 
 /* Where the picture goes in a window: in that aspect ratio, as large as fits, centred.

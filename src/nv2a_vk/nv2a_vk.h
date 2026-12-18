@@ -129,10 +129,10 @@ int nv2a_vk_quality_drawn(void);
 int nv2a_vk_compiling(int *done, int *count);
 
 /* The picture's aspect ratio in the window. AUTO: 16:9 when the title set a
- * widescreen mode, its movies too, as on the console; else 4:3. STRETCH: the
- * window's. Any thread, any time; RECOMP_NV2A_VK_ASPECT=auto|4:3|16:9|stretch. */
+ * widescreen mode, its movies too, as on the console; else 4:3. Any thread,
+ * any time; RECOMP_NV2A_VK_ASPECT=auto|4:3|16:9. */
 typedef enum {
-    NV2A_VK_ASPECT_AUTO = 0, NV2A_VK_ASPECT_4_3, NV2A_VK_ASPECT_16_9, NV2A_VK_ASPECT_STRETCH,
+    NV2A_VK_ASPECT_AUTO = 0, NV2A_VK_ASPECT_4_3, NV2A_VK_ASPECT_16_9,
     NV2A_VK_ASPECTS
 } Nv2aVkAspect;
 void nv2a_vk_aspect(Nv2aVkAspect aspect);

@@ -103,7 +103,7 @@ static const char *const kAa[] = { "off", "msaa2", "msaa4", "msaa8", "ssaa2", "s
                                    NULL };
 static const char *const kAlphaTestAa[] = { "pixel", "soft", "sharp", "sample", NULL };
 static const char *const kAniso[] = { "title", "2", "4", "8", "16", NULL };
-static const char *const kAspect[] = { "auto", "4:3", "16:9", "stretch", NULL };
+static const char *const kAspect[] = { "auto", "4:3", "16:9", NULL };
 static const char *const kOff[]   = { "off", "on", NULL };
 static const char *const kFilter[] = { "point", "linear", NULL };
 static const char *const kSmooth[] = { "off", "fxaa", "smaa", NULL };
