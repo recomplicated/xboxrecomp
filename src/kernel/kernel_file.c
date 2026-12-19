@@ -583,6 +583,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     }
 
     *FileHandle = h;
+    xbox_file_patch_opened(h);
     if (IoStatusBlock) {
         IoStatusBlock->Status = STATUS_SUCCESS;
         IoStatusBlock->Information = info;
@@ -599,6 +600,8 @@ NTSTATUS __stdcall xbox_NtReadFile(
     DWORD bytes_read = 0;
     BOOL result;
     OVERLAPPED ov;
+    int64_t patch_at = 0;
+    int patch_file;
     (void)ApcRoutine; (void)ApcContext;
 
     if (!IoStatusBlock)
@@ -606,6 +609,7 @@ NTSTATUS __stdcall xbox_NtReadFile(
 
     overwrite_settle(FileHandle);
     guest_guard_access(Buffer, Length, 1);
+    patch_file = xbox_file_patch_find(FileHandle, ByteOffset, &patch_at);
     if (ByteOffset && ByteOffset->QuadPart >= 0) {
         memset(&ov, 0, sizeof(ov));
         ov.Offset = ByteOffset->LowPart;
@@ -616,6 +620,8 @@ NTSTATUS __stdcall xbox_NtReadFile(
     }
 
     if (result || GetLastError() == ERROR_HANDLE_EOF) {
+        if (patch_file >= 0 && bytes_read)
+            xbox_file_patch_apply(patch_file, patch_at, Buffer, bytes_read);
         IoStatusBlock->Information = bytes_read;
         if (bytes_read == 0 && Length > 0) {
             IoStatusBlock->Status = STATUS_END_OF_FILE;
@@ -686,6 +692,7 @@ NTSTATUS __stdcall xbox_NtClose(HANDLE Handle)
         overwrite_settle(Handle);
         xbox_dir_context_drop(Handle);
         cache_vol_take(Handle, 1);
+        xbox_file_patch_closed(Handle);
         CloseHandle(Handle);
         return STATUS_SUCCESS;
     }
@@ -1560,6 +1567,8 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     *FileHandle = w32_open_handle(fd, host_path);
     if (cache_volume && *FileHandle && *FileHandle != INVALID_HANDLE_VALUE)
         cache_vol_mark(*FileHandle);
+    if (*FileHandle && *FileHandle != INVALID_HANDLE_VALUE)
+        xbox_file_patch_opened(*FileHandle);
     if (IoStatusBlock) {
         IoStatusBlock->Status = STATUS_SUCCESS;
         IoStatusBlock->Information = (CreateDisposition == XBOX_FILE_CREATE) ? 2 : 1;
@@ -1584,10 +1593,14 @@ NTSTATUS __stdcall xbox_NtReadFile(
     }
 
     overwrite_settle(fd);
+    int64_t patch_at = 0;
+    int patch_file = xbox_file_patch_find(FileHandle, ByteOffset, &patch_at);
     if (ByteOffset && ByteOffset->QuadPart >= 0)
         lseek(fd, (off_t)ByteOffset->QuadPart, SEEK_SET);
 
     ssize_t n = read(fd, Buffer, Length);
+    if (n > 0 && patch_file >= 0)
+        xbox_file_patch_apply(patch_file, patch_at, Buffer, (size_t)n);
     if (n < 0) {
         XBOX_TRACE(XBOX_LOG_FILE, "NtReadFile(handle=%p) errno=%d", FileHandle, errno);
         IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
@@ -1647,6 +1660,7 @@ NTSTATUS __stdcall xbox_NtClose(HANDLE Handle)
          * back as the next handle, which must not inherit this search. */
         xbox_dir_context_drop(Handle);
         cache_vol_take(Handle, 1);
+        xbox_file_patch_closed(Handle);
         CloseHandle(Handle);
         return STATUS_SUCCESS;
     }

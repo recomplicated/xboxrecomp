@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.20)
+project(kernel_file_patch_test C)
+# Windows only: the test opens and checks files with Win32 calls.
+if(NOT WIN32)
+    return()
+endif()
+set(CMAKE_C_STANDARD 11)
+add_subdirectory(../.. runtime)
+add_executable(kernel_file_patch_test test_main.c)
+target_include_directories(kernel_file_patch_test PRIVATE ../../src/kernel)
+target_link_libraries(kernel_file_patch_test PRIVATE xboxrecomp)
+enable_testing()
+add_test(NAME kernel_file_patch_test COMMAND kernel_file_patch_test)

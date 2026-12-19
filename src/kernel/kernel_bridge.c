@@ -6875,6 +6875,8 @@ static void bridge_NtDuplicateObject(void)
         g_eax = 0xC0000001u;   /* STATUS_UNSUCCESSFUL */
         return;
     }
+    /* A duplicate of a file with data patches reads patched too. */
+    xbox_file_patch_duplicated(src, dup, (opts & DUPLICATE_CLOSE_SOURCE) != 0);
     /* A host may hand back the current-process pseudo-handle itself as the
      * duplicate (the POSIX shim does). It is not a table handle -- the token
      * allocator would read it as INVALID_HANDLE_VALUE -- so give the guest

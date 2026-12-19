@@ -607,6 +607,33 @@ int xbox_path_tree(const char *xbox_path);
 int xbox_host_parent_exists(const xbox_host_char *host_path);
 
 /* ============================================================================
+ * Data patches (kernel_file_patch.c): mods that change bytes of the game's
+ * files as the title reads them. Nothing on disk changes.
+ * ============================================================================ */
+
+/* Before the title starts: length bytes at offset of a file of the game's
+ * disc (xbox_path, e.g. "D:\\Data\\x.bin") read as replacement where the disc
+ * has original. All of a mod's patches are checked at the title's first open:
+ * a mod whose original bytes differ, that reaches past the end of its file or
+ * that overlaps another mod's bytes is refused whole, and logged. 0 when the
+ * patch is unusable (its mod refused) or comes after that check. */
+int xbox_file_patch_add(const char *mod, const char *xbox_path, uint64_t offset,
+                        const void *original, const void *replacement, uint32_t length);
+/* 1 applied, 0 refused, -1 not checked yet or no such mod. */
+int xbox_file_patch_state(const char *mod);
+
+/* The file layer's side (kernel_file.c, the NtDuplicateObject bridge). */
+void xbox_file_patch_opened(HANDLE h);
+void xbox_file_patch_closed(HANDLE h);
+void xbox_file_patch_duplicated(HANDLE from, HANDLE to, int from_closed);
+/* Before a read: the patched file h reads, and where the read starts (offset,
+ * or the handle's position when it is absent or negative); -1 for a file
+ * without patches. */
+int xbox_file_patch_find(HANDLE h, const LARGE_INTEGER *offset, int64_t *position);
+/* After it: the patched bytes over the n bytes read at position. */
+void xbox_file_patch_apply(int file, int64_t position, void *buffer, size_t n);
+
+/* ============================================================================
  * Pool Allocator (kernel_pool.c)
  * ============================================================================ */
 
