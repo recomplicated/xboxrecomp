@@ -19,6 +19,7 @@
 #include "keyboard.h"
 #include "input_map.h"
 #include "platform/xr_settings.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -152,18 +153,110 @@ static int row_control(const xbox_key_row *r)
     return -1;
 }
 
-void xbox_InputKeyboardBindings(InputBindings *b)
+static const char *const *s_layout;
+
+void xbox_InputKeyboardLayout(const char *const *lines)
 {
+    s_layout = lines;
+}
+
+/* "control = keys" into b; what is not a control or a key is said and skipped. */
+static void layout_line(InputBindings *b, const char *line, const char *where)
+{
+    char name[32];
+    const char *eq = strchr(line, '=');
+    size_t n;
+    int c;
+
+    while (*line == ' ')
+        line++;
+    n = eq ? (size_t)(eq - line) : 0;
+    while (n && line[n - 1] == ' ')
+        n--;
+    c = -1;
+    if (eq && n && n < sizeof name) {
+        memcpy(name, line, n);
+        name[n] = 0;
+        c = xbox_InputMap_ControlFromName(name);
+    }
+    if (c < 0)
+        fprintf(stderr, "[KEYS] %s: \"%s\" ignored: not control = keys\n", where, line);
+    else if (xbox_InputMap_BindingsParse(b, c, eq + 1) > 0)
+        fprintf(stderr, "[KEYS] %s: %s has a name that is no key, skipped\n", where, line);
+}
+
+/* The game's layout, or the map above; then settings.ini's [keys], control by control. */
+static void bindings_make(InputBindings *b)
+{
+    char value[128], line[160];
+
     memset(b, 0, sizeof *b);
     /* Full deflection on a diagonal, as this map has always given. */
     b->diagonal = INPUT_DIAGONAL_FULL;
-    for (size_t i = 0; i < xbox_key_map_count; i++) {
-        const xbox_key_row *r = &xbox_key_map[i];
-        int c = row_control(r);
-        for (int k = 0; k < 2; k++)
-            if (c >= 0 && r->vk[k] && b->count[c] < INPUT_BINDINGS_PER_CONTROL)
-                b->key[c][b->count[c]++] = r->vk[k];
+    if (s_layout) {
+        for (const char *const *l = s_layout; *l; l++)
+            layout_line(b, *l, "the game's layout");
+    } else {
+        for (size_t i = 0; i < xbox_key_map_count; i++) {
+            const xbox_key_row *r = &xbox_key_map[i];
+            int c = row_control(r);
+            for (int k = 0; k < 2; k++)
+                if (c >= 0 && r->vk[k] && b->count[c] < INPUT_BINDINGS_PER_CONTROL)
+                    b->key[c][b->count[c]++] = r->vk[k];
+        }
     }
+    for (int c = 0; c < INPUT_CONTROL_COUNT; c++)
+        if (xr_setting_get("keys", xbox_InputMap_ControlName(c), value, sizeof value)) {
+            snprintf(line, sizeof line, "%s = %s", xbox_InputMap_ControlName(c), value);
+            layout_line(b, line, "settings.ini [keys]");
+        }
+}
+
+void xbox_InputKeyboardBindings(InputBindings *b)
+{
+    /* Made once: the layout is set before the first poll, and [keys] is read at a start. */
+    static InputBindings made;
+    static volatile int ready;
+
+    if (!ready) {
+        bindings_make(&made);
+        ready = 1;
+    }
+    *b = made;
+}
+
+/* What the pad's controls are called, for a list of the keys. */
+static const char *const k_guest[INPUT_CONTROL_COUNT] = {
+    "D-pad up", "D-pad down", "D-pad left", "D-pad right", "START", "BACK",
+    "Left stick click", "Right stick click", "A", "B", "X", "Y", "Black", "White",
+    "Left trigger", "Right trigger",
+    "Left stick up", "Left stick down", "Left stick left", "Left stick right",
+    "Right stick up", "Right stick down", "Right stick left", "Right stick right",
+};
+
+int xbox_InputKeyboardKeys(int control, char *keys, size_t n, const char **guest)
+{
+    InputBindings b;
+    size_t at = 0;
+
+    if (control < 0 || control >= INPUT_CONTROL_COUNT || !n)
+        return 0;
+    xbox_InputKeyboardBindings(&b);
+    keys[0] = 0;
+    for (int k = 0; k < b.count[control]; k++) {
+        const char *name = xbox_InputMap_KeyName(b.key[control][k]);
+        int w;
+
+        if (!name)
+            continue;
+        w = snprintf(keys + at, n - at, "%s%c%s", at ? " or " : "",
+                     name[0] >= 'a' && name[0] <= 'z' ? name[0] - 'a' + 'A' : name[0], name + 1);
+        if (w < 0 || (size_t)w >= n - at)
+            break;
+        at += (size_t)w;
+    }
+    *guest = k_guest[control];
+    return keys[0] != 0;
 }
 
 void xbox_InputKeyboardState(XBOX_INPUT_STATE *out)

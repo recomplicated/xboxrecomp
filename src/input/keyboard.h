@@ -112,10 +112,22 @@ int  xbox_FramebufferKeyDown(int vk);
  * rules (input_map.h). Moves the packet number on every call, as the title
  * looks for edges. */
 void xbox_InputKeyboardState(XBOX_INPUT_STATE *out);
-/* The map below as bindings (input_map.h): what xbox_InputKeyboardState
- * resolves, and what xbox_InputMap_BindingsFormat writes as text. */
+/* The keys as bindings (input_map.h): what xbox_InputKeyboardState
+ * resolves, and what xbox_InputMap_BindingsFormat writes as text. The map
+ * below, or the game's layout; then settings.ini's [keys], one line per
+ * control it changes ("right_trigger = W, Up"; "none" for no key). Made at
+ * the first call. */
 struct InputBindings;
 void xbox_InputKeyboardBindings(struct InputBindings *b);
+/* A game's own layout in place of the map below, before anything polls the
+ * keyboard: "control = keys" lines in input_map.h's names, NULL-ended and
+ * kept, as { "a = Space", "right_trigger = W, Up", NULL }. A control it does
+ * not name has no key. Lines that are no control or name no key are logged
+ * and skipped. */
+void xbox_InputKeyboardLayout(const char *const *lines);
+/* For a list of the keys: 1 with `keys` as "W or Up" and *guest the pad's
+ * control ("Right trigger"), 0 when `control` has no key. */
+int  xbox_InputKeyboardKeys(int control, char *keys, size_t n, const char **guest);
 /* Whether the keyboard is a pad: settings.ini's [input] keyboard, or RECOMP_KEYBOARD
  * (off or on). */
 int  xbox_InputKeyboardOn(void);

@@ -210,6 +210,21 @@ As binding text (`xbox_InputMap_BindingsFormat`), the same map is
 `left_stick_up = W, Numpad8` and so on: a port that lets the player rebind
 starts from that.
 
+### A game's own keys, and `[keys]`
+
+A game can replace the map with its own layout from its own code, before
+anything polls the keyboard (in practice the first line of `main`):
+`xbox_InputKeyboardLayout(lines)`, `lines` being `control = keys` in the
+binding text above and NULL-ended, as `{ "a = Space", "right_trigger = W, Up",
+NULL }`. A control the layout does not name has no key, and one key can drive
+two controls (Up as the trigger and the d-pad). The player's `settings.ini`
+then changes it control by control in `[keys]`, with the same lines
+(`a = Z`; `none` for no key), over the game's layout or the map. Lines that
+name no control, and names that are no key, are logged as `[KEYS]` and
+skipped. The bindings are made once, at the first poll.
+`xbox_InputKeyboardKeys` gives the keys in use control by control, as the
+launcher lists them (`tests/input_keyboard_layout`).
+
 ## Bindings, remapping and deadzones
 
 `input_map.h` (target `xbox_input_map`) holds the rules a port needs to let a
