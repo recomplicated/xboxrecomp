@@ -154,9 +154,9 @@ static void from_xinput(const XINPUT_GAMEPAD *xi, XBOX_GAMEPAD *out)
     out->bAnalogButtons[XBOX_BUTTON_Y] =
         (xi->wButtons & XINPUT_GAMEPAD_Y) ? 255 : 0;
     out->bAnalogButtons[XBOX_BUTTON_BLACK] =
-        (xi->wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) ? 255 : 0;
-    out->bAnalogButtons[XBOX_BUTTON_WHITE] =
         (xi->wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 255 : 0;
+    out->bAnalogButtons[XBOX_BUTTON_WHITE] =
+        (xi->wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) ? 255 : 0;
     out->bAnalogButtons[XBOX_BUTTON_LTRIGGER] = xi->bLeftTrigger;
     out->bAnalogButtons[XBOX_BUTTON_RTRIGGER] = xi->bRightTrigger;
 
@@ -440,9 +440,9 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_Y] =
         SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_Y) ? 255 : 0;
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_BLACK] =
-        SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSHOULDER) ? 255 : 0;
-    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_WHITE] =
         SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) ? 255 : 0;
+    pState->Gamepad.bAnalogButtons[XBOX_BUTTON_WHITE] =
+        SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSHOULDER) ? 255 : 0;
 
     /* SDL trigger axes are 0..32767 -> Xbox analog button 0..255 */
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_LTRIGGER] =

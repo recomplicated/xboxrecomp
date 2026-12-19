@@ -573,8 +573,8 @@ void pads(ImGuiIO &io)
                    back(p.bAnalogButtons[XBOX_BUTTON_B] >= XBOX_ANALOG_BUTTON_THRESHOLD));
     analog(ImGuiKey_GamepadFaceLeft, XBOX_BUTTON_X);
     analog(ImGuiKey_GamepadFaceUp, XBOX_BUTTON_Y);
-    analog(ImGuiKey_GamepadL1, XBOX_BUTTON_BLACK);      // the bumpers (xinput_device.c)
-    analog(ImGuiKey_GamepadR1, XBOX_BUTTON_WHITE);
+    analog(ImGuiKey_GamepadL1, XBOX_BUTTON_WHITE);      // the bumpers (xinput_device.c)
+    analog(ImGuiKey_GamepadR1, XBOX_BUTTON_BLACK);
 }
 
 // The panel's text times this, and what is around it.
