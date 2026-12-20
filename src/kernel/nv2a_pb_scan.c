@@ -310,7 +310,8 @@ static uint32_t exec_run(uint32_t subch, uint32_t method, int noninc, const uint
 
     if (!s_exec_enabled || !noninc || subch || n < 2 || !nv2a_pb_exec_run(method, p, n))
         return 0;
-    note(subch, method, n);
+    if (s_scan_enabled > 0)
+        note(subch, method, n);
     return n;
 }
 
@@ -333,7 +334,8 @@ static void pb_consume(const uint8_t *mem, uint32_t put, uint32_t *words)
             *words += n;
             continue;
         }
-        note(s_pend_subch, m, 1);
+        if (s_scan_enabled > 0)
+            note(s_pend_subch, m, 1);
         /* Same walk, two consumers: the survey counts, the executor
          * acts. Keeping them on one decode means they can never
          * disagree about what the stream said. */
