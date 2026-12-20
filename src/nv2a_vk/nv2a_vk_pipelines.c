@@ -607,12 +607,13 @@ static DWORD WINAPI compiler(LPVOID number)
 static int threads_start(void)
 {
     static int tried, said;
-    const char *e = getenv("RECOMP_NV2A_VK_COMPILE_PRIORITY");
+    const char *e;
     uint32_t i, n;
 
-    if (tried)
+    if (tried)                          /* at every pipeline asked for */
         return s.threads != 0;
     tried = 1;
+    e = getenv("RECOMP_NV2A_VK_COMPILE_PRIORITY");
     n = threads_before();
     if (n < threads_behind())
         n = threads_behind();
