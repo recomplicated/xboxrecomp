@@ -365,12 +365,12 @@ static void test_inline_and_immediate(void)
     method(0x17FC, 0);
     CHECK(s_got.draws == before + 2 && s_got.b.prim == 2);
     CHECK(s_got.b.index_count == 2 && s_got.b.inline_data != NULL);
-    /* Each vertex carries what was written since BEGIN, and the normal; the
-     * diffuse, set before, is one value for the batch. */
-    CHECK(s_got.attrs[0].size == 4 && s_got.attrs[0].stride == 32);
-    CHECK(s_got.attrs[2].size == 4 && s_got.attrs[2].offset == 16);
+    /* Each vertex carries what was written since BEGIN; the diffuse, set
+     * before, and the normal, never set, are one value for the batch. */
+    CHECK(s_got.attrs[0].size == 4 && s_got.attrs[0].stride == 16);
+    CHECK(s_got.attrs[2].size == 0);
     CHECK(s_got.attrs[3].size == 0 && near(s_got.attrs[3].current[0], 0.5f));
-    CHECK(s_got.b.inline_bytes == 64 && near(s_got.inline24[8 + 1], 2.0f));
+    CHECK(s_got.b.inline_bytes == 32 && near(s_got.inline24[4 + 1], 2.0f));
 
     /* The diffuse written after the first vertex: that one keeps the value
      * it was made with. */
@@ -383,11 +383,28 @@ static void test_inline_and_immediate(void)
         method_float(0x1518 + 4 * k, (float)(1 + k));
     method(0x17FC, 0);
     CHECK(s_got.draws == before + 3 && s_got.b.index_count == 2);
-    CHECK(s_got.attrs[0].stride == 48 && s_got.attrs[3].size == 4);
-    CHECK(s_got.attrs[3].offset == 32 && s_got.b.inline_bytes == 96);
-    CHECK(near(s_got.inline24[1], 1.0f) && near(s_got.inline24[8], 0.5f));
-    CHECK(near(s_got.inline24[12 + 1], 2.0f) && near(s_got.inline24[12 + 8], 0.75f));
+    CHECK(s_got.attrs[0].stride == 32 && s_got.attrs[3].size == 4);
+    CHECK(s_got.attrs[3].offset == 16 && s_got.b.inline_bytes == 64);
+    CHECK(near(s_got.inline24[1], 1.0f) && near(s_got.inline24[4], 0.5f));
+    CHECK(near(s_got.inline24[8 + 1], 2.0f) && near(s_got.inline24[8 + 4], 0.75f));
     CHECK(s_got.transformed);
+
+    /* SET_NORMAL3F after the first vertex: that one keeps the normal set
+     * before BEGIN. */
+    for (k = 0; k < 3; k++)
+        method_float(0x1530 + 4 * k, k == 0 ? 1.0f : 0.0f);
+    method(0x17FC, 2);
+    for (k = 0; k < 4; k++)
+        method_float(0x1518 + 4 * k, (float)k);
+    for (k = 0; k < 3; k++)
+        method_float(0x1530 + 4 * k, k == 2 ? 1.0f : 0.0f);
+    for (k = 0; k < 4; k++)
+        method_float(0x1518 + 4 * k, (float)(1 + k));
+    method(0x17FC, 0);
+    CHECK(s_got.draws == before + 4 && s_got.b.index_count == 2);
+    CHECK(s_got.attrs[2].size == 4 && s_got.attrs[2].offset == 16);
+    CHECK(near(s_got.inline24[4], 1.0f) && near(s_got.inline24[6], 0.0f));
+    CHECK(near(s_got.inline24[8 + 4], 0.0f) && near(s_got.inline24[8 + 6], 1.0f));
     /* The title's own arrays are back. */
     draw_arrays(5, 0, 3);
     CHECK(s_got.attrs[0].offset == 0x2000 && s_got.b.inline_data == NULL);
@@ -486,12 +503,12 @@ static void test_immediate_packets(void)
     uint32_t i, k, word;
     float got, want;
 
-    /* 0 and 2 always; 3, 4, 9, 10 and 11 written before the first vertex. */
-    imm_both(s_imm_whole, sizeof s_imm_whole / sizeof s_imm_whole[0], 7, 7 * 16);
-    /* 0, 2, 3, 4, 5 and 9, then 15, 1, 11, 10 and 12. */
-    imm_both(s_imm_other, sizeof s_imm_other / sizeof s_imm_other[0], 7, 11 * 16);
-    /* 0, 2 and 4, then 6, 7, 8, 12, 13 and 14. */
-    imm_both(s_imm_widen, sizeof s_imm_widen / sizeof s_imm_widen[0], 4, 9 * 16);
+    /* 0 always; 3, 4, 9, 10 and 11 written before the first vertex. */
+    imm_both(s_imm_whole, sizeof s_imm_whole / sizeof s_imm_whole[0], 7, 6 * 16);
+    /* 0, 3, 4, 5 and 9, then 15, 1, 11, 10 and 12. */
+    imm_both(s_imm_other, sizeof s_imm_other / sizeof s_imm_other[0], 7, 10 * 16);
+    /* 0 and 4, then 6, 7, 8, 12, 13 and 14. */
+    imm_both(s_imm_widen, sizeof s_imm_widen / sizeof s_imm_widen[0], 4, 8 * 16);
 
     /* DATA4UB's floats: each byte over 255, to the bit. */
     method(0x17FC, 1);
@@ -505,12 +522,12 @@ static void test_immediate_packets(void)
             method_float(V3F + 4 * k, (float)i);
     }
     method(0x17FC, 0);
-    CHECK(s_shot.index_count == 64 && s_shot.inline_bytes == 64 * 48);
-    CHECK(s_shot.attrs[3].size == 4 && s_shot.attrs[3].offset == 32);
+    CHECK(s_shot.index_count == 64 && s_shot.inline_bytes == 64 * 32);
+    CHECK(s_shot.attrs[3].size == 4 && s_shot.attrs[3].offset == 16);
     for (i = 0; i < 256; i++) {
         byte = (float)i;                        /* divided at run time */
         want = byte / by;
-        memcpy(&got, s_shot.inline_data + 48 * (i / 4) + 32 + 4 * (i % 4), 4);
+        memcpy(&got, s_shot.inline_data + 32 * (i / 4) + 16 + 4 * (i % 4), 4);
         CHECK(memcmp(&got, &want, 4) == 0);
     }
 }

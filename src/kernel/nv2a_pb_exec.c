@@ -4834,9 +4834,10 @@ static void imm_layout(uint16_t lay)
 
 /* A vertex is complete: append its attributes in the layout draw_immediate
  * describes. All 16 for the software back end, which reads them as they are
- * laid out; for another, those written since BEGIN when the first vertex
- * came, and attribute 2, whose size says whether it is lit (a Crash-mode
- * pileup's debris: 4 of 16, tens of thousands of vertices a frame). */
+ * laid out; for another, the position and those written since BEGIN when
+ * the first vertex came (a Crash-mode pileup's debris: tens of thousands of
+ * vertices a frame). The others are the same for every vertex, their
+ * current values. */
 static void imm_emit_vertex(void)
 {
     uint32_t at, i, n;
@@ -4846,7 +4847,7 @@ static void imm_emit_vertex(void)
         return;
     if (!s_gpu.imm_count) {
         s_gpu.imm_compact = s_be != &s_soft && s_ftrace != 2;
-        imm_layout(s_gpu.imm_compact ? (uint16_t)(s_gpu.imm_used | 5u) : 0xFFFFu);
+        imm_layout(s_gpu.imm_compact ? (uint16_t)(s_gpu.imm_used | 1u) : 0xFFFFu);
     }
     at = s_gpu.imm_count * s_gpu.imm_stride;
     if (at + s_gpu.imm_stride > NV_MAX_INLINE) {
@@ -4972,8 +4973,8 @@ static int imm_vertex_method(uint32_t method, uint32_t param)
         return 1;
     }
     if (method >= NV097_SET_NORMAL3F && method < NV097_SET_NORMAL3F + 12) {
+        imm_written(2);
         s_gpu.imm_attr[2][(method - NV097_SET_NORMAL3F) / 4] = v.f;
-        s_gpu.imm_used |= 1u << 2;
         return 1;
     }
     if (method >= NV097_SET_VERTEX4F && method < NV097_SET_VERTEX4F + 16) {
