@@ -72,6 +72,17 @@ static struct {
     Nv2aRenderState clear_state;
 } s_got;
 
+/* A whole immediate batch, for test_immediate_packets. */
+#define IMM_REGS_FROM 0x1500u
+#define IMM_REGS_TO   0x1B00u
+typedef struct {
+    uint32_t prim, index_count, inline_bytes;
+    Nv2aBatchAttr attrs[16];
+    uint32_t regs[(IMM_REGS_TO - IMM_REGS_FROM) / 4];
+    uint8_t inline_data[0x4000];
+} ImmShot;
+static ImmShot s_shot;
+
 static void on_draw(const Nv2aRawBatch *b)
 {
     uint32_t n = b->index_count < 4 ? b->index_count : 4;
@@ -95,6 +106,15 @@ static void on_draw(const Nv2aRawBatch *b)
     if (b->inline_data)
         memcpy(s_got.inline24, b->inline_data,
                b->inline_bytes < sizeof s_got.inline24 ? b->inline_bytes : sizeof s_got.inline24);
+    if (b->inline_data && b->inline_bytes <= sizeof s_shot.inline_data) {
+        memset(&s_shot, 0, sizeof s_shot);
+        s_shot.prim = b->prim;
+        s_shot.index_count = b->index_count;
+        s_shot.inline_bytes = b->inline_bytes;
+        memcpy(s_shot.attrs, b->attrs, sizeof s_shot.attrs);
+        memcpy(s_shot.regs, &b->regs[IMM_REGS_FROM / 4], sizeof s_shot.regs);
+        memcpy(s_shot.inline_data, b->inline_data, b->inline_bytes);
+    }
     s_got.transformed = nv2a_batch_transform(0, n, s_got.out);
     CHECK(!nv2a_batch_transform(b->index_count, 1, s_got.out));   /* past the end */
     CHECK(!nv2a_batch_positions(b->index_count, 1, s_got.from));
@@ -373,6 +393,128 @@ static void test_inline_and_immediate(void)
     CHECK(s_got.attrs[0].offset == 0x2000 && s_got.b.inline_data == NULL);
 }
 
+/* ---- Immediate vertex data by the packet (nv2a_pb_exec_imm_run). ------- */
+
+extern uint32_t nv2a_pb_exec_imm_run(uint32_t method, const uint32_t *p, uint32_t n);
+
+typedef struct { uint32_t method, count; } ImmPacket;
+
+#define D2F(attr) (0x1880u + 8u * (attr))
+#define D2S(attr) (0x1900u + 4u * (attr))
+#define D4UB(attr) (0x1940u + 4u * (attr))
+#define D4S(attr) (0x1980u + 8u * (attr))
+#define D4F(attr) (0x1A00u + 16u * (attr))
+#define V3F 0x1500u
+#define V4F 0x1518u
+
+/* Each packet one whole attribute, every kind, the position by each. */
+static const ImmPacket s_imm_whole[] = {
+    { D2F(9), 2 }, { D4UB(3), 1 }, { D2S(10), 1 }, { D4S(11), 2 }, { D4F(4), 4 },
+    { D4F(0), 4 },
+    { D4UB(3), 1 }, { V3F, 3 },
+    { D2F(9), 2 }, { V4F, 4 },
+    { D2F(0), 2 },
+    { D4UB(0), 1 },
+    { D2S(0), 1 },
+    { D4S(0), 2 },
+};
+
+/* The other shapes: from the middle of an attribute, over two attributes or
+ * two kinds, an attribute in two packets. */
+static const ImmPacket s_imm_other[] = {
+    { D4F(4) + 4, 3 }, { D2F(9) + 4, 1 }, { D4F(4), 8 }, { D4UB(3), 2 },
+    { D4F(0), 2 }, { D4F(0) + 8, 2 },
+    { D2F(15), 3 },                             /* and DATA2S's attribute 0 */
+    { D4F(0), 8 },
+    { D4S(11) + 4, 1 }, { D4S(0), 4 },
+    { V3F, 2 }, { V3F + 8, 1 },
+    { V4F, 3 }, { V4F + 12, 1 },
+    { D2S(10), 3 }, { V3F, 3 },
+};
+
+/* Attributes first written after the first vertex: 6 and 7 by a whole
+ * packet, 8 from its middle, 13 and 14 in one packet. */
+static const ImmPacket s_imm_widen[] = {
+    { D4F(4), 4 }, { D4F(0), 4 },
+    { D4F(6), 4 }, { V3F, 3 },
+    { D4UB(7), 1 }, { D2F(8) + 4, 1 }, { D2F(12), 2 }, { V4F, 4 },
+    { D4S(13), 4 }, { D4F(0), 4 },
+};
+
+/* One batch of points from `packets`, by the packet or word by word, the
+ * same words either way, from the same current values. */
+static void imm_feed(const ImmPacket *packets, unsigned count, int by_packet, ImmShot *shot)
+{
+    uint32_t words[8], x = 12345u;               /* a fixed sequence */
+    unsigned i, k;
+    int before = s_got.draws;
+
+    for (i = 0; i < 16; i++)
+        for (k = 0; k < 4; k++)
+            method_float(D4F(i) + 4 * k, (float)(i * 4 + k) / 8);
+    method(0x17FC, 1);
+    for (i = 0; i < count; i++) {
+        for (k = 0; k < packets[i].count; k++)
+            words[k] = x = x * 1664525u + 1013904223u;
+        if (by_packet)
+            CHECK(nv2a_pb_exec_imm_run(packets[i].method, words, packets[i].count)
+                  == packets[i].count);
+        else
+            for (k = 0; k < packets[i].count; k++)
+                method(packets[i].method + 4 * k, words[k]);
+    }
+    method(0x17FC, 0);
+    CHECK(s_got.draws == before + 1);
+    *shot = s_shot;
+}
+
+static void imm_both(const ImmPacket *packets, unsigned count, uint32_t vertices,
+                     uint32_t stride)
+{
+    static ImmShot by_packet, by_word;
+
+    imm_feed(packets, count, 1, &by_packet);
+    imm_feed(packets, count, 0, &by_word);
+    CHECK(by_word.prim == 1 && by_word.index_count == vertices);
+    CHECK(by_word.inline_bytes == vertices * stride && by_word.attrs[0].stride == stride);
+    CHECK(memcmp(&by_packet, &by_word, sizeof by_word) == 0);
+}
+
+static void test_immediate_packets(void)
+{
+    volatile float byte, by = 255.0f;
+    uint32_t i, k, word;
+    float got, want;
+
+    /* 0 and 2 always; 3, 4, 9, 10 and 11 written before the first vertex. */
+    imm_both(s_imm_whole, sizeof s_imm_whole / sizeof s_imm_whole[0], 7, 7 * 16);
+    /* 0, 2, 3, 4, 5 and 9, then 15, 1, 11, 10 and 12. */
+    imm_both(s_imm_other, sizeof s_imm_other / sizeof s_imm_other[0], 7, 11 * 16);
+    /* 0, 2 and 4, then 6, 7, 8, 12, 13 and 14. */
+    imm_both(s_imm_widen, sizeof s_imm_widen / sizeof s_imm_widen[0], 4, 9 * 16);
+
+    /* DATA4UB's floats: each byte over 255, to the bit. */
+    method(0x17FC, 1);
+    for (i = 0; i < 64; i++) {
+        word = (4 * i) | (4 * i + 1) << 8 | (4 * i + 2) << 16 | (4 * i + 3) << 24;
+        if (i & 1)
+            CHECK(nv2a_pb_exec_imm_run(D4UB(3), &word, 1) == 1);
+        else
+            method(D4UB(3), word);
+        for (k = 0; k < 3; k++)
+            method_float(V3F + 4 * k, (float)i);
+    }
+    method(0x17FC, 0);
+    CHECK(s_shot.index_count == 64 && s_shot.inline_bytes == 64 * 48);
+    CHECK(s_shot.attrs[3].size == 4 && s_shot.attrs[3].offset == 32);
+    for (i = 0; i < 256; i++) {
+        byte = (float)i;                        /* divided at run time */
+        want = byte / by;
+        memcpy(&got, s_shot.inline_data + 48 * (i / 4) + 32 + 4 * (i % 4), 4);
+        CHECK(memcmp(&got, &want, 4) == 0);
+    }
+}
+
 static void test_program(void)
 {
     uint32_t program_rev, constants_rev;
@@ -536,6 +678,7 @@ int main(void)
     test_points();
     test_textures_and_combiner();
     test_inline_and_immediate();
+    test_immediate_packets();
     test_program();
     test_clear();
     test_memory_freed();
