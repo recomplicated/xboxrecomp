@@ -186,7 +186,8 @@ static void test_fixed_function(void)
     CHECK(s_got.b.transform == NV2A_TRANSFORM_FIXED);
     CHECK(s_got.attrs[0].offset == 0x2000 && s_got.attrs[0].type == 2);
     CHECK(s_got.attrs[0].size == 4 && s_got.attrs[0].stride == 16);
-    CHECK(s_got.attrs[3].size == 0 && near(s_got.attrs[3].current[3], 1));
+    /* an attribute nobody wrote reads 0,0,0,0, as on the console */
+    CHECK(s_got.attrs[3].size == 0 && near(s_got.attrs[3].current[3], 0));
     CHECK(s_got.target.color_va == COLOR_AT && s_got.target.zeta_va == ZETA_AT);
     CHECK(s_got.target.color_pitch == 64 && s_got.target.zeta_pitch == 32);
     CHECK(s_got.target.format == 0x0118 && s_got.target.bytes_per_pixel == 4);

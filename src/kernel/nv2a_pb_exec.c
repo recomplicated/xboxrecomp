@@ -4001,8 +4001,8 @@ static int transform_vertex(uint32_t index, Nv2aVshOutput *out)
          * not a fixed 0,0,0,1. SSX 3's sprite program passes its 4x4
          * transforms in v8..v15 this way, set per batch with
          * SET_VERTEX_DATA4F; reading 0,0,0,1 there sent every vertex of
-         * its front end to the viewport offset. imm_attr starts at 0,0,0,1,
-         * so an attribute nobody set still reads the old default. */
+         * its front end to the viewport offset. One nobody set reads
+         * 0,0,0,0, as on the console. */
         if (!s_gpu.attr[a].size && a < NV_VERTEX_ATTRS)
             memcpy(in[a], s_gpu.imm_attr[a], sizeof in[a]);
         else
@@ -5370,11 +5370,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         s_reg[0x0360 / 4] = s_reg[0x036C / 4] = 0xFFu;         /* MASK, FUNC_MASK */
         s_reg[0x0370 / 4] = s_reg[0x0374 / 4] = s_reg[0x0378 / 4] = 0x1E00u;
         s_gpu.color_mask = 0x01010101u;           /* all channels, as reset */
-        {
-            int i;
-            for (i = 0; i < NV_VERTEX_ATTRS; i++)
-                s_gpu.imm_attr[i][3] = 1.0f;
-        }
+        /* Attributes nobody has written read 0,0,0,0 on the console,
+         * position included (gpu lab v14-v19, attr.fresh): imm_attr
+         * starts zeroed. */
         s_gpu.min_x = s_gpu.min_y = 1e30f;
         s_gpu.max_x = s_gpu.max_y = -1e30f;
     }
