@@ -1080,7 +1080,7 @@ hid all of this: compare at high settings too.
 ## Costs on the executor's thread (2026-12)
 
 A review of the renderer for speed named six costs. They were measured and one
-fix was tried. Nothing was changed: no gain was shown.
+fix was tried, without a gain to show for it; another has landed since (below).
 
 ### Findings
 
@@ -1130,6 +1130,13 @@ Burnout 3's race, one run each without the probes: 3.86 to 3.95 ms of work a
 frame with it, 3.83 to 3.93 without. No change, so it was dropped. How many
 calls it skipped was not counted, so this does not tell a skip that saves
 nothing from one that was seldom taken.
+
+### Done since: part of 3, with a coverage map
+
+`covered` tells from a count of surfaces per 64 KB of guest addresses whether a
+texture may lie on any, and `texture_for` skips those three calls when it lies
+on none. Burnout Revenge's split screen on an RX 480 and an i7-4790: textures
+2.05 -> 1.45 ms a frame. The walk of the depth buffers stays.
 
 ## Deferred
 

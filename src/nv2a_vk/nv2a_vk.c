@@ -1156,6 +1156,28 @@ static void row_offsets(const Surface *s, uint32_t y, uint32_t *at)
     }
 }
 
+/* How many surfaces lie on each 64 KB of guest addresses: whether a texture
+ * may lie on any, without looking at each. */
+static uint8_t s_cover[1u << 16];
+
+static void cover(const Surface *s, int by)
+{
+    uint32_t c;
+
+    for (c = s->va >> 16; c <= (uint32_t)(((uint64_t)s->va + s->bytes - 1) >> 16); c++)
+        s_cover[c] = (uint8_t)(s_cover[c] + by);
+}
+
+static int covered(uint32_t va, uint64_t bytes)
+{
+    uint64_t c, end = (va + bytes - 1) >> 16;
+
+    for (c = va >> 16; c <= end && c < (1u << 16); c++)
+        if (s_cover[c])
+            return 1;
+    return 0;
+}
+
 static int overlaps(const Surface *s, uint32_t va, uint64_t bytes)
 {
     return s->used && s->va < va + bytes && (uint64_t)s->va + s->bytes > va;
@@ -1834,6 +1856,8 @@ static void surface_drop(Surface *s)
     if (g.surf == s)
         g.surf = NULL;
     surface_guard(s, GUEST_OPEN);
+    if (s->used)
+        cover(s, -1);
     memset(s, 0, sizeof *s);
 }
 
@@ -1914,6 +1938,7 @@ static Surface *surface_new(uint32_t va, uint32_t pitch, uint32_t color, uint32_
         return NULL;
     }
     s->used = 1;
+    cover(s, 1);
     if (g.drawn_lo >= g.drawn_hi) {
         g.drawn_lo = s->va;
         g.drawn_hi = s->va + s->bytes;
@@ -3645,6 +3670,7 @@ static int texture_for(const Nv2aBatchTexture *b, uint32_t format_word, Sampled 
     Texture key, *t;
     uint64_t h;
     unsigned stored;
+    int on_surface;
 
     if (!b->valid)
         return 0;
@@ -3668,13 +3694,20 @@ static int texture_for(const Nv2aBatchTexture *b, uint32_t format_word, Sampled 
         say_once(2, "texture outside guest memory", key.offset);
         return 0;
     }
-    if (texture_depth(&key, b->t.color, out) || texture_drawn(&key, b->t.color, out))
+    /* Most textures lie on no surface: the three looks over all of them below
+     * are then for nothing. */
+    on_surface = covered(key.offset, key.info.guest_bytes);
+    if (texture_depth(&key, b->t.color, out)
+        || (on_surface && texture_drawn(&key, b->t.color, out)))
         return 1;
     /* Drawn on the GPU, not in memory yet and nothing the card can copy. */
-    title_owns(key.offset, key.info.guest_bytes, NULL);
+    if (on_surface)
+        title_owns(key.offset, key.info.guest_bytes, NULL);
     if (key.palette)
         memory_read(key.palette, 1024);
-    stored = store_range(key.offset, key.info.guest_bytes, NULL, NV2A_VK_BACK_TEXTURE);
+    stored = on_surface ? store_range(key.offset, key.info.guest_bytes, NULL,
+                                      NV2A_VK_BACK_TEXTURE)
+                        : 0;
     if (stored) {
         s_stats.mid_frame += stored;
         say_once(0x50000u | b->t.color, "drawn pixels sampled by way of guest memory:"
