@@ -78,6 +78,23 @@ int nv2a_pb_exec_run(uint32_t method, const uint32_t *p, uint32_t n)
     s_runs++;
     return 1;
 }
+/* Immediate vertex data's packets: taken whole, a word at a time to the
+ * recorder, only when s_imm_on (methods 0x1A00 to 0x1AFF here). */
+static int s_imm_on;
+int nv2a_pb_exec_imm_span(uint32_t method, uint32_t count)
+{
+    return s_imm_on && count && method >= 0x1A00 && method + 4 * (count - 1) < 0x1B00;
+}
+uint32_t nv2a_pb_exec_imm_run(uint32_t method, const uint32_t *p, uint32_t n)
+{
+    uint32_t i;
+
+    if (!s_imm_on)
+        return 0;
+    for (i = 0; i < n && method + 4 * i < 0x1B00; i++)
+        nv2a_pb_exec_method(0, method + 4 * i, p[i]);
+    return i;
+}
 void nv2a_pb_exec_report(void) {}
 void xbox_Nv2aAckBusyBits(void) {}
 void xbox_Nv2aAckKickoff(void) {}
@@ -441,6 +458,78 @@ int main(void)
         for (i = 0; i < 4 && i < s_n - n0; i++)
             CHECK(s_seen[n0 + i].method == seen[i][0] && s_seen[n0 + i].param == seen[i][1]);
         CHECK(s_get_reg == 0x201C);
+    }
+
+    /* Small packets of immediate vertex data, one after another, go through
+     * in one loop; a packet past PUT, or another method, stops it, and the
+     * walk goes on as before. */
+    {
+        int n0 = s_n;
+
+        s_imm_on = 1;
+        title_sets_get(0x2400);
+        put(0x2400, hdr(2, 0, 0x1A00)); put(0x2404, 1); put(0x2408, 2);
+        put(0x240C, hdr(1, 0, 0x1A10)); put(0x2410, 3);
+        put(0x2414, hdr(3, 0, 0x1AFC)); put(0x2418, 4);   /* runs past 0x1B00 */
+        put(0x241C, 5); put(0x2420, 6);
+        put(0x2424, hdr(2, 0, 0x1A20)); put(0x2428, 7);   /* PUT after its first */
+        put(0x242C, 8);
+        nv2a_pb_scan(0x242C);
+        CHECK(s_n == n0 + 7);
+        expect(n0, 0x1A00, 1);
+        expect(n0 + 1, 0x1A04, 2);
+        expect(n0 + 2, 0x1A10, 3);
+        expect(n0 + 3, 0x1AFC, 4);          /* one by one, from here */
+        expect(n0 + 4, 0x1B00, 5);
+        expect(n0 + 5, 0x1B04, 6);
+        expect(n0 + 6, 0x1A20, 7);
+        nv2a_pb_scan(0x2430);
+        CHECK(s_n == n0 + 8);
+        expect(n0 + 7, 0x1A24, 8);
+        CHECK(s_get_reg == 0x2430);
+        s_imm_on = 0;
+    }
+
+    /* PUT inside a packet of immediate vertex data that follows another: the
+     * loop leaves it, and the walk stops at PUT with the method pending. */
+    {
+        int n0 = s_n;
+
+        s_imm_on = 1;
+        title_sets_get(0x2800);
+        put(0x2800, hdr(2, 0, 0x1A00)); put(0x2804, 1); put(0x2808, 2);
+        put(0x280C, hdr(2, 0, 0x1A20)); put(0x2810, 3); put(0x2814, 0x77);
+        put(0x2818, hdr(1, 0, 0x0100)); put(0x281C, 0x99);
+        nv2a_pb_scan(0x2814);               /* before its last word */
+        CHECK(s_n == n0 + 3);
+        expect(n0 + 2, 0x1A20, 3);
+        CHECK(s_get_reg == 0x2814);
+        put(0x2814, 4);
+        nv2a_pb_scan(0x2818);
+        CHECK(s_n == n0 + 4);
+        expect(n0 + 3, 0x1A24, 4);
+        CHECK(s_get_reg == 0x2818);
+
+        /* PUT right after a header: none of its words yet. */
+        n0 = s_n;
+        title_sets_get(0x2C00);
+        put(0x2C00, hdr(2, 0, 0x1A00)); put(0x2C04, 0x77); put(0x2C08, 0x77);
+        nv2a_pb_scan(0x2C04);
+        CHECK(s_n == n0);
+        CHECK(s_get_reg == 0x2C04);
+        put(0x2C04, 5); put(0x2C08, 6);
+        put(0x2C0C, hdr(1, 0, 0x1A10)); put(0x2C10, 0x77);
+        nv2a_pb_scan(0x2C10);               /* and after a following header */
+        CHECK(s_n == n0 + 2);
+        expect(n0, 0x1A00, 5);
+        expect(n0 + 1, 0x1A04, 6);
+        CHECK(s_get_reg == 0x2C10);
+        put(0x2C10, 7);
+        nv2a_pb_scan(0x2C14);
+        CHECK(s_n == n0 + 3);
+        expect(n0 + 2, 0x1A10, 7);
+        CHECK(s_get_reg == 0x2C14);
+        s_imm_on = 0;
     }
 
     /* The window's top, with the page past it faulting. */

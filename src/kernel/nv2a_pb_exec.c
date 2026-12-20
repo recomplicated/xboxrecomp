@@ -4835,6 +4835,46 @@ static int imm_vertex_method(uint32_t method, uint32_t param)
     float *a;
     v.u = param;
 
+    /* Most common first: a Crash-mode pileup's debris sends each vertex as
+     * DATA2F, DATA4UB and DATA4F packets. */
+    if (method >= NV097_SET_VERTEX_DATA4F_M
+            && method < NV097_SET_VERTEX_DATA4F_M + NV_VERTEX_ATTRS * 16) {
+        attr = (method - NV097_SET_VERTEX_DATA4F_M) / 16;
+        c = ((method - NV097_SET_VERTEX_DATA4F_M) % 16) / 4;
+        s_gpu.imm_attr[attr][c] = v.f;
+        s_gpu.imm_used |= (uint16_t)(1u << attr);
+        if (attr == 0 && c == 3)
+            imm_emit_vertex();
+        return 1;
+    }
+    if (method >= NV097_SET_VERTEX_DATA4UB
+            && method < NV097_SET_VERTEX_DATA4UB + NV_VERTEX_ATTRS * 4) {
+        /* Bytes in register order, x from the low byte (xemu). */
+        attr = (method - NV097_SET_VERTEX_DATA4UB) / 4;
+        a = s_gpu.imm_attr[attr];
+        a[0] = (float)( param        & 0xFF) / 255.0f;
+        a[1] = (float)((param >>  8) & 0xFF) / 255.0f;
+        a[2] = (float)((param >> 16) & 0xFF) / 255.0f;
+        a[3] = (float)( param >> 24        ) / 255.0f;
+        s_gpu.imm_used |= (uint16_t)(1u << attr);
+        if (attr == 0)
+            imm_emit_vertex();
+        return 1;
+    }
+    if (method >= NV097_SET_VERTEX_DATA2F_M
+            && method < NV097_SET_VERTEX_DATA2F_M + NV_VERTEX_ATTRS * 8) {
+        attr = (method - NV097_SET_VERTEX_DATA2F_M) / 8;
+        c = ((method - NV097_SET_VERTEX_DATA2F_M) % 8) / 4;
+        a = s_gpu.imm_attr[attr];
+        a[c] = v.f;
+        if (c == 1) {
+            a[2] = 0.0f; a[3] = 1.0f;
+        }
+        s_gpu.imm_used |= (uint16_t)(1u << attr);
+        if (attr == 0 && c == 1)
+            imm_emit_vertex();
+        return 1;
+    }
     if (method >= NV097_SET_NORMAL3F && method < NV097_SET_NORMAL3F + 12) {
         s_gpu.imm_attr[2][(method - NV097_SET_NORMAL3F) / 4] = v.f;
         s_gpu.imm_used |= 1u << 2;
@@ -4858,30 +4898,6 @@ static int imm_vertex_method(uint32_t method, uint32_t param)
         }
         return 1;
     }
-    if (method >= NV097_SET_VERTEX_DATA2F_M
-            && method < NV097_SET_VERTEX_DATA2F_M + NV_VERTEX_ATTRS * 8) {
-        attr = (method - NV097_SET_VERTEX_DATA2F_M) / 8;
-        c = ((method - NV097_SET_VERTEX_DATA2F_M) % 8) / 4;
-        a = s_gpu.imm_attr[attr];
-        a[c] = v.f;
-        if (c == 1) {
-            a[2] = 0.0f; a[3] = 1.0f;
-        }
-        s_gpu.imm_used |= (uint16_t)(1u << attr);
-        if (attr == 0 && c == 1)
-            imm_emit_vertex();
-        return 1;
-    }
-    if (method >= NV097_SET_VERTEX_DATA4F_M
-            && method < NV097_SET_VERTEX_DATA4F_M + NV_VERTEX_ATTRS * 16) {
-        attr = (method - NV097_SET_VERTEX_DATA4F_M) / 16;
-        c = ((method - NV097_SET_VERTEX_DATA4F_M) % 16) / 4;
-        s_gpu.imm_attr[attr][c] = v.f;
-        s_gpu.imm_used |= (uint16_t)(1u << attr);
-        if (attr == 0 && c == 3)
-            imm_emit_vertex();
-        return 1;
-    }
     if (method >= NV097_SET_VERTEX_DATA2S
             && method < NV097_SET_VERTEX_DATA2S + NV_VERTEX_ATTRS * 4) {
         attr = (method - NV097_SET_VERTEX_DATA2S) / 4;
@@ -4889,20 +4905,6 @@ static int imm_vertex_method(uint32_t method, uint32_t param)
         a[0] = (float)(int16_t)(param & 0xFFFF);
         a[1] = (float)(int16_t)(param >> 16);
         a[2] = 0.0f; a[3] = 1.0f;
-        s_gpu.imm_used |= (uint16_t)(1u << attr);
-        if (attr == 0)
-            imm_emit_vertex();
-        return 1;
-    }
-    if (method >= NV097_SET_VERTEX_DATA4UB
-            && method < NV097_SET_VERTEX_DATA4UB + NV_VERTEX_ATTRS * 4) {
-        /* Bytes in register order, x from the low byte (xemu). */
-        attr = (method - NV097_SET_VERTEX_DATA4UB) / 4;
-        a = s_gpu.imm_attr[attr];
-        a[0] = (float)( param        & 0xFF) / 255.0f;
-        a[1] = (float)((param >>  8) & 0xFF) / 255.0f;
-        a[2] = (float)((param >> 16) & 0xFF) / 255.0f;
-        a[3] = (float)( param >> 24        ) / 255.0f;
         s_gpu.imm_used |= (uint16_t)(1u << attr);
         if (attr == 0)
             imm_emit_vertex();
@@ -5092,6 +5094,48 @@ int nv2a_pb_exec_run(uint32_t method, const uint32_t *p, uint32_t n)
         break;
     }
     return 1;
+}
+
+/* Immediate vertex data's registers, those imm_vertex_method takes. */
+static int imm_register(uint32_t method)
+{
+    return (method >= NV097_SET_VERTEX_DATA2F_M && method < NV_TEX_FIRST)    /* every kind */
+        || (method >= NV097_SET_VERTEX3F && method < NV097_SET_VERTEX3F + 12)
+        || (method >= NV097_SET_VERTEX4F && method < NV097_SET_VERTEX4F + 16);
+}
+
+/* Whether nv2a_pb_exec_imm_run takes all `count` words of a packet from
+ * `method` on. */
+int nv2a_pb_exec_imm_span(uint32_t method, uint32_t count)
+{
+    uint32_t last = method + 4 * (count - 1);
+
+    if (!s_exec_inited || s_ftrace == 2 || !count)
+        return 0;
+    return (method >= NV097_SET_VERTEX_DATA2F_M && last < NV_TEX_FIRST)
+        || (method >= NV097_SET_VERTEX3F && last < NV097_SET_VERTEX3F + 12)
+        || (method >= NV097_SET_VERTEX4F && last < NV097_SET_VERTEX4F + 16);
+}
+
+/* A packet of immediate vertex data, its words to successive registers, as
+ * nv2a_pb_exec_method does each, up to the first other register. Returns the
+ * words taken. */
+uint32_t nv2a_pb_exec_imm_run(uint32_t method, const uint32_t *p, uint32_t n)
+{
+    uint32_t i;
+    int hook;
+
+    if (!s_exec_inited || s_ftrace == 2)
+        return 0;
+    /* These words set no state a capture keeps: only a saved frame needs them. */
+    hook = s_capture && s_capture->saving();
+    for (i = 0; i < n && imm_register(method); i++, method += 4) {
+        if (hook)
+            s_capture->word(0, method, p[i]);
+        s_reg[method / 4] = p[i];
+        imm_vertex_method(method, p[i]);
+    }
+    return i;
 }
 
 /* The title's graphics objects, read back from where it put them. Instance
@@ -5389,6 +5433,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     }
     if (subch == 0)                        /* the 3D class's register file */
         s_reg[(method & 0x1FFCu) / 4] = param;
+    /* Immediate vertex data, a method per attribute: straight on, past the
+     * checks below, none of which handles these. */
+    if (subch == 0 && s_ftrace != 2 && imm_register(method) && imm_vertex_method(method, param))
+        return;
     /* Bring-up: the first parameters each surface method carries. A wrong
      * pitch or clip is indistinguishable from a method never arriving unless
      * the values are visible. */

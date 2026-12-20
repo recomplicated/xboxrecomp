@@ -42,6 +42,8 @@ static uint32_t s_tot_calls;
 extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 extern int nv2a_pb_exec_constant_word(uint32_t method, uint32_t param);
 extern int nv2a_pb_exec_run(uint32_t method, const uint32_t *p, uint32_t n);
+extern uint32_t nv2a_pb_exec_imm_run(uint32_t method, const uint32_t *p, uint32_t n);
+extern int nv2a_pb_exec_imm_span(uint32_t method, uint32_t count);
 extern void nv2a_pb_exec_report(void);
 
 /* One word to the executor. SET_TRANSFORM_CONSTANT words, the bulk of a
@@ -410,6 +412,66 @@ static void pb_consume(const uint8_t *mem, uint32_t put, uint32_t *words)
     }
 }
 
+/* Whether header `w` may start immediate vertex data: increasing, subchannel
+ * 0, where those registers lie. Asked at every header, so kept cheap. */
+static int imm_header(uint32_t w)
+{
+    uint32_t m = w & 0x1FFCu;
+
+    return (w & 0xE003E003u) == 0
+        && ((m >= 0x1880u && m < 0x1B00u) || (m >= 0x1500u && m < 0x1528u));
+}
+
+/* Whether `w` heads a packet of immediate vertex data that
+ * nv2a_pb_exec_imm_run takes whole, all its words, from `from` on, before
+ * PUT. */
+static int imm_packet(uint32_t w, uint32_t from, uint32_t put)
+{
+    uint32_t count = (w >> 18) & 0x7FFu;
+    uint32_t end = put >= from && put < PB_RAM_BYTES ? put : PB_RAM_BYTES;
+
+    return from < PB_RAM_BYTES && (end - from) / 4 >= count
+        && nv2a_pb_exec_imm_span(w & 0x1FFCu, count);
+}
+
+/* Immediate vertex data sent as many small packets, an attribute each:
+ * packet after packet here, up to PB_RUN_WORDS words, as exec_run takes one
+ * method's run. `w`: the header just read, one imm_packet takes, s_get after
+ * it. Kept out of nv2a_pb_scan's loop, which it slows when inlined there. */
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static void imm_packets(const uint8_t *mem, uint32_t put, uint32_t w, uint32_t *words)
+{
+    uint32_t done = 0;
+
+    for (;;) {
+        uint32_t count = (w >> 18) & 0x7FFu;
+        const uint32_t *p = (const uint32_t *)(mem + (0x80000000u | s_get));
+
+        if (s_ring)
+            s_ring->words(s_get, p, count);
+        nv2a_pb_exec_imm_run(w & 0x1FFCu, p, count);
+        s_get = (s_get + 4 * count) & PB_PHYS_MASK;
+        *words += count;
+        done += count + 1;
+        if (s_get == put || done >= PB_RUN_WORDS || s_get >= PB_RAM_BYTES)
+            return;
+        w = *(const uint32_t *)(mem + (0x80000000u | s_get));
+        if (!imm_header(w) || !imm_packet(w, s_get + 4, put))
+            return;
+        if (s_ring)
+            s_ring->words(s_get, &w, 1);
+        s_hist[s_hist_n % PB_HIST].at = s_get;
+        s_hist[s_hist_n % PB_HIST].w = w;
+        s_hist_n++;
+        (*words)++;
+        s_get = (s_get + 4) & PB_PHYS_MASK;
+    }
+}
+
 void nv2a_pb_scan(uint32_t put_phys)
 {
     const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
@@ -523,6 +585,13 @@ void nv2a_pb_scan(uint32_t put_phys)
             uint32_t subch  = (w >> 13) & 7u;
             uint32_t method =  w & 0x1FFCu;
             int noninc = (w & 0xE0000000u) == 0x40000000u;
+
+            if (imm_header(w) && s_exec_enabled && s_scan_enabled <= 0
+                    && imm_packet(w, s_get, put)) {
+                imm_packets(mem, put, w, &words);
+                unknown = 0;
+                continue;
+            }
 
             /* PUT bounds the parameters too. A count that runs past it must
              * not carry s_get beyond PUT (the outer loop would then replay a
