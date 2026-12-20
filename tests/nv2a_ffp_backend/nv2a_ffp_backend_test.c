@@ -194,6 +194,30 @@ int main(void)
     m(0x17FC, 5); m(0x1810, 2u << 24); m(0x17FC, 0);
     CHECK((s_be.v[0].diffuse & 0x0000FF00u) == 0);
 
+    /* Without a normal array the vertex is still lit, with the current
+     * normal, and an array draw leaves its last normal current (as the
+     * console does, gpu lab v17-v18). Light 0 shines along +z. */
+    {
+        uint32_t lit = s_be.v[0].diffuse;
+
+        CHECK((lit & 0x00FF0000u) != 0);
+        m(0x1768, 2);                                 /* attr 2: no array */
+        mf(0x1A20, 0); mf(0x1A24, 0); mf(0x1A28, -1); mf(0x1A2C, 1);   /* current: away */
+        m(0x17FC, 5); m(0x1810, 2u << 24); m(0x17FC, 0);
+        CHECK(s_be.v[0].diffuse == 0xFF000000u);
+        mf(0x1530, 0); mf(0x1534, 0); mf(0x1538, 1);  /* SET_NORMAL3F: toward */
+        m(0x17FC, 5); m(0x1810, 2u << 24); m(0x17FC, 0);
+        CHECK(s_be.v[0].diffuse == lit);
+        mf(0x1538, -1);                               /* away, then an array of +z */
+        m(0x1768, 2 | (3 << 4) | (12 << 8));
+        m(0x17FC, 5); m(0x1810, 2u << 24); m(0x17FC, 0);
+        CHECK(s_be.v[0].diffuse == lit);
+        m(0x1768, 2);                                 /* the array's last normal stays */
+        m(0x17FC, 5); m(0x1810, 2u << 24); m(0x17FC, 0);
+        CHECK(s_be.v[0].diffuse == lit);
+        m(0x1768, 2 | (3 << 4) | (12 << 8));
+    }
+
     /* Emission from the vertex, whose colour is 0x804020: added as SET_MATERIAL_EMISSION
      * says (1, as D3D sets it), to the scene's ambient and the lights; likewise ambient,
      * with the global one there. Without COLOR_MATERIAL the register is not read. */
@@ -224,6 +248,16 @@ int main(void)
         mf(0x03A8 + 4 * i, 0.0f);
     mf(0x0A10, 0.0f);
     m(0x0314, 0);
+
+    /* Unlit with no colour array: the current colour, here what the last
+     * array draw's vertex 2 left (gpu lab v20 attr.carry, v21 colour.ffp). */
+    put32(0x3008, 0xFF112233u);
+    m(0x17FC, 5); m(0x1810, 2u << 24); m(0x17FC, 0);
+    m(0x176C, 0);
+    m(0x17FC, 5); m(0x1810, 2u << 24); m(0x17FC, 0);
+    CHECK(s_be.v[0].diffuse == 0xFF112233u);
+    put32(0x3008, 0xFF804020u);
+    m(0x176C, 0 | (4 << 4) | (4 << 8));
 
     /* A texture matrix, row by row, for stage 0 where it is enabled. On a 1x1
      * texture u and v are the coordinates themselves: vertex 1's (3, 4) become

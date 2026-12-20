@@ -4385,8 +4385,7 @@ static const uint8_t *vertices_memory(const Nv2aVkVertices *v)
 }
 
 /* fixed.vert's word 6 of the header: the attributes nv2a_pb_exec.c's
- * color_attr() and texcoord_attr() pick, RECOMP_FFP_FLIP_NORMALS, and whether
- * attribute 2 has a size (lit_color() asks). */
+ * color_attr() and texcoord_attr() pick, and RECOMP_FFP_FLIP_NORMALS. */
 static uint32_t fixed_misc(const Nv2aRawBatch *b)
 {
     static int flip = -1;
@@ -4407,7 +4406,7 @@ static uint32_t fixed_misc(const Nv2aRawBatch *b)
                 tex = i;
                 break;
             }
-    return colour | tex << 8 | (uint32_t)flip << 16 | (a[2].size ? 1u << 17 : 0u);
+    return colour | tex << 8 | (uint32_t)flip << 16;
 }
 
 const char *nv2a_vk_dropped_name(unsigned reason)

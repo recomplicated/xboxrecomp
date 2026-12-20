@@ -239,6 +239,7 @@ static int surface_write_refused(uint32_t base, uint32_t bytes, const char *what
 #define NV097_SET_VERTEX_DATA4F_M         0x1A00   /* + attr*16, 4 floats */
 #define NV097_SET_VERTEX_DATA4UB          0x1940   /* + attr*4,  4 x u8 */
 #define NV097_SET_VERTEX_DATA2S           0x1900   /* + attr*4,  2 x s16 */
+#define NV097_SET_NORMAL3F                0x1530   /* +0..0x08, attribute 2's x, y, z */
 #define NV097_SET_VERTEX_DATA4S_M         0x1980   /* + attr*8,  4 x s16 */
 
 /* One immediate vertex, as this file packs it for the shared draw path:
@@ -2143,6 +2144,29 @@ static int ffp_flip_normals(void)
     return on;
 }
 
+/* The normal a fixed-function vertex is lit with: attribute 2's array, or
+ * with none its current value (SET_VERTEX_DATA*, SET_NORMAL3F, or the last
+ * normal of an array draw), as the console lights inline, immediate and
+ * array draws without a normal array (gpu lab v17-v18). */
+static void ffp_normal(uint32_t index, float nrm[4])
+{
+    if (s_gpu.attr[2].size)
+        fetch_attr(&s_gpu.attr[2], index, nrm);         /* unreadable: 0,0,0,1 */
+    else
+        memcpy(nrm, s_gpu.imm_attr[2], 4 * sizeof *nrm);
+}
+
+/* An array draw leaves its last vertex's normal as the current one (gpu lab
+ * v17). Measured for the normal only. */
+static void keep_last_normal(void)
+{
+    float n[4];
+
+    if (s_gpu.attr[2].size && s_gpu.idx_count
+            && fetch_attr(&s_gpu.attr[2], s_gpu.idx[s_gpu.idx_count - 1], n))
+        memcpy(s_gpu.imm_attr[2], n, sizeof n);
+}
+
 /* SET_SKIN_MODE: the vertex is blended between model-view matrices 0 to 3
  * with the weights in attribute 1. The modes are XDK D3D's D3DRS_VERTEXBLEND
  * values: odd ones (1, 3, 5) give one weight fewer than the matrices (2, 3,
@@ -2186,14 +2210,14 @@ static int skinned_eye(uint32_t index, float e[4], float n[3])
     }
     if (n) {
         memset(n, 0, 3 * sizeof *n);
-        if (fetch_attr(&s_gpu.attr[2], index, nrm))
-            for (k = 0; k < mats; k++) {
-                const float *inv = (const float *)&s_reg[(0x0580 + 64 * (uint32_t)k) / 4];
+        ffp_normal(index, nrm);
+        for (k = 0; k < mats; k++) {
+            const float *inv = (const float *)&s_reg[(0x0580 + 64 * (uint32_t)k) / 4];
 
-                for (i = 0; i < 3; i++)
-                    n[i] += w[k] * (inv[4 * i] * nrm[0] + inv[4 * i + 1] * nrm[1]
-                                    + inv[4 * i + 2] * nrm[2]);
-            }
+            for (i = 0; i < 3; i++)
+                n[i] += w[k] * (inv[4 * i] * nrm[0] + inv[4 * i + 1] * nrm[1]
+                                + inv[4 * i + 2] * nrm[2]);
+        }
     }
     return 1;
 }
@@ -2207,19 +2231,17 @@ static int lit_color(uint32_t index, int back, float out[4])
     uint32_t mask = s_reg[0x03BC / 4], colmat = s_reg[0x0298 / 4] >> (back ? 8 : 0), from;
     int i, have_vc;
 
-    if (!s_reg[0x0314 / 4] || !s_gpu.attr[2].size)
+    /* Lit whenever lighting is on, a normal array or not (ffp_normal()). */
+    if (!s_reg[0x0314 / 4])
         return 0;
-    /* ponytail: likely wrong: skinned without a normal array, the vertex is
-     * lit with a zero normal where an unskinned one keeps its colour;
-     * waiting for a title that shows it. */
     if (skin_matrices()) {
         if (!skinned_eye(index, pos, n))
             return 0;
         memcpy(e, pos, sizeof e);
     } else {
-        if (!fetch_attr(&s_gpu.attr[0], index, pos)
-         || !fetch_attr(&s_gpu.attr[2], index, nrm))
+        if (!fetch_attr(&s_gpu.attr[0], index, pos))
             return 0;
+        ffp_normal(index, nrm);
         for (i = 0; i < 3; i++) {
             e[i] = mv[4 * i] * pos[0] + mv[4 * i + 1] * pos[1]
                  + mv[4 * i + 2] * pos[2] + mv[4 * i + 3];
@@ -2402,10 +2424,10 @@ static float ffp_fog(uint32_t index, const float eye[4])
         fetch_attr(&s_gpu.attr[5], index, a);
         return a[0];
     default:
-        /* ponytail: likely wrong: fetch_attr() sets a[3] to 1 without a
-         * specular array, not the 0 meant here; waiting for a title that
-         * shows which is right. */
-        a[3] = 0.0f;
+        /* Without a specular array, the current specular alpha (gpu lab
+         * v15, light.spec.noarray). */
+        if (!s_gpu.attr[4].size)
+            return s_gpu.imm_attr[4][3];
         fetch_attr(&s_gpu.attr[4], index, a);
         return a[3];
     }
@@ -2466,8 +2488,16 @@ static int ffp_vertex(uint32_t index, Nv2aVshOutput *out)
         out->fog[0] = ffp_fog(index, eye);
     }
 
-    if (!lit_color(index, 0, c) && !fetch_attr(color_attr(), index, c))
-        c[0] = c[1] = c[2] = c[3] = 1.0f;
+    if (!lit_color(index, 0, c)) {
+        const VertexAttr *ca = color_attr();
+
+        /* Without a colour array, the current colour (gpu lab v21,
+         * colour.ffp.*); an array that cannot be read, white. */
+        if (!ca->size)
+            memcpy(c, s_gpu.imm_attr[ca - s_gpu.attr], 4 * sizeof *c);
+        else if (!fetch_attr(ca, index, c))
+            c[0] = c[1] = c[2] = c[3] = 1.0f;
+    }
     for (i = 0; i < 4; i++)
         out->d0[i] = c[i] < 0.0f ? 0.0f : c[i] > 1.0f ? 1.0f : c[i];
     /* Unlit, a back face is black. */
@@ -4701,6 +4731,7 @@ static void draw_inline_array(void)
 
     s_gpu.inline_active = 1;
     draw_primitive();
+    keep_last_normal();
     s_gpu.inline_active = 0;
 
 out:
@@ -4793,6 +4824,11 @@ static int imm_vertex_method(uint32_t method, uint32_t param)
     float *a;
     v.u = param;
 
+    if (method >= NV097_SET_NORMAL3F && method < NV097_SET_NORMAL3F + 12) {
+        s_gpu.imm_attr[2][(method - NV097_SET_NORMAL3F) / 4] = v.f;
+        s_gpu.imm_used |= 1u << 2;
+        return 1;
+    }
     if (method >= NV097_SET_VERTEX4F && method < NV097_SET_VERTEX4F + 16) {
         c = (method - NV097_SET_VERTEX4F) / 4;
         s_gpu.imm_attr[0][c] = v.f;
@@ -5555,8 +5591,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                 draw_immediate();
             else if (s_gpu.inline_count)
                 draw_inline_array();
-            else
+            else {
                 draw_primitive();
+                keep_last_normal();
+            }
             s_gpu.prim = 0;
             s_gpu.inline_count = 0;
             s_gpu.imm_count = 0;

@@ -134,6 +134,8 @@ static void setup(void)
     surface(0x01000000u + COLOR_AT, W, H, W * 4);
     for (i = 0; i < 16; i++)
         method_float(0x0680 + 4 * i, identity[i]);
+    for (i = 0; i < 4; i++)                          /* no colour array: this colour */
+        method_float(0x1A30 + 4 * i, 1.0f);
     method(0x1E94, 0);
     method(0x1720, 0x01000000u + POS_AT);
     method(0x1760, 2 | (4 << 4) | (16 << 8));

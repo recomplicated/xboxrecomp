@@ -154,6 +154,13 @@ one field at a time. Normals go through the model-view matrix itself rather than
 the inverse transpose (exact for rotations and uniform scale); there is no
 specular, no spot cone, no back-face colour and no skinning.
 
+A vertex is lit whenever lighting is on, with or without a normal array.
+Without one the normal is attribute 2's current value, as `SET_VERTEX_DATA*`
+or `SET_NORMAL3F` left it, and an array draw leaves its last vertex's normal
+as that value. This is measured on a console (the GPU lab title, v17-v18:
+arrays, inline arrays, immediate mode and skinned draws alike); the carry was
+measured for the normal only.
+
 ### Normals facing away
 
 Some meshes store normals that face away from the camera, and that is

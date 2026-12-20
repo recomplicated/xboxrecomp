@@ -8,7 +8,7 @@
 // 0x0440-0x07BF; 1 the rest it needs (reg() says which); 2 the constants;
 // 3 which attributes have arrays; 4-5 the anti-aliasing scale; 6 the
 // attribute read as the diffuse colour, the one read as texture coordinate 0
-// << 8, RECOMP_FFP_FLIP_NORMALS << 16, attribute 2 has a size << 17.
+// << 8, RECOMP_FFP_FLIP_NORMALS << 16.
 #version 460
 #include "draw.glsl"
 #include "vertex.glsl"
@@ -41,6 +41,8 @@ uint misc() { return words[push.vertex + 6u]; }
 bool has(uint a) { return (words[push.vertex + 3u] >> a & 1u) != 0u; }
 // fetch_attr(): absent, 0 0 0 1.
 vec4 attr(uint a) { return has(a) ? fetch(a) : vec4(0.0, 0.0, 0.0, 1.0); }
+// ffp_normal(): the array's normal, or with none the current one.
+vec3 normal() { return fetch(2u).xyz; }
 
 // M times v, M's rows at a, a + 16 ...
 vec4 times(uint a, vec4 v)
@@ -66,7 +68,8 @@ void skinned(vec4 pos, out vec4 e, out vec3 n)
 {
     uint mode = reg(0x0328u);
     int mats = skin();
-    vec4 wt = attr(1u), nrm = attr(2u);
+    vec4 wt = attr(1u);
+    vec3 nrm = normal();
     float left = 1.0;
 
     e = vec4(0.0);
@@ -76,8 +79,7 @@ void skinned(vec4 pos, out vec4 e, out vec3 n)
 
         left -= w;
         e += w * times(0x0480u + 64u * uint(k), pos);
-        if (has(2u))
-            n += w * times3(0x0580u + 64u * uint(k), nrm.xyz);
+        n += w * times3(0x0580u + 64u * uint(k), nrm);
     }
 }
 
@@ -92,16 +94,16 @@ bool lit(bool back, vec4 pos, vec4 eye, vec3 skin_n, out vec4 o)
     float len;
 
     o = vec4(0.0);
-    if (reg(0x0314u) == 0u || (misc() >> 17 & 1u) == 0u)
+    if (reg(0x0314u) == 0u)
         return false;
-    if (skin() != 0) {                  // as lit_color(), likely wrong there too
+    if (skin() != 0) {
         e = eye.xyz;
         n = skin_n;
     } else {
-        if (!has(0u) || !has(2u))
+        if (!has(0u))
             return false;
         e = times3(0x0480u, pos.xyz) + vec3(regf(0x048Cu), regf(0x049Cu), regf(0x04ACu));
-        n = times3(0x0480u, attr(2u).xyz);
+        n = times3(0x0480u, normal());
     }
     len = length(n);
     if (len > 1e-8)
@@ -204,8 +206,8 @@ float fog_distance(vec4 eye)
         return reg(0x02A0u) == 3u ? abs(d) : d;
     case 6u:
         return attr(5u).x;
-    default:                            // as ffp_fog(), likely wrong there too
-        return attr(4u).w;
+    default:                            // with no array, the current alpha
+        return fetch(4u).w;
     }
 }
 
@@ -234,7 +236,7 @@ void main()
         fog = fog_distance(skinned_on ? eye : times(0x0480u, pos));
 
     if (!lit(false, pos, eye, n, d0))
-        d0 = has(misc() & 0xFFu) ? attr(misc() & 0xFFu) : vec4(1.0);
+        d0 = fetch(misc() & 0xFFu);                         // no array: the current colour
     d0 = clamp(d0, 0.0, 1.0);
     if (reg(0x17C4u) == 0u || !lit(true, pos, eye, n, b0))
         b0 = vec4(0.0, 0.0, 0.0, 1.0);
