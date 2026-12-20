@@ -7,6 +7,7 @@ set(CMAKE_C_STANDARD 11)
 set(NV2A_REPLAY_KERNEL ${CMAKE_CURRENT_SOURCE_DIR}/../../src/kernel)
 add_executable(nv2a-replay main.c runtime.c capture.c play.c picture.c watch.c
     ${NV2A_REPLAY_KERNEL}/nv2a_pb_exec.c
+    ${NV2A_REPLAY_KERNEL}/nv2a_pb_scan.c
     ${NV2A_REPLAY_KERNEL}/nv2a_vsh_interp.c
     ${NV2A_REPLAY_KERNEL}/nv2a_combiner.c
     ${NV2A_REPLAY_KERNEL}/nv2a_perf.c)

@@ -21,6 +21,7 @@
 #include <stdlib.h>
 
 #include "guest_guard.h"
+#include "nv2a_capture.h"
 
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 
@@ -286,6 +287,59 @@ extern volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset);
 #define NV2A_USER_DMA_GET 0x800044u
 static uint32_t s_pub = 0xFFFFFFFFu;
 
+/* A frame capture's view of the walk (nv2a_pb_walk_capture): where it stands
+ * when the capture starts, every word it reads with its address, and the PUT
+ * of each walk. */
+static const Nv2aPbWalkHooks *s_ring;
+static int s_ring_fresh;                  /* the state is still to be given */
+
+void nv2a_pb_walk_capture(const Nv2aPbWalkHooks *hooks)
+{
+    s_ring = hooks;
+    s_ring_fresh = hooks != NULL;
+}
+
+void nv2a_pb_walk_state(Nv2aPbWalkState *st)
+{
+    st->get = s_get;
+    st->ret = s_ret;
+    st->in_call = (uint32_t)s_in_call;
+    st->pend_left = s_pend_left;
+    st->pend_i = s_pend_i;
+    st->pend_method = s_pend_method;
+    st->pend_subch = s_pend_subch;
+    st->pend_noninc = (uint32_t)s_pend_noninc;
+}
+
+void nv2a_pb_walk_set_state(const Nv2aPbWalkState *st)
+{
+    volatile uint32_t *get_reg = xbox_Nv2aRegPtr(NV2A_USER_DMA_GET);
+
+    s_get = st->get;
+    s_ret = st->ret;
+    s_in_call = (int)st->in_call;
+    s_pend_left = st->pend_left;
+    s_pend_i = st->pend_i;
+    s_pend_method = st->pend_method;
+    s_pend_subch = st->pend_subch;
+    s_pend_noninc = (int)st->pend_noninc;
+    s_pub = s_get;
+    if (get_reg)
+        *get_reg = s_get;
+}
+
+/* Between two words: the state first, once. */
+static void ring_between(void)
+{
+    if (s_ring_fresh) {
+        Nv2aPbWalkState st;
+
+        nv2a_pb_walk_state(&st);
+        s_ring_fresh = 0;
+        s_ring->state(&st);
+    }
+}
+
 /* The title moved GET itself: XDK D3D resets the ring by writing DMA_PUT and
  * DMA_GET together (CDevice::KickOff's restart path). Walking on from the old
  * position would read whatever lies between as commands. The first walk starts
@@ -324,10 +378,14 @@ static void pb_consume(const uint8_t *mem, uint32_t put, uint32_t *words)
         const uint32_t *p = (const uint32_t *)(mem + (0x80000000u | s_get));
         uint32_t param = *p, end = put > s_get && put < PB_RAM_BYTES ? put : PB_RAM_BYTES;
         uint32_t room = (end - s_get) / 4;
-        uint32_t n = exec_run(s_pend_subch, m, s_pend_noninc, p,
-                              s_pend_left < room ? s_pend_left : room);
+        uint32_t n;
 
+        if (s_ring)
+            ring_between();
+        n = exec_run(s_pend_subch, m, s_pend_noninc, p, s_pend_left < room ? s_pend_left : room);
         if (n) {
+            if (s_ring)
+                s_ring->words(s_get, p, n);
             s_get = (s_get + 4 * n) & PB_PHYS_MASK;
             s_pend_i += n;
             s_pend_left -= n;
@@ -339,6 +397,8 @@ static void pb_consume(const uint8_t *mem, uint32_t put, uint32_t *words)
         /* Same walk, two consumers: the survey counts, the executor
          * acts. Keeping them on one decode means they can never
          * disagree about what the stream said. */
+        if (s_ring)
+            s_ring->words(s_get, p, 1);
         if (s_exec_enabled)
             exec_word(s_pend_subch, m, param);
         s_get = (s_get + 4) & PB_PHYS_MASK;
@@ -401,6 +461,10 @@ void nv2a_pb_scan(uint32_t put_phys)
             break;
         }
         w = *(const uint32_t *)(mem + (0x80000000u | s_get));
+        if (s_ring) {
+            ring_between();
+            s_ring->words(s_get, &w, 1);
+        }
         s_hist[s_hist_n % PB_HIST].at = at;
         s_hist[s_hist_n % PB_HIST].w = w;
         s_hist_n++;
@@ -491,4 +555,6 @@ void nv2a_pb_scan(uint32_t put_phys)
     s_tot_unknown += unknown;
     s_tot_jumps += jumps;
     s_tot_walks++;
+    if (s_ring && !s_ring_fresh)
+        s_ring->put(put);
 }

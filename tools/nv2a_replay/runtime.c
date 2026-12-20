@@ -115,6 +115,24 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
     return s_regs && offset + 4 <= REG_BYTES ? &s_regs[offset / 4] : NULL;
 }
 
+/* The walk's (nv2a_pb_scan.c) answers to the title, between its words. The
+ * kickoff's flush bit is read as the game reads it; the title's thread, which
+ * shares that word in the game, is not here. */
+void xbox_Nv2aAckKickoff(void)
+{
+    static volatile uint32_t flush;
+
+    if (flush & 0x00010000u)
+        flush &= ~0x00010000u;
+}
+
+void xbox_Nv2aAckBusyBits(void) {}
+
+#if !defined(XBOXRECOMP_NV2A_VK)        /* else guest_guard.c's */
+volatile long g_guest_guard_waiting;
+void guest_guard_poll(void) {}
+#endif
+
 void replay_regs(uint32_t offset, const uint8_t *from, uint32_t bytes)
 {
     if (!s_regs)

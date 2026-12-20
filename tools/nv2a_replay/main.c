@@ -161,9 +161,13 @@ static int take_mem(Options *o, char **v)
     return 1;
 }
 
+static int take_words(Options *o, char **v) { (void)o; (void)v; g_play_words = 1; return 1; }
+
+/* --skip and --watch count draws by their words: those are played one by one. */
 static int take_skip(Options *o, char **v)
 {
     (void)o;
+    g_play_words = 1;
     if (play_skip(v[0]))
         return 1;
     fprintf(stderr, "--skip: frame:first[-last],... (64 at most), not %s\n", v[0]);
@@ -173,6 +177,7 @@ static int take_skip(Options *o, char **v)
 static int take_watch(Options *o, char **v)
 {
     (void)o;
+    g_play_words = 1;
     if (watch_region_arg(v[0]))
         return 1;
     fprintf(stderr, "--watch: x,y,w,h or x,y,w,h,hex va, inside 4096 x 4096, not %s\n", v[0]);
@@ -211,6 +216,10 @@ static const struct {
     { "--raw", 1, take_raw, "F", "the last frame's pixels from guest memory, raw" },
     { "--expect", 1, take_expect, "F", "fails if a pixel differs from that --raw file" },
     { "--mem", 3, take_mem, "VA BYTES F", "guest memory at VA (hex) after the last pass" },
+    { "--words", 0, take_words, "",
+      "the executed commands one by one, not the pushbuffer\n"
+      "through the game's walk (captures since the walk was\n"
+      "saved; --skip and --watch imply it)" },
     { "--skip", 1, take_skip, "F:A[-B],...",
       "leave out draws A to B of frame F ('*': every\n"
       "frame); 64 at most" },
@@ -411,7 +420,10 @@ int main(int argc, char **argv)
     printf("%s: best %.2f ms, ", o.mode, best);
     if (o.repeat > 2)
         printf("mean %.2f ms, ", sum / (o.repeat - 2));
-    printf("%u words, %u flips", words, g_flips);
+    printf("%u words%s, %u flips", words,
+           capture_walked() && !g_play_words ? " walked" : "", g_flips);
+    if (g_walk_splits)
+        printf(", %u walks cut short for memory saved in them", g_walk_splits);
     if (g_batches)
         printf(", %u batches, %u vertices", g_batches, g_vertices);
     printf("\n");

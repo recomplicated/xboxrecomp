@@ -14,6 +14,17 @@ and one in how many. `RECOMP_FRAME_CAPTURE=<path>` turns it on from the
 start ([environment variables](../runtime/environment-variables.md)).
 A capture is game data: keep it out of every repository.
 
+A capture holds the commands twice: as the executor ran them, and as the
+pushbuffer walk read them from the ring, with each word's address, the
+walk's position when the capture started and the PUT of each walk. The
+replay puts the ring's words back and runs the game's own walk
+(`nv2a_pb_scan.c`) up to each PUT, so a pass times what the game's GPU
+thread does: packets, jumps and runs as the title sent them. Memory saved
+in the middle of a walk that changes what the walk saved earlier stops the
+walk at the word under way first; the summary counts those as "walks cut
+short". `--words` plays the executed commands one by one instead, as for
+captures made before the ring was saved; `--skip` and `--watch` imply it.
+
 ## Building
 
 Build the replay from the toolkit commit the game was built with: the
@@ -40,6 +51,7 @@ cmake --build build-replay --config Release --target nv2a-replay
 | `--mem VA BYTES F` | guest memory at `VA` (hex) after the last pass: a target the frame drew into and sampled |
 | `--skip F:A[-B],...` | leaves out draws A to B of frame F (`*`: every frame), up to 64 ranges; may be given again |
 | `--watch X,Y,W,H[,VA]` with `--watch-frames N,...` | which draws made each pixel of the region, in up to 16 frames |
+| `--words` | the executed commands one by one, not the ring through the game's walk |
 
 Frames count flips from 0, draws count `SET_BEGIN_END` from 0 in each
 frame: `--frames`, `--skip` and `--watch` use the same numbers. With

@@ -579,10 +579,30 @@ static void save_state(void)
     put(NV2A_CAPTURE_STATE_END);
 }
 
+/* The pushbuffer as the walk reads it, for the replay to walk again. */
+static void on_walk_state(const Nv2aPbWalkState *st)
+{
+    put(NV2A_CAPTURE_WALK_STATE);
+    fwrite(st, sizeof *st, 1, s_file);
+}
+
+static void on_walk_words(uint32_t at, const uint32_t *p, uint32_t n)
+{
+    put(NV2A_CAPTURE_RING);
+    put(at);
+    put(n);
+    fwrite(p, 4, n, s_file);
+}
+
+static void on_walk_put(uint32_t to) { put(NV2A_CAPTURE_PUT); put(to); }
+
+static const Nv2aPbWalkHooks s_walk_hooks = { on_walk_state, on_walk_words, on_walk_put };
+
 static void finish(void)
 {
     long bytes;
 
+    nv2a_pb_walk_capture(NULL);
     flush_word();
     bytes = ftell(s_file);
     fclose(s_file);
@@ -611,6 +631,7 @@ static void resume(void)
     save_objects();
     save_state();
     s_left = 1;
+    nv2a_pb_walk_capture(&s_walk_hooks);
 }
 
 static int taken(const char *what);
@@ -640,6 +661,7 @@ static void on_flip(void)
         } else if (s_left) {
             flush_word();
             s_left = 0;
+            nv2a_pb_walk_capture(NULL);
         }
         fflush(s_file);         /* a capture cut short keeps its whole frames */
         return;
@@ -701,6 +723,7 @@ static void start(void)
     s_step = s_every;
     s_at = 0;
     s_left = 1;
+    nv2a_pb_walk_capture(&s_walk_hooks);
     snprintf(s_name[s_named == 1 ? 0 : 1], sizeof s_name[0], "%s", name);
     s_named = s_named == 1 ? 0 : 1;     /* the other one: the menu may be reading this */
     s_busy = 1;

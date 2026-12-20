@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "../../src/video/host_window.h"   /* HostFrame */
+#include "../../src/kernel/nv2a_capture.h"  /* Nv2aPbWalkHooks */
 
 #ifndef NV2A_STUBS_MEM
 #define NV2A_STUBS_MEM s_mem
@@ -51,6 +52,9 @@ int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data;
 void xbox_Nv2aPgraphTrapWait(void) { }
 void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param) { (void)method; (void)param; }
 int xbox_Nv2aFlipStall(void) { return 0; }
+
+/* No pushbuffer walk: nv2a_capture.c has none to follow. */
+void nv2a_pb_walk_capture(const Nv2aPbWalkHooks *hooks) { (void)hooks; }
 
 /* No device registers. */
 #ifndef NV2A_STUBS_OWN_REGS

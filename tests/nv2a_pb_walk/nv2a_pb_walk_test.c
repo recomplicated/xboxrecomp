@@ -18,6 +18,8 @@
 #include <sys/mman.h>
 #endif
 
+#include "nv2a_capture.h"
+
 #define MEM_BYTES 0x10000u
 #define RAM_BYTES 0x04000000u               /* the window: 64 MB */
 #define PAGE      0x1000u
@@ -82,8 +84,6 @@ void xbox_Nv2aAckKickoff(void) {}
 volatile long g_guest_guard_waiting;
 void guest_guard_poll(void) {}
 
-void nv2a_pb_scan(uint32_t put_phys);
-
 static int s_fail;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); s_fail = 1; } } while (0)
 
@@ -121,6 +121,34 @@ static void expect(int i, uint32_t method, uint32_t param)
 {
     CHECK(i < s_n && s_seen[i].method == method && s_seen[i].param == param);
 }
+
+/* A frame capture's view of the walk: where it stands, each word it reads
+ * with its address, each walk's PUT. */
+static Nv2aPbWalkState s_ring_state;
+static int s_ring_states, s_ring_n, s_ring_put_n;
+static struct { uint32_t at, w; } s_ring_words[64];
+static uint32_t s_ring_puts[4];
+
+static void ring_state(const Nv2aPbWalkState *st)
+{
+    s_ring_state = *st;
+    s_ring_states++;
+}
+static void ring_words(uint32_t at, const uint32_t *p, uint32_t n)
+{
+    uint32_t i;
+
+    for (i = 0; i < n && s_ring_n < 64; i++, s_ring_n++) {
+        s_ring_words[s_ring_n].at = at + 4 * i;
+        s_ring_words[s_ring_n].w = p[i];
+    }
+}
+static void ring_put(uint32_t put)
+{
+    if (s_ring_put_n < 4)
+        s_ring_puts[s_ring_put_n++] = put;
+}
+static const Nv2aPbWalkHooks s_ring_hooks = { ring_state, ring_words, ring_put };
 
 /* The title writes DMA_GET between walks: the walk sees it in the register
  * when it next starts. */
@@ -358,6 +386,61 @@ int main(void)
         expect(n0, 0x0720, 81);
         expect(n0 + 1, 0x0724, 82);
         CHECK(s_get_reg == 0x608);
+    }
+
+    /* A capture of the walk, from the middle of a method's parameters on:
+     * the words it read, put back alone at their addresses, walked again from
+     * the state it gave, are the same commands, CALL and run included. */
+    {
+        int n0, i;
+        uint32_t seen[8][2], runs, sum;
+
+        title_sets_get(0x2000);
+        put(0x2000, hdr(3, 0, 0x0800)); put(0x2004, 91);
+        put(0x2008, 92); put(0x200C, 93);
+        put(0x2010, 0x2100u | 2u);                         /* CALL 0x2100 */
+        put(0x2014, hdr(1, 0, 0x0810)); put(0x2018, 95);
+        put(0x2100, 0x40000000u | hdr(3, 0, 0x1800));
+        put(0x2104, 7); put(0x2108, 8); put(0x210C, 9);
+        put(0x2110, hdr(1, 0, 0x080C)); put(0x2114, 94);
+        put(0x2118, 0x00020000u);                          /* RETURN */
+        nv2a_pb_scan(0x2008);                              /* PUT after its first */
+        n0 = s_n;
+        runs = s_run_words;
+        sum = s_run_sum;
+        nv2a_pb_walk_capture(&s_ring_hooks);
+        nv2a_pb_scan(0x2010);
+        nv2a_pb_scan(0x201C);
+        nv2a_pb_walk_capture(NULL);
+        CHECK(s_n == n0 + 4 && s_run_words == runs + 3);
+        sum = s_run_sum - sum;                             /* the run's words */
+        expect(n0, 0x0804, 92);
+        expect(n0 + 2, 0x080C, 94);
+        expect(n0 + 3, 0x0810, 95);
+        for (i = 0; i < 4; i++) {
+            seen[i][0] = s_seen[n0 + i].method;
+            seen[i][1] = s_seen[n0 + i].param;
+        }
+        CHECK(s_ring_states == 1 && s_ring_state.get == 0x2008
+              && s_ring_state.pend_left == 2 && s_ring_state.pend_method == 0x0800);
+        CHECK(s_ring_n == 12 && s_ring_words[0].at == 0x2008 && s_ring_words[2].at == 0x2010);
+        CHECK(s_ring_put_n == 2 && s_ring_puts[0] == 0x2010 && s_ring_puts[1] == 0x201C);
+
+        memset(s_mem + 0x2000, 0, 0x200);
+        for (i = 0; i < s_ring_n; i++)
+            put(s_ring_words[i].at, s_ring_words[i].w);
+        title_sets_get(0x1F00);                            /* set_state writes it */
+        nv2a_pb_walk_set_state(&s_ring_state);
+        CHECK(s_get_reg == 0x2008);
+        s_n = n0;
+        s_run_words = runs;
+        s_run_sum = 0;
+        for (i = 0; i < s_ring_put_n; i++)
+            nv2a_pb_scan(s_ring_puts[i]);
+        CHECK(s_n == n0 + 4 && s_run_words == runs + 3 && s_run_sum == sum);
+        for (i = 0; i < 4 && i < s_n - n0; i++)
+            CHECK(s_seen[n0 + i].method == seen[i][0] && s_seen[n0 + i].param == seen[i][1]);
+        CHECK(s_get_reg == 0x201C);
     }
 
     /* The window's top, with the page past it faulting. */

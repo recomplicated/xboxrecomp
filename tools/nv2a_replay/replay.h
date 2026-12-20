@@ -40,6 +40,8 @@ const uint8_t *capture_at(size_t at);
 /* The words from `at` on that are for `method`, at most `most`, as the
  * walker finds them; *next: the record after them. */
 uint32_t capture_run(size_t at, uint32_t method, uint32_t *p, uint32_t most, size_t *next);
+/* Whether the file has the pushbuffer as the walk read it (RING records). */
+int capture_walked(void);
 /* A DMA offset as it was when the frame was captured. */
 int capture_resolve(uint32_t pa, uint32_t *va);
 /* The largest clip sent by method 0x0200 (across) or 0x0204 (down). */
@@ -62,6 +64,11 @@ extern uint32_t g_batches, g_vertices;  /* walk and transform */
 int play_skip(const char *list);
 /* walk: the executor stops at batches; transform: and transforms them. */
 void play_take_batches(int transform);
+/* Captures with the pushbuffer as walked are played through the game's walk,
+ * unless g_play_words: then their executed words, one by one, as older ones.
+ * g_walk_splits: walks cut short to keep memory in order (play.c). */
+extern int g_play_words;
+extern uint32_t g_walk_splits;
 /* One pass. Returns the milliseconds its commands took, the ones that only
  * set the state up excluded (at the start, and after each gap where frames
  * were left out), and frame_shown's time too. */

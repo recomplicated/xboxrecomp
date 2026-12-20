@@ -44,6 +44,30 @@ typedef struct {
 /* NULL: no hooks. Before the title submits work. */
 void nv2a_pb_exec_set_capture(const Nv2aCaptureHooks *hooks);
 
+/* Where the pushbuffer walk (nv2a_pb_scan.c) stands: its GET, a CALL's return,
+ * and the method whose parameters it is in the middle of. */
+typedef struct {
+    uint32_t get, ret, in_call;
+    uint32_t pend_left, pend_i, pend_method, pend_subch, pend_noninc;
+} Nv2aPbWalkState;
+
+/* The walk as a capture sees it, all on the walk's thread: where it stands,
+ * once, before the first word after the hooks are set; every word it reads,
+ * with its physical address, before it is executed (a run of one method's
+ * words: after); and the PUT each walk went to. */
+typedef struct {
+    void (*state)(const Nv2aPbWalkState *st);
+    void (*words)(uint32_t at, const uint32_t *p, uint32_t n);
+    void (*put)(uint32_t put);
+} Nv2aPbWalkHooks;
+
+/* NULL: none. */
+void nv2a_pb_walk_capture(const Nv2aPbWalkHooks *hooks);
+void nv2a_pb_walk_state(Nv2aPbWalkState *st);
+/* The replay's: the walk goes on from `st`; DMA_GET is set to its GET. */
+void nv2a_pb_walk_set_state(const Nv2aPbWalkState *st);
+void nv2a_pb_scan(uint32_t put_phys);
+
 /* Installs the hooks, which follow the title's state from the start; capture
  * is on if RECOMP_FRAME_CAPTURE is set, and then with <path>.boot there,
  * captures from the first command on (the frames after a self-relaunch). */
@@ -78,9 +102,16 @@ enum {
                                  * looked up in */
     NV2A_CAPTURE_STATE_BEGIN,   /* frames were left out: up to the next
                                  * STATE_END, the state the next one starts from */
-    NV2A_CAPTURE_PAGE           /* DMA offset of a 4 KB page, guest address of
+    NV2A_CAPTURE_PAGE,          /* DMA offset of a 4 KB page, guest address of
                                  * its first byte: every offset in the page
                                  * not given a RESOLVE of its own */
+    /* The pushbuffer as the walk read it, from captures that have them: the
+     * replay walks it as the title gave it, and the frame's WORDs (the same
+     * commands as executed) are not played. */
+    NV2A_CAPTURE_WALK_STATE,    /* Nv2aPbWalkState's 8 words: where the walk
+                                 * starts from */
+    NV2A_CAPTURE_RING,          /* physical address, count, then the words */
+    NV2A_CAPTURE_PUT            /* a walk's PUT: it walks up to there */
 };
 
 #ifdef __cplusplus

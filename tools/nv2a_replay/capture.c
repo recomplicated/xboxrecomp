@@ -25,6 +25,10 @@ uint32_t capture_u32(size_t at)
 
 const uint8_t *capture_at(size_t at) { return s_file + at; }
 
+static int s_walked;                    /* the file has the pushbuffer as walked */
+
+int capture_walked(void) { return s_walked; }
+
 uint32_t capture_record(size_t at, size_t *next)
 {
     uint32_t type;
@@ -38,6 +42,13 @@ uint32_t capture_record(size_t at, size_t *next)
     case NV2A_CAPTURE_PAGE:      *next = at + 12; break;
     case NV2A_CAPTURE_STATE_END:
     case NV2A_CAPTURE_STATE_BEGIN: *next = at + 4; break;
+    case NV2A_CAPTURE_WALK_STATE:  *next = at + 4 + sizeof(Nv2aPbWalkState); break;
+    case NV2A_CAPTURE_PUT:       *next = at + 8; break;
+    case NV2A_CAPTURE_RING:
+        if (at + 12 > s_size)
+            return 0;
+        *next = at + 12 + 4 * (size_t)capture_u32(at + 8);
+        break;
     case NV2A_CAPTURE_MEM:
     case NV2A_CAPTURE_REGS:
         if (at + 12 > s_size)
@@ -77,6 +88,7 @@ int capture_load(const char *path)
     for (at = CAPTURE_FIRST; (type = capture_record(at, &next)) != 0; at = next) {
         s_res_count += type == NV2A_CAPTURE_RESOLVE;
         s_page_count += type == NV2A_CAPTURE_PAGE;
+        s_walked |= type == NV2A_CAPTURE_WALK_STATE;
     }
     s_res = malloc((s_res_count + 1) * sizeof *s_res);
     s_page = malloc((s_page_count + 1) * sizeof *s_page);
