@@ -63,6 +63,7 @@ static struct {
     uint32_t program0[4];
     float c5[4];
     float inline0[4];
+    float inline24[24];                 /* the first 96 bytes */
     int transformed;
     Nv2aVshOutput out[4];
     float from[4][4];
@@ -91,6 +92,9 @@ static void on_draw(const Nv2aRawBatch *b)
     memcpy(s_got.c5, b->constants[5], sizeof s_got.c5);
     if (b->inline_data && b->inline_bytes >= sizeof s_got.inline0)
         memcpy(s_got.inline0, b->inline_data, sizeof s_got.inline0);
+    if (b->inline_data)
+        memcpy(s_got.inline24, b->inline_data,
+               b->inline_bytes < sizeof s_got.inline24 ? b->inline_bytes : sizeof s_got.inline24);
     s_got.transformed = nv2a_batch_transform(0, n, s_got.out);
     CHECK(!nv2a_batch_transform(b->index_count, 1, s_got.out));   /* past the end */
     CHECK(!nv2a_batch_positions(b->index_count, 1, s_got.from));
@@ -341,8 +345,29 @@ static void test_inline_and_immediate(void)
     method(0x17FC, 0);
     CHECK(s_got.draws == before + 2 && s_got.b.prim == 2);
     CHECK(s_got.b.index_count == 2 && s_got.b.inline_data != NULL);
-    CHECK(s_got.attrs[3].size == 4 && s_got.attrs[3].offset == 48);
-    CHECK(near(s_got.attrs[3].current[0], 0.5f));
+    /* Each vertex carries what was written since BEGIN, and the normal; the
+     * diffuse, set before, is one value for the batch. */
+    CHECK(s_got.attrs[0].size == 4 && s_got.attrs[0].stride == 32);
+    CHECK(s_got.attrs[2].size == 4 && s_got.attrs[2].offset == 16);
+    CHECK(s_got.attrs[3].size == 0 && near(s_got.attrs[3].current[0], 0.5f));
+    CHECK(s_got.b.inline_bytes == 64 && near(s_got.inline24[8 + 1], 2.0f));
+
+    /* The diffuse written after the first vertex: that one keeps the value
+     * it was made with. */
+    method(0x17FC, 2);
+    for (k = 0; k < 4; k++)
+        method_float(0x1518 + 4 * k, (float)k);
+    for (k = 0; k < 4; k++)
+        method_float(0x1A00 + 16 * 3 + 4 * k, 0.75f);
+    for (k = 0; k < 4; k++)
+        method_float(0x1518 + 4 * k, (float)(1 + k));
+    method(0x17FC, 0);
+    CHECK(s_got.draws == before + 3 && s_got.b.index_count == 2);
+    CHECK(s_got.attrs[0].stride == 48 && s_got.attrs[3].size == 4);
+    CHECK(s_got.attrs[3].offset == 32 && s_got.b.inline_bytes == 96);
+    CHECK(near(s_got.inline24[1], 1.0f) && near(s_got.inline24[8], 0.5f));
+    CHECK(near(s_got.inline24[12 + 1], 2.0f) && near(s_got.inline24[12 + 8], 0.75f));
+    CHECK(s_got.transformed);
     /* The title's own arrays are back. */
     draw_arrays(5, 0, 3);
     CHECK(s_got.attrs[0].offset == 0x2000 && s_got.b.inline_data == NULL);

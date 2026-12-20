@@ -242,11 +242,6 @@ static int surface_write_refused(uint32_t base, uint32_t bytes, const char *what
 #define NV097_SET_NORMAL3F                0x1530   /* +0..0x08, attribute 2's x, y, z */
 #define NV097_SET_VERTEX_DATA4S_M         0x1980   /* + attr*8,  4 x s16 */
 
-/* One immediate vertex, as this file packs it for the shared draw path:
- * position float4, diffuse D3DCOLOR, texcoord0 float2. */
-/* An immediate-mode vertex: all 16 attributes as float4. */
-#define IMM_VERTEX_DWORDS (NV_VERTEX_ATTRS * 4)
-
 #define NV097_CLEAR_COLOR_MASK            0xF0   /* R,G,B,A bits */
 
 /* One vertex attribute stream, as the title describes it. Attribute 0 is
@@ -300,6 +295,10 @@ static struct {
      * methods leave it. Writing attribute 0 (position) emits a vertex. */
     float      imm_attr[NV_VERTEX_ATTRS][4];
     uint16_t   imm_used;                /* attributes written since BEGIN */
+    uint16_t   imm_lay;                 /* those each vertex carries (imm_emit_vertex) */
+    uint32_t   imm_stride;              /* its dwords */
+    int        imm_compact;             /* only those, not all 16 */
+    int        imm_drawing;             /* draw_immediate's batch is handed over */
     uint32_t   imm_count;
     int        inline_active;
     int        batch_cut;               /* this batch ran into a limit above */
@@ -588,6 +587,10 @@ static int fetch_attr(const VertexAttr *a, uint32_t index, float out[4])
 
     out[0] = out[1] = out[2] = 0.0f;
     out[3] = 1.0f;
+    if (!a->size && s_gpu.imm_drawing && a >= s_gpu.attr && a < s_gpu.attr + NV_VERTEX_ATTRS) {
+        memcpy(out, s_gpu.imm_attr[a - s_gpu.attr], 16);    /* not laid out: alike */
+        return 1;
+    }
     if (!a->size || !a->stride)
         return 0;
     if (s_gpu.inline_active) {
@@ -4767,7 +4770,7 @@ out:
 static void draw_immediate(void)
 {
     VertexAttr saved[NV_VERTEX_ATTRS];
-    uint32_t i;
+    uint32_t i, at;
 
     if (!s_gpu.imm_count)
         return;
@@ -4776,14 +4779,18 @@ static void draw_immediate(void)
     memset(s_gpu.attr, 0, sizeof s_gpu.attr);
     /* Offsets are byte offsets into inline_buf here, not guest addresses --
      * fetch_attr reads them that way while inline_active is set, which is
-     * also why 0 is a legal offset for position. Every attribute is a float4;
-     * the ones the batch never set carry their standing values, as on the
-     * GPU. */
-    for (i = 0; i < NV_VERTEX_ATTRS; i++) {
+     * also why 0 is a legal offset for position. Every attribute a vertex
+     * carries is a float4, in attribute order; the others (imm_compact) have
+     * no size, so the back end takes their current value, which no vertex of
+     * the batch changed. */
+    for (i = 0, at = 0; i < NV_VERTEX_ATTRS; i++) {
+        if (!(s_gpu.imm_lay >> i & 1))
+            continue;
         s_gpu.attr[i].type = 2;
         s_gpu.attr[i].size = 4;
-        s_gpu.attr[i].offset = i * 16;
-        s_gpu.attr[i].stride = IMM_VERTEX_DWORDS * 4;
+        s_gpu.attr[i].offset = at;
+        s_gpu.attr[i].stride = s_gpu.imm_stride * 4;
+        at += 16;
     }
 
     for (i = 0; i < s_gpu.imm_count && i < NV_MAX_INDICES; i++)
@@ -4791,9 +4798,11 @@ static void draw_immediate(void)
     s_gpu.idx_count = i;
 
     /* fetch_attr bounds-checks against inline_count dwords. */
-    s_gpu.inline_count = s_gpu.imm_count * IMM_VERTEX_DWORDS;
+    s_gpu.inline_count = s_gpu.imm_count * s_gpu.imm_stride;
     s_gpu.inline_active = 1;
+    s_gpu.imm_drawing = 1;
     draw_primitive();
+    s_gpu.imm_drawing = 0;
     s_gpu.inline_active = 0;
 
     memcpy(s_gpu.attr, saved, sizeof saved);
@@ -4801,20 +4810,88 @@ static void draw_immediate(void)
     s_gpu.inline_count = 0;
 }
 
-/* A vertex is complete: append all 16 attributes in the layout
- * draw_immediate describes. */
+static int popcount16(uint16_t v)
+{
+    int n = 0;
+
+    for (; v; v &= (uint16_t)(v - 1))
+        n++;
+    return n;
+}
+
+/* A vertex is complete: append its attributes in the layout draw_immediate
+ * describes. All 16 for the software back end, which reads them as they are
+ * laid out; for another, those written since BEGIN when the first vertex
+ * came, and attribute 2, whose size says whether it is lit (a Crash-mode
+ * pileup's debris: 4 of 16, tens of thousands of vertices a frame). */
 static void imm_emit_vertex(void)
 {
-    uint32_t at = s_gpu.imm_count * IMM_VERTEX_DWORDS;
+    uint32_t at, i;
+    uint32_t *out;
 
     if (!s_gpu.prim)
         return;
-    if (at + IMM_VERTEX_DWORDS > NV_MAX_INLINE) {
+    if (!s_gpu.imm_count) {
+        s_gpu.imm_compact = s_be != &s_soft && s_ftrace != 2;
+        s_gpu.imm_lay = s_gpu.imm_compact ? (uint16_t)(s_gpu.imm_used | 5u) : 0xFFFFu;
+        s_gpu.imm_stride = 4u * (uint32_t)popcount16(s_gpu.imm_lay);
+    }
+    at = s_gpu.imm_count * s_gpu.imm_stride;
+    if (at + s_gpu.imm_stride > NV_MAX_INLINE) {
         s_gpu.batch_cut = 1;
         return;
     }
-    memcpy(&s_gpu.inline_buf[at], s_gpu.imm_attr, sizeof s_gpu.imm_attr);
+    out = &s_gpu.inline_buf[at];
+    if (s_gpu.imm_lay == 0xFFFFu) {
+        memcpy(out, s_gpu.imm_attr, sizeof s_gpu.imm_attr);
+    } else {
+        for (i = 0; i < NV_VERTEX_ATTRS; i++)
+            if (s_gpu.imm_lay >> i & 1) {
+                memcpy(out, s_gpu.imm_attr[i], 16);
+                out += 4;
+            }
+    }
     s_gpu.imm_count++;
+}
+
+/* Attribute `attr` is about to be written. One the vertices so far do not
+ * carry had one value for all of them, which they now get. Rare: a title
+ * sets each vertex's attributes alike. */
+static void imm_widen(uint32_t attr)
+{
+    uint16_t lay = (uint16_t)(s_gpu.imm_lay | 1u << attr);
+    uint32_t stride = 4u * (uint32_t)popcount16(lay), n = s_gpu.imm_count, v, i, from, to;
+
+    if (n * stride > NV_MAX_INLINE) {           /* the last ones go */
+        n = NV_MAX_INLINE / stride;
+        s_gpu.batch_cut = 1;
+    }
+    for (v = n; v-- > 0;) {                     /* in place, from the last */
+        from = v * s_gpu.imm_stride + s_gpu.imm_stride;
+        to = v * stride + stride;
+        for (i = NV_VERTEX_ATTRS; i-- > 0;) {
+            if (!(lay >> i & 1))
+                continue;
+            to -= 4;
+            if (i == attr) {
+                memcpy(&s_gpu.inline_buf[to], s_gpu.imm_attr[i], 16);
+            } else {
+                from -= 4;
+                memmove(&s_gpu.inline_buf[to], &s_gpu.inline_buf[from], 16);
+            }
+        }
+    }
+    s_gpu.imm_count = n;
+    s_gpu.imm_lay = lay;
+    s_gpu.imm_stride = stride;
+}
+
+/* Before attribute `attr`'s value changes. */
+static void imm_written(uint32_t attr)
+{
+    if (s_gpu.imm_count && !(s_gpu.imm_lay >> attr & 1))
+        imm_widen(attr);
+    s_gpu.imm_used |= (uint16_t)(1u << attr);
 }
 
 /* The immediate-mode writes. Returns 1 if `method` was one of them.
@@ -4841,8 +4918,8 @@ static int imm_vertex_method(uint32_t method, uint32_t param)
             && method < NV097_SET_VERTEX_DATA4F_M + NV_VERTEX_ATTRS * 16) {
         attr = (method - NV097_SET_VERTEX_DATA4F_M) / 16;
         c = ((method - NV097_SET_VERTEX_DATA4F_M) % 16) / 4;
+        imm_written(attr);
         s_gpu.imm_attr[attr][c] = v.f;
-        s_gpu.imm_used |= (uint16_t)(1u << attr);
         if (attr == 0 && c == 3)
             imm_emit_vertex();
         return 1;
@@ -4851,12 +4928,12 @@ static int imm_vertex_method(uint32_t method, uint32_t param)
             && method < NV097_SET_VERTEX_DATA4UB + NV_VERTEX_ATTRS * 4) {
         /* Bytes in register order, x from the low byte (xemu). */
         attr = (method - NV097_SET_VERTEX_DATA4UB) / 4;
+        imm_written(attr);
         a = s_gpu.imm_attr[attr];
         a[0] = (float)( param        & 0xFF) / 255.0f;
         a[1] = (float)((param >>  8) & 0xFF) / 255.0f;
         a[2] = (float)((param >> 16) & 0xFF) / 255.0f;
         a[3] = (float)( param >> 24        ) / 255.0f;
-        s_gpu.imm_used |= (uint16_t)(1u << attr);
         if (attr == 0)
             imm_emit_vertex();
         return 1;
@@ -4865,12 +4942,12 @@ static int imm_vertex_method(uint32_t method, uint32_t param)
             && method < NV097_SET_VERTEX_DATA2F_M + NV_VERTEX_ATTRS * 8) {
         attr = (method - NV097_SET_VERTEX_DATA2F_M) / 8;
         c = ((method - NV097_SET_VERTEX_DATA2F_M) % 8) / 4;
+        imm_written(attr);
         a = s_gpu.imm_attr[attr];
         a[c] = v.f;
         if (c == 1) {
             a[2] = 0.0f; a[3] = 1.0f;
         }
-        s_gpu.imm_used |= (uint16_t)(1u << attr);
         if (attr == 0 && c == 1)
             imm_emit_vertex();
         return 1;
@@ -4882,16 +4959,16 @@ static int imm_vertex_method(uint32_t method, uint32_t param)
     }
     if (method >= NV097_SET_VERTEX4F && method < NV097_SET_VERTEX4F + 16) {
         c = (method - NV097_SET_VERTEX4F) / 4;
+        imm_written(0);
         s_gpu.imm_attr[0][c] = v.f;
-        s_gpu.imm_used |= 1;
         if (c == 3)
             imm_emit_vertex();
         return 1;
     }
     if (method >= NV097_SET_VERTEX3F && method < NV097_SET_VERTEX3F + 12) {
         c = (method - NV097_SET_VERTEX3F) / 4;
+        imm_written(0);
         s_gpu.imm_attr[0][c] = v.f;
-        s_gpu.imm_used |= 1;
         if (c == 2) {
             s_gpu.imm_attr[0][3] = 1.0f;
             imm_emit_vertex();
@@ -4901,11 +4978,11 @@ static int imm_vertex_method(uint32_t method, uint32_t param)
     if (method >= NV097_SET_VERTEX_DATA2S
             && method < NV097_SET_VERTEX_DATA2S + NV_VERTEX_ATTRS * 4) {
         attr = (method - NV097_SET_VERTEX_DATA2S) / 4;
+        imm_written(attr);
         a = s_gpu.imm_attr[attr];
         a[0] = (float)(int16_t)(param & 0xFFFF);
         a[1] = (float)(int16_t)(param >> 16);
         a[2] = 0.0f; a[3] = 1.0f;
-        s_gpu.imm_used |= (uint16_t)(1u << attr);
         if (attr == 0)
             imm_emit_vertex();
         return 1;
@@ -4914,10 +4991,10 @@ static int imm_vertex_method(uint32_t method, uint32_t param)
             && method < NV097_SET_VERTEX_DATA4S_M + NV_VERTEX_ATTRS * 8) {
         attr = (method - NV097_SET_VERTEX_DATA4S_M) / 8;
         c = ((method - NV097_SET_VERTEX_DATA4S_M) % 8) / 4;
+        imm_written(attr);
         a = s_gpu.imm_attr[attr];
         a[c * 2]     = (float)(int16_t)(param & 0xFFFF);
         a[c * 2 + 1] = (float)(int16_t)(param >> 16);
-        s_gpu.imm_used |= (uint16_t)(1u << attr);
         if (attr == 0 && c == 1)
             imm_emit_vertex();
         return 1;
@@ -5632,6 +5709,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             s_gpu.batch_cut = 0;
             s_gpu.inline_count = 0;
             s_gpu.imm_count = 0;
+            s_gpu.imm_used = 0;
         } else {
             /* Three ways a batch can have arrived, and only one is in use at
              * a time: vertices completed by SET_VERTEX4F, a payload written
