@@ -264,9 +264,11 @@ envytools' register database (`nv10_3d.xml`, `nv20_3d.xml`) for the bit
 layouts; xboxdevwiki's NV2A/Pixel_Combiner page for what the NV2A adds. Three
 rules come from no document:
 
-- Window positions with w > 0 are cut to 1/16 pixel. Direct3D's own viewport
-  offset of 0.53125 is half a pixel plus half of such a step, and without the
-  cut a full-screen copy samples one texel row outside its source.
+- Window positions with w > 0 are cut to 1/16 pixel. Since measured on the
+  console (GPU lab v5, `fill.edges`: positions truncate to 1/16 pixel before
+  set-up). Direct3D's own viewport offset of 0.53125 is half a pixel plus half
+  of such a step, and without the cut a full-screen copy samples one texel row
+  outside its source.
 - `SET_TEXTURE_SET_BUMP_ENV_MAT` is Direct3D's 00, 01, 11, 10, from one title's
   plain (0.5, 0.5) scaling arriving as 0.5, 0, 0.5, 0.
 - The window clip rectangles are applied as their bounding box, scaled by the

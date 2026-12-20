@@ -98,10 +98,11 @@ float fog_distance(float d)
 void emit(vec4 pos, vec4 d0, vec4 d1, vec4 b0, vec4 b1, float size, float fog, vec4 tex[4])
 {
     vec4 s = draws[push.index].surface;
-    // Positions truncate to 1/16 pixel. Inferred, not measured: D3D's viewport
-    // adds 0.53125, a pixel centre and half of such a step, and without it a
-    // quad that ends on a pixel's edge draws that pixel too. In front of the
-    // eye only: behind it the sign of the step would turn.
+    // Positions truncate to 1/16 pixel, as the console's do (GPU lab v5,
+    // fill.edges: a square's edge moves at 36/64 pixel, not 32/64). D3D's
+    // viewport adds 0.53125, a pixel centre and half of such a step, and
+    // without the cut a quad that ends on a pixel's edge draws that pixel
+    // too. In front of the eye only: behind it the sign of the step would turn.
     uint larger = draws[push.index].flags >> 16 & 0xFFu;
     float step = larger != 0u && pos.w != 1.0 ? 16.0 * float(larger) : 16.0;
     vec2 p = pos.w > 0.0 ? floor(pos.xy * step) / step : pos.xy;

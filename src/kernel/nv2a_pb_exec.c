@@ -2078,7 +2078,13 @@ static uint32_t vertex_color(uint32_t index)
  * with the 16 floats in the order the methods deliver them (translation in
  * M[3], M[7], M[11]; X-Men Legends' menu matrix ends in the row 0 0 0 1), then
  *     screen = clip.xyz / clip.w + viewport offset (c[59]).
- * The composite matrix carries the viewport scale for the *logical* surface;
+ * So on the console once the offset is written whole, as D3D writes it
+ * (GPU lab v24, v26: Splinter Cell's 0.53125 puts it on the same pixel as
+ * its light program, which needs that). The console's fixed function takes
+ * up a new offset when 0x0A28 (z) is written; x and y written alone leave
+ * the old one (one pixel right and down from the lab's start-up state,
+ * v19-v22, v26). Not modelled: no captured game writes it so. The
+ * composite matrix carries the viewport scale for the *logical* surface;
  * with anti-aliasing the result is scaled up to the real surface.
  *
  * The result is handed on in the same shape a vertex program produces

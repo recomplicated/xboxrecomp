@@ -114,7 +114,12 @@ methods `0x0680`–`0x06BC`, and a viewport offset with `0x0A20`–`0x0A2C`, whi
 the executor keeps in the constant file at `c[59]`. With a composite matrix
 uploaded and a fixed-function mode, `ffp_vertex()` transforms attribute 0,
 divides by w and adds the offset, and hands the result on in the shape a vertex
-program produces. So a fixed-function batch shares everything after the
+program produces. That is the console's placement once the offset is
+written whole, as D3D writes it (GPU lab v24, v26): the console's fixed
+function takes up a new offset when `0x0A28` (its z) is written, and
+offsets written in x and y alone leave it where it was (one pixel right and
+down from the lab's start-up state, v19-v22, v26); not modelled, no captured
+game writes it so. So a fixed-function batch shares everything after the
 transform with a program batch: near-plane clipping, the four texture stages,
 the combiners and the depth buffer. The divide is done as D3D's programs end,
 the interpreter's `RCC` of w and then a multiply-add with the offset, so a
