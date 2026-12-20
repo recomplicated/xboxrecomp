@@ -52,6 +52,7 @@ cmake --build build-replay --config Release --target nv2a-replay
 | `--skip F:A[-B],...` | leaves out draws A to B of frame F (`*`: every frame), up to 64 ranges; may be given again |
 | `--watch X,Y,W,H[,VA]` with `--watch-frames N,...` | which draws made each pixel of the region, in up to 16 frames |
 | `--words` | the executed commands one by one, not the ring through the game's walk |
+| `--sample F` | where the replay is, 4000 times a second over all passes, as lines of a count and an address relative to the exe, or a DLL's name and an address in it (x64 Windows): a profile without a profiler. Look the addresses up in the replay's `.pdb`; its sampling thread spins a core of its own |
 
 Frames count flips from 0, draws count `SET_BEGIN_END` from 0 in each
 frame: `--frames`, `--skip` and `--watch` use the same numbers. With

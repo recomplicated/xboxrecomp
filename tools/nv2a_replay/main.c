@@ -104,10 +104,107 @@ static void vulkan_stats(int repeat)
 /* ---- the options -------------------------------------------------------- */
 
 typedef struct {
-    const char *path, *mode, *bmp, *raw, *expect, *mem_out;
+    const char *path, *mode, *bmp, *raw, *expect, *mem_out, *sample;
     uint32_t mem_va, mem_bytes;
     int repeat;
 } Options;
+
+/* --sample: where the replay's thread is, 4000 times a second, for a profile
+ * without a profiler. The sampling thread spins a core of its own. */
+#if defined(_WIN32) && defined(_M_X64)
+#include <windows.h>
+#define SAMPLES_MAX (1u << 22)
+static HANDLE s_sampled, s_sampler;
+static volatile LONG s_sampling;
+static uint64_t *s_pc;
+static uint32_t s_pcs;
+
+static DWORD WINAPI sampler(void *arg)
+{
+    LARGE_INTEGER f, t0, t;
+
+    (void)arg;
+    QueryPerformanceFrequency(&f);
+    while (s_sampling && s_pcs < SAMPLES_MAX) {
+        CONTEXT c;
+
+        QueryPerformanceCounter(&t0);
+        do
+            QueryPerformanceCounter(&t);
+        while ((t.QuadPart - t0.QuadPart) * 4000 < f.QuadPart);
+        if (SuspendThread(s_sampled) == (DWORD)-1)
+            break;
+        c.ContextFlags = CONTEXT_CONTROL;
+        if (GetThreadContext(s_sampled, &c))
+            s_pc[s_pcs++] = c.Rip;
+        ResumeThread(s_sampled);
+    }
+    return 0;
+}
+
+static int by_pc(const void *a, const void *b)
+{
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+static int sample_start(const char *path)
+{
+    if (!path)
+        return 1;
+    s_pc = (uint64_t *)malloc(SAMPLES_MAX * sizeof *s_pc);
+    if (!s_pc || !DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(),
+                                  &s_sampled, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        return 0;
+    s_sampling = 1;
+    s_sampler = CreateThread(NULL, 0, sampler, NULL, 0, NULL);
+    return s_sampler != NULL;
+}
+
+/* One line per address: how many samples, and where: an address relative to
+ * the exe's image (add the image base its .pdb was linked at), or a DLL's
+ * name and the address relative to it. */
+static int sample_end(const char *path)
+{
+    uint64_t base = (uint64_t)GetModuleHandleA(NULL);
+    uint32_t i, n;
+    FILE *f;
+
+    if (!path)
+        return 1;
+    s_sampling = 0;
+    WaitForSingleObject(s_sampler, INFINITE);
+    CloseHandle(s_sampler);
+    qsort(s_pc, s_pcs, sizeof s_pc[0], by_pc);
+    f = fopen(path, "w");
+    for (i = 0; f && i < s_pcs; i += n) {
+        for (n = 1; i + n < s_pcs && s_pc[i + n] == s_pc[i]; n++)
+            ;
+        HMODULE m = NULL;
+        char name[MAX_PATH], *last;
+
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                               | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCSTR)(uintptr_t)s_pc[i], &m)
+            && (uint64_t)m != base && GetModuleFileNameA(m, name, sizeof name)) {
+            last = strrchr(name, '\\');
+            fprintf(f, "%u %s+0x%llx\n", n, last ? last + 1 : name,
+                    (unsigned long long)(s_pc[i] - (uint64_t)m));
+        } else {
+            fprintf(f, "%u 0x%llx\n", n, (unsigned long long)(s_pc[i] - base));
+        }
+    }
+    if (!f || fclose(f) != 0) {
+        fprintf(stderr, "%s: cannot write\n", path);
+        return 0;
+    }
+    printf("%u samples to %s\n", s_pcs, path);
+    return 1;
+}
+#else
+static int sample_start(const char *path) { return !path; }
+static int sample_end(const char *path) { (void)path; return 1; }
+#endif
 
 static const char *const kModes[] = { "draw", "vulkan", "transform", "walk", NULL };
 
@@ -142,6 +239,7 @@ static int take_bmp(Options *o, char **v) { o->bmp = v[0]; return 1; }
 static int take_frames(Options *o, char **v) { (void)o; s_frames = v[0]; return 1; }
 static int take_full(Options *o, char **v) { (void)o; (void)v; s_full = 1; return 1; }
 static int take_raw(Options *o, char **v) { o->raw = v[0]; return 1; }
+static int take_sample(Options *o, char **v) { o->sample = v[0]; return 1; }
 static int take_expect(Options *o, char **v) { o->expect = v[0]; return 1; }
 
 static int take_mem(Options *o, char **v)
@@ -214,6 +312,10 @@ static const struct {
       "--bmp's and --frames' pictures at the drawing scale,\n"
       "from the card (vulkan)" },
     { "--raw", 1, take_raw, "F", "the last frame's pixels from guest memory, raw" },
+    { "--sample", 1, take_sample, "F",
+      "where the replay is, 4000 times a second, over all\n"
+      "passes: lines of a count and an address in the exe\n"
+      "(x64 Windows)" },
     { "--expect", 1, take_expect, "F", "fails if a pixel differs from that --raw file" },
     { "--mem", 3, take_mem, "VA BYTES F", "guest memory at VA (hex) after the last pass" },
     { "--words", 0, take_words, "",
@@ -396,6 +498,10 @@ int main(int argc, char **argv)
     if (o.bmp || o.raw || o.expect || s_frames || watch_on())
         nv2a_pb_exec_set_capture(&s_hooks);
     nv2a_perf_phase(NV2A_PERF_WORK);    /* RECOMP_PERF_LOG: there is no title */
+    if (!sample_start(o.sample)) {
+        fprintf(stderr, "--sample: cannot sample here\n");
+        return 2;
+    }
     for (i = 0; i < o.repeat; i++) {
         double ms;
 
@@ -407,6 +513,8 @@ int main(int argc, char **argv)
         if (i > 1)
             sum += ms;
     }
+    if (!sample_end(o.sample))
+        return 1;
 #if defined(XBOXRECOMP_NV2A_VK)
     if (g_vulkan) {
         double from = now_ms();
