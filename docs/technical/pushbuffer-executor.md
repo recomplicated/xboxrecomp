@@ -158,8 +158,9 @@ A vertex is lit whenever lighting is on, with or without a normal array.
 Without one the normal is attribute 2's current value, as `SET_VERTEX_DATA*`
 or `SET_NORMAL3F` left it, and an array draw leaves its last vertex's normal
 as that value. This is measured on a console (the GPU lab title, v17-v18:
-arrays, inline arrays, immediate mode and skinned draws alike); the carry was
-measured for the normal only.
+arrays, inline arrays, immediate mode and skinned draws alike). Every array
+and inline-array draw leaves its last vertex's values current this way, in
+attributes 1-15 (v20, `attr.carry`; the position is not measured).
 
 ### Normals facing away
 

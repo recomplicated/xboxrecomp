@@ -2156,15 +2156,20 @@ static void ffp_normal(uint32_t index, float nrm[4])
         memcpy(nrm, s_gpu.imm_attr[2], 4 * sizeof *nrm);
 }
 
-/* An array draw leaves its last vertex's normal as the current one (gpu lab
- * v17). Measured for the normal only. */
-static void keep_last_normal(void)
+/* An array or inline-array draw leaves its last vertex's values as the
+ * current ones of every attribute it had an array for (gpu lab v17 for the
+ * normal, v20 attr.carry for 1-15). The position (0) is not measured. */
+static void keep_last_values(void)
 {
-    float n[4];
+    float v[4];
+    uint32_t a;
 
-    if (s_gpu.attr[2].size && s_gpu.idx_count
-            && fetch_attr(&s_gpu.attr[2], s_gpu.idx[s_gpu.idx_count - 1], n))
-        memcpy(s_gpu.imm_attr[2], n, sizeof n);
+    if (!s_gpu.idx_count)
+        return;
+    for (a = 1; a < NV_VERTEX_ATTRS; a++)
+        if (s_gpu.attr[a].size
+                && fetch_attr(&s_gpu.attr[a], s_gpu.idx[s_gpu.idx_count - 1], v))
+            memcpy(s_gpu.imm_attr[a], v, sizeof v);
 }
 
 /* SET_SKIN_MODE: the vertex is blended between model-view matrices 0 to 3
@@ -4731,7 +4736,7 @@ static void draw_inline_array(void)
 
     s_gpu.inline_active = 1;
     draw_primitive();
-    keep_last_normal();
+    keep_last_values();
     s_gpu.inline_active = 0;
 
 out:
@@ -5591,7 +5596,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                 draw_inline_array();
             else {
                 draw_primitive();
-                keep_last_normal();
+                keep_last_values();
             }
             s_gpu.prim = 0;
             s_gpu.inline_count = 0;

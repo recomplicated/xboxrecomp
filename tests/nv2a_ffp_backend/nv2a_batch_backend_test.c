@@ -265,6 +265,11 @@ static void test_two_sided(void)
     method(0x17C4, 0);
     method(0x1760 + 4 * 2, 2);
     method(0x1760 + 4 * 3, 2);
+    /* The draws left their last vertex's values current: the normal and
+     * the colour, now without arrays (gpu lab v17, v20 attr.carry). */
+    draw_arrays(5, 0, 3);
+    CHECK(s_got.attrs[3].size == 0 && near(s_got.attrs[3].current[0], 0.5f));
+    CHECK(s_got.attrs[2].size == 0 && near(s_got.attrs[2].current[2], -1));
 }
 
 /* Batches of one or two vertices are handed over like any other. */
