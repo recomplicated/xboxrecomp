@@ -969,7 +969,16 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
      * so it stays out of the dump too. */
     if (!(xa2_is_active() && d->pace_stalled)) {
         apu_wav_write((const int16_t *)pcm, MIXER_FRAME_SAMPLES);
-        apu_stats_period((const int16_t *)pcm, MIXER_FRAME_SAMPLES);
+        /* the checks and the marks: what the device gets */
+        if (xa2_is_active() && xa2_channels() == 6) {
+            int16_t pcm6[MIXER_FRAME_SAMPLES][6];
+            for (int i = 0; i < MIXER_FRAME_SAMPLES; i++)
+                for (int c = 0; c < 6; c++)
+                    pcm6[i][c] = apu_out_pcm16(period6[i][c]);
+            apu_stats_period(&pcm6[0][0], 6, MIXER_FRAME_SAMPLES);
+        } else {
+            apu_stats_period(&pcm[0][0], 2, MIXER_FRAME_SAMPLES);
+        }
     }
 
     if (xa2_is_active()) {

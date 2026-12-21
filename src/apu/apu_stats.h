@@ -44,10 +44,10 @@ enum {
     APU_ST_STARVED,     /* a stream voice ran dry and was refilled later;
                            APU_ST_VOICE_VALUE(voice, frames dry) */
     APU_ST_HOLE,        /* digital zero cutting into sound; value: samples */
-    APU_ST_CLICK,       /* an isolated jump in the output; value: jump */
+    APU_ST_CLICK,       /* an isolated jump in the output; APU_ST_CH_VALUE */
     APU_ST_EDGE,        /* a jump where one 32-sample APU frame meets the
-                           next; value: jump */
-    APU_ST_CLIP,        /* output samples at full scale; value: samples */
+                           next; APU_ST_CH_VALUE */
+    APU_ST_CLIP,        /* output samples at full scale; APU_ST_CH_VALUE */
     APU_ST_MARK,        /* the user marked a moment (xbox_AudioMark) */
     APU_ST_KINDS
 };
@@ -58,6 +58,10 @@ enum {
 /* a voice and a number (frames, a list) */
 #define APU_ST_VOICE_VALUE(v, n) \
     ((int32_t)(((unsigned)(v) & 0xFF) | (((unsigned)(n) & 0xFFFFFF) << 8)))
+/* a jump or a count (24 bits) and the channel it is on: codes 1-6 are 5.1's
+ * (FL FR C LFE BL BR), 7 and 8 stereo's */
+#define APU_ST_CH_VALUE(channels, c, n) \
+    ((int32_t)(((unsigned)(n) & 0xFFFFFF) | ((unsigned)((c) + ((channels) == 6 ? 1 : 7)) << 24)))
 
 /* An event as the panel reads it. Layout is fixed (16 bytes). */
 typedef struct XboxAudioEvent {
@@ -73,10 +77,10 @@ void apu_stats_event(int kind, int32_t value, int64_t t_us);
 /* the device queue in samples (and the pacing's high mark), read where a
  * period starts; frame thread only */
 void apu_stats_queue(int queued, int high, int64_t now_us);
-/* the output period exactly as handed to the device (stereo, n frames):
+/* the output period as handed to the device, its 2 or 6 channels in 16 bits:
  * copied, nothing more; the checks run on the analysis thread.
  * Frame thread only. */
-void apu_stats_period(const int16_t *samples, int frames);
+void apu_stats_period(const int16_t *samples, int channels, int frames);
 /* the pad's state when it changes (usb_gamepad.c): digital byte, the
  * analog buttons pressed (bit n: report byte 4 + n) and the sticks past
  * half throw (1 L-left 2 L-right 4 L-up 8 L-down, then the right's) */
@@ -113,6 +117,9 @@ int         xbox_AudioEvents(XboxAudioEvent *out, int max, uint32_t *cursor);
 /* a MARK event now; saves the last 10 s of sound, the events, the voices
  * and the pad input (RECOMP_AUDIO_MARK_DIR, default runs/audio-marks) */
 void        xbox_AudioMark(void);
+/* the last mark's WAV: 1 saved, -1 it could not be, 0 none yet or still
+ * being saved */
+int         xbox_AudioMarkFile(char *buf, int size);
 /* an event's value in words; returns the length */
 int         xbox_AudioEventText(const XboxAudioEvent *e, char *buf, int size);
 

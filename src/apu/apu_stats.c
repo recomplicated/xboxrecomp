@@ -205,33 +205,37 @@ void apu_stats_queue(int queued, int high, int64_t now_us)
 #define REC_FRAMES (RATE * 10)
 /* a mark's copy keeps this far from the frames being written: a period */
 #define REC_GUARD  (RATE / 10)
-static int16_t s_rec[REC_FRAMES][2];
+/* Every channel the device can have; those it has not stay zero. */
+#define REC_CH 6
+static int16_t s_rec[REC_FRAMES][REC_CH];
+static st_atomic s_rec_ch = 2;             /* the device's, of the last period */
 static st_atomic s_rec_pos;
 static volatile int64_t s_rec_t_us;
 static st_atomic s_thread_started;
 
 static void st_start_thread(void);
 
-void apu_stats_period(const int16_t *s, int frames)
+void apu_stats_period(const int16_t *s, int channels, int frames)
 {
     uint32_t pos;
-    int at, n;
+    int i, c;
 
-    if (!apu_stats_on() || frames <= 0)
+    if (!apu_stats_on() || frames <= 0 || channels < 1 || channels > REC_CH)
         return;
     if (!ST_LOAD(&s_thread_started))
         st_start_thread();
     pos = ST_LOAD(&s_rec_pos);
     if (frames > REC_FRAMES) {
-        s += (frames - REC_FRAMES) * 2;
+        s += (frames - REC_FRAMES) * channels;
         pos += frames - REC_FRAMES;
         frames = REC_FRAMES;
     }
-    at = (int)(pos % REC_FRAMES);
-    n = REC_FRAMES - at < frames ? REC_FRAMES - at : frames;
-    memcpy(s_rec[at], s, (size_t)n * 4);
-    if (n < frames)
-        memcpy(s_rec[0], s + n * 2, (size_t)(frames - n) * 4);
+    for (i = 0; i < frames; i++) {
+        int16_t *to = s_rec[(pos + i) % REC_FRAMES];
+        for (c = 0; c < REC_CH; c++)
+            to[c] = c < channels ? *s++ : 0;
+    }
+    ST_STORE(&s_rec_ch, channels);
     s_rec_t_us = st_now_us();
     ST_STORE(&s_rec_pos, pos + frames);
 }
@@ -241,11 +245,12 @@ void apu_stats_period(const int16_t *s, int frames)
 /* A click is a second difference (x[i+1] - 2x[i] + x[i-1]) at least
  * CLICK_MIN and CLICK_RATIO times the mean one of the chunk before, its own
  * and the one after, so it is judged a chunk late. Noise and a loud attack
- * raise the means around them; a step in a quiet signal does not.
+ * raise the means around them; a step in a quiet signal does not. Each
+ * channel has its own mean, so silent ones do not lower it.
  * A frame edge is the same at the first two samples of an APU frame, with
  * a lower floor: sound has no reason to follow the 32-sample frames, and
  * the APU's own faults (a replayed segment, a dropped frame) do.
- * A hole: HOLE_MIN..HOLE_MAX frames of exact zero on both channels, with
+ * A hole: HOLE_MIN..HOLE_MAX frames of exact zero on every channel, with
  * sound of at least HOLE_EDGE on both sides; a fade ends near zero and
  * longer silence is a pause, so neither counts. */
 #define CLICK_MIN   8000
@@ -261,11 +266,11 @@ void apu_stats_period(const int16_t *s, int frames)
 static struct {
     uint32_t pos;              /* frames analysed */
     int      have;             /* chunks seen, up to 2 */
-    int      x1[2], x2[2];     /* the last two samples */
-    int32_t  pd2[ST_CHUNK][2]; /* the last chunk's second differences */
+    int      x1[REC_CH], x2[REC_CH];     /* the last two samples */
+    int32_t  pd2[ST_CHUNK][REC_CH];      /* the last chunk's second differences */
     int      pn;
     uint32_t ppos;             /* where the last chunk started */
-    int64_t  pmean, ppmean;
+    int64_t  pmean[REC_CH], ppmean[REC_CH];
     int      zrun, edge;
 } s_w;
 
@@ -284,27 +289,27 @@ static void st_event_at(int kind, int32_t value, uint32_t pos, uint32_t head, in
 
 static void st_chunk(uint32_t pos, int n, uint32_t head, int64_t head_t)
 {
-    int32_t d2[ST_CHUNK][2];
-    int64_t sum = 0, cur, ref;
-    int clip = 0, i, c;
+    int32_t d2[ST_CHUNK][REC_CH];
+    int64_t cur[REC_CH] = { 0 };
+    int clips[REC_CH] = { 0 }, channels = (int)ST_LOAD(&s_rec_ch), clip = 0, i, c;
 
     for (i = 0; i < n; i++) {
         const int16_t *s = s_rec[(pos + i) % REC_FRAMES];
         int amp = 0;
-        for (c = 0; c < 2; c++) {
+        for (c = 0; c < REC_CH; c++) {
             int x = s[c];
             d2[i][c] = s_w.have ? x - 2 * s_w.x1[c] + s_w.x2[c] : 0;
-            sum += st_abs(d2[i][c]);
+            cur[c] += st_abs(d2[i][c]);
             s_w.x2[c] = s_w.x1[c];
             s_w.x1[c] = x;
             /* the DSP mixdown scales a clamped +-1 by 32767: its floor
              * is -32767, the mixer's -32768 */
             if (x >= 32767 || x <= -32767)
-                clip++;
+                clips[c]++;
             if (st_abs(x) > amp)
                 amp = st_abs(x);
         }
-        if (s[0] == 0 && s[1] == 0) {
+        if (amp == 0) {
             s_w.zrun++;
         } else {
             if (s_w.zrun >= HOLE_MIN && s_w.zrun <= HOLE_MAX &&
@@ -316,38 +321,48 @@ static void st_chunk(uint32_t pos, int n, uint32_t head, int64_t head_t)
     }
     if (s_w.zrun > HOLE_MAX)
         s_w.edge = 0;                      /* a pause, not a hole */
-    if (clip)
-        st_event_at(APU_ST_CLIP, clip, pos, head, head_t);
+    /* the channel that clipped most */
+    for (c = 1; c < REC_CH; c++)
+        if (clips[c] > clips[clip])
+            clip = c;
+    if (clips[clip])
+        st_event_at(APU_ST_CLIP, APU_ST_CH_VALUE(channels, clip, clips[clip]), pos, head, head_t);
 
-    cur = sum / (n * 2);
+    for (c = 0; c < REC_CH; c++)
+        cur[c] /= n;
     if (s_w.have >= 2 && s_w.pn) {
-        int worst = 0, edge = 0, worst_i = 0, edge_i = 0;
-        ref = s_w.pmean;
-        if (s_w.ppmean > ref) ref = s_w.ppmean;
-        if (cur > ref) ref = cur;
-        for (i = 0; i < s_w.pn; i++)
-            for (c = 0; c < 2; c++) {
+        int worst = 0, edge = 0, worst_i = 0, edge_i = 0, worst_c = 0, edge_c = 0;
+        for (c = 0; c < REC_CH; c++) {
+            int64_t ref = s_w.pmean[c];
+            if (s_w.ppmean[c] > ref) ref = s_w.ppmean[c];
+            if (cur[c] > ref) ref = cur[c];
+            for (i = 0; i < s_w.pn; i++) {
                 int a = st_abs(s_w.pd2[i][c]);
                 if (a >= CLICK_MIN && a > CLICK_RATIO * ref && a > worst) {
                     worst = a;
                     worst_i = i;
+                    worst_c = c;
                 }
                 if ((s_w.ppos + i) % EDGE_FRAME < 2 && a >= EDGE_MIN &&
                         a > EDGE_RATIO * ref && a > edge) {
                     edge = a;
                     edge_i = i;
+                    edge_c = c;
                 }
             }
+        }
         if (worst)
-            st_event_at(APU_ST_CLICK, worst, s_w.ppos + worst_i, head, head_t);
+            st_event_at(APU_ST_CLICK, APU_ST_CH_VALUE(channels, worst_c, worst),
+                        s_w.ppos + worst_i, head, head_t);
         if (edge)
-            st_event_at(APU_ST_EDGE, edge, s_w.ppos + edge_i, head, head_t);
+            st_event_at(APU_ST_EDGE, APU_ST_CH_VALUE(channels, edge_c, edge),
+                        s_w.ppos + edge_i, head, head_t);
     }
     memcpy(s_w.pd2, d2, (size_t)n * sizeof(d2[0]));
     s_w.pn = n;
     s_w.ppos = pos;
-    s_w.ppmean = s_w.pmean;
-    s_w.pmean = cur;
+    memcpy(s_w.ppmean, s_w.pmean, sizeof(cur));
+    memcpy(s_w.pmean, cur, sizeof(cur));
     if (s_w.have < 2)
         s_w.have++;
 }
@@ -634,6 +649,15 @@ int xbox_AudioEvents(XboxAudioEvent *out, int max, uint32_t *cursor)
     return n;
 }
 
+/* APU_ST_CH_VALUE's channel, in words */
+static const char *st_channel(unsigned code)
+{
+    static const char *const names[] = {
+        "", ", front L", ", front R", ", center", ", LFE", ", back L", ", back R", ", left", ", right"
+    };
+    return code < sizeof(names) / sizeof(names[0]) ? names[code] : "";
+}
+
 int xbox_AudioEventText(const XboxAudioEvent *e, char *buf, int size)
 {
     unsigned v = (unsigned)e->value;
@@ -654,10 +678,10 @@ int xbox_AudioEventText(const XboxAudioEvent *e, char *buf, int size)
         n = snprintf(buf, size, "%.1f ms of zero", e->value * 1000.0 / RATE);
         break;
     case APU_ST_CLICK: case APU_ST_EDGE:
-        n = snprintf(buf, size, "jump %d", e->value);
+        n = snprintf(buf, size, "jump %u%s", v & 0xFFFFFF, st_channel(v >> 24));
         break;
     case APU_ST_CLIP:
-        n = snprintf(buf, size, "%d samples", e->value);
+        n = snprintf(buf, size, "%u samples%s", v & 0xFFFFFF, st_channel(v >> 24));
         break;
     default:
         n = size > 0 ? (buf[0] = 0, 0) : 0;
@@ -679,6 +703,8 @@ static struct {
     uint32_t pos;
     int64_t  t_us;
 } s_mark;
+static char s_mark_file[600];              /* the last WAV, under s_an_lock */
+static int s_mark_ok;
 
 static void st_mkdirs(char *path)
 {
@@ -713,10 +739,11 @@ static void st_save_mark(void)
     char path[600], name[64], base[520], text[128];
     uint32_t have = s_mark.pos < REC_FRAMES ? s_mark.pos : REC_FRAMES;
     uint32_t cur = 0, k;
-    int16_t (*pcm)[2] = malloc((size_t)have * 4 + 4);
+    uint32_t channels = ST_LOAD(&s_rec_ch), wide = channels * 2;     /* bytes a frame */
+    int16_t *pcm = malloc((size_t)have * wide + 4);
     unsigned char h[44];
     FILE *f;
-    int n, i;
+    int n, i, saved = 0;
     time_t now = time(NULL);
     struct tm tmv;
 
@@ -727,11 +754,8 @@ static void st_save_mark(void)
      * period it was still writing. */
     if (pcm) {
         int64_t lost;
-        for (k = 0; k < have; k++) {
-            uint32_t src = (s_mark.pos - have + k) % REC_FRAMES;
-            pcm[k][0] = s_rec[src][0];
-            pcm[k][1] = s_rec[src][1];
-        }
+        for (k = 0; k < have; k++)
+            memcpy(pcm + k * channels, s_rec[(s_mark.pos - have + k) % REC_FRAMES], wide);
         lost = (int64_t)(uint32_t)(ST_LOAD(&s_rec_pos) - s_mark.pos) + REC_GUARD
              - (int64_t)(REC_FRAMES - have);
         if (lost > 0)
@@ -756,15 +780,15 @@ static void st_save_mark(void)
     have -= skip;
     snprintf(path, sizeof(path), "%s/%s.wav", base, name);
     if (pcm && (f = fopen(path, "wb"))) {
-        memcpy(h, "RIFF", 4); st_put32(h + 4, 36 + have * 4);
+        memcpy(h, "RIFF", 4); st_put32(h + 4, 36 + have * wide);
         memcpy(h + 8, "WAVEfmt ", 8); st_put32(h + 16, 16);
-        h[20] = 1; h[21] = 0; h[22] = 2; h[23] = 0;           /* PCM, stereo */
-        st_put32(h + 24, RATE); st_put32(h + 28, RATE * 4);
-        h[32] = 4; h[33] = 0; h[34] = 16; h[35] = 0;
-        memcpy(h + 36, "data", 4); st_put32(h + 40, have * 4);
-        fwrite(h, 1, 44, f);
-        fwrite(pcm + skip, 4, have, f);        /* little-endian hosts */
-        fclose(f);
+        h[20] = 1; h[21] = 0; h[22] = (unsigned char)channels; h[23] = 0;     /* PCM */
+        st_put32(h + 24, RATE); st_put32(h + 28, RATE * wide);
+        h[32] = (unsigned char)wide; h[33] = 0; h[34] = 16; h[35] = 0;
+        memcpy(h + 36, "data", 4); st_put32(h + 40, have * wide);
+        saved = fwrite(h, 1, 44, f) == 44;
+        saved &= fwrite(pcm + skip * channels, wide, have, f) == have;  /* little-endian hosts */
+        saved &= fclose(f) == 0;
     }
     free(pcm);
 
@@ -793,7 +817,27 @@ static void st_save_mark(void)
         st_input_script(f, s_mark.t_us - 60000000, s_mark.t_us);
         fclose(f);
     }
-    fprintf(stderr, "[AUDIO] mark saved: %s/%s.wav and .txt\n", base, name);
+    AN_LOCK();
+    s_mark_ok = saved;
+    snprintf(s_mark_file, sizeof(s_mark_file), "%s/%s.wav", base, name);
+    AN_UNLOCK();
+    if (saved)
+        fprintf(stderr, "[AUDIO] mark saved: %s/%s.wav and .txt\n", base, name);
+    else
+        fprintf(stderr, "[AUDIO] mark not saved: cannot write %s/%s.wav\n", base, name);
+}
+
+int xbox_AudioMarkFile(char *buf, int size)
+{
+    int ok;
+
+    if (ST_LOAD(&s_mark_busy))
+        return 0;
+    AN_LOCK();
+    ok = s_mark_ok;
+    snprintf(buf, size, "%s", s_mark_file);
+    AN_UNLOCK();
+    return !*buf ? 0 : ok ? 1 : -1;
 }
 
 #if defined(_WIN32)

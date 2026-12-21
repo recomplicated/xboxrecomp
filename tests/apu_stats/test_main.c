@@ -32,13 +32,26 @@ static void sine(int16_t *s, int n, int amp)
     }
 }
 
+/* a 5.1 period: the front pair a sine of amplitude amp, or noise; the rest
+ * silent */
+static void six(int16_t *s, int amp, int noisy)
+{
+    int16_t t[P * 2];
+    int i, c;
+
+    sine(t, P, amp);
+    for (i = 0; i < P; i++)
+        for (c = 0; c < 6; c++)
+            s[i * 6 + c] = c > 1 ? 0 : noisy ? (int16_t)noise() : t[i * 2 + c];
+}
+
 static void feed(int16_t *s, int periods_after)
 {
-    apu_stats_period(s, P);
+    apu_stats_period(s, 2, P);
     for (int k = 0; k < periods_after; k++) {
         int16_t t[P * 2];
         sine(t, P, 4000);
-        apu_stats_period(t, P);
+        apu_stats_period(t, 2, P);
     }
 }
 
@@ -58,7 +71,7 @@ static int test_detectors(void)
     int k;
 
     /* clean sine: nothing */
-    for (k = 0; k < 40; k++) { sine(s, P, 4000); apu_stats_period(s, P); }
+    for (k = 0; k < 40; k++) { sine(s, P, 4000); apu_stats_period(s, 2, P); }
     CHECK(delta(APU_ST_CLICK, last) == 0, "clean sine clicked");
     CHECK(delta(APU_ST_HOLE, last) == 0, "clean sine holed");
     CHECK(delta(APU_ST_CLIP, last) == 0, "clean sine clipped");
@@ -73,7 +86,7 @@ static int test_detectors(void)
     CHECK(delta(APU_ST_HOLE, last) == 1, "hole not found");
 
     /* a fade to silence and a long pause: no hole */
-    for (k = 0; k < 40; k++) { memset(s, 0, sizeof(s)); apu_stats_period(s, P); }
+    for (k = 0; k < 40; k++) { memset(s, 0, sizeof(s)); apu_stats_period(s, 2, P); }
     sine(s, P, 4000);
     feed(s, 2);
     CHECK(delta(APU_ST_HOLE, last) == 0, "a pause counted as a hole");
@@ -86,13 +99,13 @@ static int test_detectors(void)
     CHECK(delta(APU_ST_CLICK, last) >= 1, "click not found");
 
     /* a loud noise burst over several periods (a gunshot): no click */
-    for (k = 0; k < 4; k++) { sine(s, P, 2000); apu_stats_period(s, P); }
+    for (k = 0; k < 4; k++) { sine(s, P, 2000); apu_stats_period(s, 2, P); }
     delta(APU_ST_CLICK, last);
     for (k = 0; k < 6; k++) {
         for (int i = 0; i < P; i++) { int v = noise(); s[i * 2] = (int16_t)v; s[i * 2 + 1] = (int16_t)(v / 2); }
-        apu_stats_period(s, P);
+        apu_stats_period(s, 2, P);
     }
-    for (k = 0; k < 4; k++) { sine(s, P, 2000); apu_stats_period(s, P); }
+    for (k = 0; k < 4; k++) { sine(s, P, 2000); apu_stats_period(s, 2, P); }
     {
         uint32_t c = delta(APU_ST_CLICK, last);
         /* the burst's own edges may count once each; its body must not */
@@ -101,14 +114,14 @@ static int test_detectors(void)
 
     /* a step of 3000 where one 32-sample frame meets the next: an edge; the
      * same step inside a frame: not one (nor a click: under its floor) */
-    for (k = 0; k < 4; k++) { sine(s, P, 2000); apu_stats_period(s, P); }
+    for (k = 0; k < 4; k++) { sine(s, P, 2000); apu_stats_period(s, 2, P); }
     delta(APU_ST_EDGE, last);
     delta(APU_ST_CLICK, last);
     sine(s, P, 2000);
     for (int i = 96; i < 200; i++) { s[i * 2] += 3000; s[i * 2 + 1] += 3000; }   /* back down mid-frame */
     feed(s, 2);
     CHECK(delta(APU_ST_EDGE, last) == 1, "frame-edge step not found");
-    for (k = 0; k < 4; k++) { sine(s, P, 2000); apu_stats_period(s, P); }
+    for (k = 0; k < 4; k++) { sine(s, P, 2000); apu_stats_period(s, 2, P); }
     delta(APU_ST_EDGE, last);
     sine(s, P, 2000);
     for (int i = 100; i < 200; i++) { s[i * 2] += 3000; s[i * 2 + 1] += 3000; }
@@ -152,6 +165,69 @@ static int test_detectors(void)
     s[10 * 2] = -32767; s[10 * 2 + 1] = -32767;
     feed(s, 2);
     CHECK(delta(APU_ST_CLIP, last) == 1, "mixdown's negative clip not counted");
+    return 0;
+}
+
+/* 5.1: a click on one channel is found and named, whatever the others play;
+ * silent channels bring none of their own; a hole is silence on all six */
+static int test_six(void)
+{
+    int16_t s[P * 6];
+    uint32_t last[APU_ST_KINDS] = { 0 }, cur = 0;
+    XboxAudioEvent ev[64];
+    char t[160] = "";
+    int k, i, n;
+
+    for (k = 0; k < 40; k++) { six(s, 4000, 0); apu_stats_period(s, 6, P); }
+    CHECK(delta(APU_ST_CLICK, last) == 0, "clean front clicked");
+    CHECK(delta(APU_ST_EDGE, last) == 0, "clean front has an edge");
+
+    /* noise in front, one jump on the LFE */
+    for (k = 0; k < 6; k++) {
+        six(s, 0, 1);
+        if (k == 3)
+            s[100 * 6 + 3] = 12000;
+        apu_stats_period(s, 6, P);
+    }
+    apu_stats_analyse_now();
+    n = xbox_AudioEvents(ev, 64, &cur);
+    for (i = 0; i < n; i++)
+        if (ev[i].kind == APU_ST_CLICK) {
+            xbox_AudioEventText(&ev[i], t, sizeof(t));
+            if (strstr(t, "LFE"))
+                break;
+        }
+    CHECK(!strcmp(t, "jump 24000, LFE"), "the LFE's click: %s", t);
+
+    /* a clipped back R */
+    for (k = 0; k < 4; k++) { six(s, 4000, 0); apu_stats_period(s, 6, P); }
+    delta(APU_ST_CLIP, last);
+    xbox_AudioEvents(ev, 64, &cur);
+    six(s, 4000, 0);
+    s[50 * 6 + 5] = s[51 * 6 + 5] = 32767;
+    apu_stats_period(s, 6, P);
+    CHECK(delta(APU_ST_CLIP, last) == 1, "clip not counted");
+    n = xbox_AudioEvents(ev, 64, &cur);
+    for (i = 0; i < n && ev[i].kind != APU_ST_CLIP; i++)
+        ;
+    if (i < n)
+        xbox_AudioEventText(&ev[i], t, sizeof(t));
+    CHECK(!strcmp(t, "2 samples, back R"), "the clip's text: %s", t);
+
+    /* the front silent for 64 frames: a hole only if the back is too */
+    delta(APU_ST_HOLE, last);
+    for (k = 0; k < 2; k++) {
+        six(s, 4000, 0);
+        for (i = 99; i <= 164; i++) {
+            int v = i == 99 || i == 164 ? 3000 : 0;
+            s[i * 6] = s[i * 6 + 1] = (int16_t)v;
+            s[i * 6 + 4] = (int16_t)(k ? 0 : 500);
+        }
+        apu_stats_period(s, 6, P);
+        six(s, 4000, 0);
+        apu_stats_period(s, 6, P);
+        CHECK(delta(APU_ST_HOLE, last) == (uint32_t)k, "hole with the back %s", k ? "silent" : "playing");
+    }
     return 0;
 }
 
@@ -206,7 +282,7 @@ static int test_off(void)
     CHECK(!apu_stats_on(), "RECOMP_AUDIO_STATS=0 not seen");
     apu_stats_event(APU_ST_UNDERRUN, 0, 0);
     memset(s, 0x7f, sizeof(s));
-    apu_stats_period(s, P);
+    apu_stats_period(s, 2, P);
     CHECK(xbox_AudioStatTotal(APU_ST_UNDERRUN) == 0, "counted while off");
     CHECK(xbox_AudioEvents(ev, 4, &cur) == 0, "ring written while off");
     return 0;
@@ -221,7 +297,7 @@ static int test_mark(const char *dir)
     long size = 0;
     int k;
 
-    for (k = 0; k < 375; k++) { sine(s, P, 4000); apu_stats_period(s, P); }   /* 2 s */
+    for (k = 0; k < 375; k++) { sine(s, P, 4000); apu_stats_period(s, 2, P); }   /* 2 s */
     apu_stats_event(APU_ST_UNDERRUN, 0, 0);
 #if defined(_WIN32)
     apu_stats_input(0, 0x01, 0);           /* A down */
@@ -303,7 +379,7 @@ static int test_mark_full(const char *dir)
         }
     }
 #endif
-    for (k = 0; k < 2063; k++) { sine(s, P, 4000); apu_stats_period(s, P); }   /* 11 s */
+    for (k = 0; k < 2063; k++) { sine(s, P, 4000); apu_stats_period(s, 2, P); }   /* 11 s */
     xbox_AudioMark();
     for (k = 0; k < 200 && size < 0; k++) {
 #if defined(_WIN32)
@@ -332,6 +408,43 @@ static int test_mark_full(const char *dir)
     return 0;
 }
 
+/* a 5.1 mark's WAV has the six channels as they were played, and
+ * xbox_AudioMarkFile names it */
+static int test_mark_six(void)
+{
+    int16_t s[P * 6], got[P * 6];
+    char path[600] = "";
+    unsigned char h[44] = { 0 };
+    FILE *f;
+    int k, saved = 0;
+
+    CHECK(xbox_AudioMarkFile(path, sizeof(path)) == 0, "a file before any mark");
+    for (k = 0; k < 375; k++) {                 /* 2 s */
+        six(s, 4000, 0);
+        s[3] = (int16_t)k;                      /* the LFE: the period's number */
+        apu_stats_period(s, 6, P);
+    }
+    xbox_AudioMark();
+#if defined(_WIN32)
+    for (k = 0; k < 500 && !saved; k++) {
+        Sleep(10);
+        saved = xbox_AudioMarkFile(path, sizeof(path));
+    }
+#endif
+    CHECK(saved == 1, "mark not saved: %d %s", saved, path);
+    if (!(f = fopen(path, "rb"))) {
+        CHECK(0, "cannot open %s", path);
+        return 0;
+    }
+    CHECK(fread(h, 1, 44, f) == 44 && h[22] == 6 && h[32] == 12, "%d channels", h[22]);
+    fseek(f, -(long)sizeof(got), SEEK_END);
+    CHECK(fread(got, 1, sizeof(got), f) == sizeof(got) && !memcmp(got, s, sizeof(got)),
+          "the last period differs");
+    CHECK(ftell(f) == 44 + 375 * P * 12, "wav is %ld bytes", ftell(f));
+    fclose(f);
+    return 0;
+}
+
 /* a recorded WAV (44-byte header, 48 kHz stereo) through the detectors, a
  * period at a time; each event's time from the file's end. A tool, not a
  * test: no WAV of game sound lives in the repository. */
@@ -350,7 +463,7 @@ static int run_wav(const char *path)
     for (k = 0; k < n; k += P) {
         uint32_t before[4];
         for (int j = 0; j < 4; j++) before[j] = xbox_AudioStatTotal(kinds[j]);
-        apu_stats_period(buf[k], P);
+        apu_stats_period(buf[k], 2, P);
         apu_stats_analyse_now();
         for (int j = 0; j < 4; j++)
             if (xbox_AudioStatTotal(kinds[j]) != before[j])
@@ -377,7 +490,7 @@ static int bench(void)
     sine(s, P, 4000);
     t0 = xbox_AudioNowUs();
     for (k = 0; k < n; k++) {
-        apu_stats_period(s, P);
+        apu_stats_period(s, 2, P);
         if ((k & 511) == 511) {            /* keep the analysis from skipping */
             t1 = xbox_AudioNowUs();
             apu_stats_analyse_now();
@@ -391,7 +504,7 @@ static int bench(void)
     for (k = 0; k < 300; k++) {
         int64_t a;
         int j;
-        for (j = 0; j < 32; j++) apu_stats_period(s, P);
+        for (j = 0; j < 32; j++) apu_stats_period(s, 2, P);
         a = xbox_AudioNowUs();
         apu_stats_analyse_now();
         t2 += xbox_AudioNowUs() - a;
@@ -407,6 +520,8 @@ int main(int argc, char **argv)
 {
     const char *t = argc > 1 ? argv[1] : "";
     if (!strcmp(t, "detectors")) test_detectors();
+    else if (!strcmp(t, "six")) test_six();
+    else if (!strcmp(t, "mark_six")) test_mark_six();
     else if (!strcmp(t, "ring")) test_ring();
     else if (!strcmp(t, "off")) test_off();
     else if (!strcmp(t, "mark") && argc > 2) test_mark(argv[2]);
