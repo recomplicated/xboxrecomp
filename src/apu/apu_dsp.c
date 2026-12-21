@@ -23,6 +23,7 @@
 #include "fpconv.h"
 #include "apu_mixcap.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -225,6 +226,29 @@ void mcpx_apu_update_dsp_preference(MCPXAPUState *d)
     (void)d;
 }
 
+/* The menu's meter of the stereo output: each side's mean square, over about
+ * half a second (1500 frames a second), as the mixbins' in apu_gp.c. */
+static float s_stereo_energy[2];
+
+static void stereo_level(const float (*frame)[2])
+{
+    for (int c = 0; c < 2; c++) {
+        float e = 0.0f;
+        for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
+            e += frame[i][c] * frame[i][c];
+        s_stereo_energy[c] += (e / NUM_SAMPLES_PER_FRAME - s_stereo_energy[c]) / 750.0f;
+    }
+}
+
+int xbox_AudioOutput(float stereo_db[2])
+{
+    for (int c = 0; c < 2; c++) {
+        float e = s_stereo_energy[c];
+        stereo_db[c] = e > 1e-15f ? 10.0f * log10f(e) : -150.0f;
+    }
+    return xa2_is_active() ? xa2_channels() : 2;
+}
+
 void mcpx_apu_dsp_frame(MCPXAPUState *d,
                          float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
 {
@@ -270,6 +294,7 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
             d->monitor.frame_buf[off + i][0] = apu_out_sample(left);
             d->monitor.frame_buf[off + i][1] = apu_out_sample(right);
         }
+        stereo_level(&d->monitor.frame_buf[off]);
     }
 
     g_dbg.gp.cycles = 0;

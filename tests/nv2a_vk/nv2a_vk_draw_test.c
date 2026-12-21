@@ -6528,7 +6528,7 @@ static void test_menu(void)
     WAIT_FOR(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) > 100);
     CHECK(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) > 100);
 
-    /* F1: the other menu, for the sound and rumble, in place of this one; F1 or Esc
+    /* F1: the other menu, the developer options, in place of this one; F1 or Esc
      * shut it, and Esc opens the settings again. It has the mouse only. */
     CHECK(s_on_key(VK_F1) && nv2a_vk_menu_open() == NV2A_VK_MENU_DEBUG && s_input_overlay == 2);
     menu_pictures();

@@ -40,6 +40,8 @@ int         xbox_AudioFxGet(int k, XboxAudioFx *fx);
 int         xbox_AudioFxState(int k, uint32_t *words, uint8_t *changed, int max);
 int         xbox_AudioFxUpdates(int64_t *ms_ago);
 void        xbox_AudioFxLevels(float in_db[32], float out_db[32]);
+int         xbox_AudioOutput(float stereo_db[2]);
+unsigned    xbox_AudioSetting(void);        /* src/kernel/kernel_xbox.c, XC_AUDIO */
 }
 
 /* Without the APU linked in, these stand in: no kinds, no events. */
@@ -70,6 +72,8 @@ NONE(int, xbox_AudioFxState, (int, uint32_t *, uint8_t *, int), 0)
 NONE(int, xbox_AudioFxUpdates, (int64_t *), 0)
 extern "C" void xbox_AudioFxLevels_none(float *, float *) {}
 NV2A_VK_STANDIN(void, xbox_AudioFxLevels, (float *, float *))
+NONE(int, xbox_AudioOutput, (float *), 2)
+NONE(unsigned, xbox_AudioSetting, (void), 0)
 extern "C" void xbox_AudioMark_none(void) {}
 NV2A_VK_STANDIN(void, xbox_AudioMark, (void))
 #undef NONE
@@ -85,7 +89,6 @@ const ImVec4 kHeard(1.0f, 0.45f, 0.4f, 1.0f);
 
 std::atomic<uint64_t> s_marked_at;              // GetTickCount64 of the last Pause
 std::atomic<unsigned> s_marks;
-std::atomic<int> s_note;                        // the last note: 0 a mark, 1 effects on, 2 off
 
 /* The events read so far, the last HISTORY of them (panel thread). */
 const unsigned HISTORY = 8192;
@@ -341,30 +344,49 @@ void state_words(int k)
     }
 }
 
+/* XC_AUDIO's word, by the dashboard's names */
+const char *setting_name(unsigned flags)
+{
+    if (flags & 0x10000)
+        return "Dolby Digital";
+    if (flags & 0x20000)
+        return "DTS";
+    return (flags & 0xFFFF) == 2 ? "Dolby Surround" : (flags & 0xFFFF) == 1 ? "mono" : "stereo";
+}
+
 } // namespace
 
 void nv2a_vk_audio_dsp_tab(void)
 {
     int fx = xbox_AudioEffects(), n;
     const char *chain = xbox_AudioFxChain();
-    float in[32], out[32];
+    float in[32], out[32], heard[2] = { -150.0f, -150.0f };
     int64_t ago;
     int uploads;
+    bool six = xbox_AudioOutput(heard) == 6;
 
     if (fx < 0) {
         ImGui::TextDisabled("No audio in this program.");
         return;
     }
+    ImGui::Text("Console setting: %s, %s", setting_name(xbox_AudioSetting()), six ? "6ch" : "2ch");
+    tip(six ? "The game reads this setting; Windows gets six channels. They are the speakers below, "
+              "untouched; Windows folds them if its device has fewer."
+            : "The game reads this setting; Windows gets two channels. Left is front L plus center "
+              "and back L, 3 dB lower; right the same with the R ones. "
+              "The LFE is left out, as in DirectSound's stereo program.");
     {
         bool on = fx > 0;
-        if (ImGui::Checkbox("Effects heard (F9)", &on))
+        if (ImGui::Checkbox("DSP effects", &on))
             xbox_AudioEffectsSet(on);
-        tip("Hear the title's DSP effects (reverb, echo), or the game's mix without them, to "
-            "compare. They keep running either way, so the switch is instant.");
+        tip("Hear the speakers after the DSP, or only what is sent to them directly, to compare. "
+            "The effects keep running either way, so the switch is instant.");
     }
     if (!chain) {
         ImGui::TextDisabled("No effects loaded: the title has not uploaded any yet, or its code "
                             "matched no translated chain (the log says which).");
+        if (six)
+            ImGui::TextDisabled("Until then all sound is on front L and front R.");
         return;
     }
     ImGui::Text("Chain: %s", chain);
@@ -379,42 +401,48 @@ void nv2a_vk_audio_dsp_tab(void)
     xbox_AudioFxLevels(in, out);
 
     ImGui::SeparatorText("Speakers, last half second");
-    if (ImGui::BeginTable("speakers", 4, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
+    tip("The console adds every sound into 32 buckets, the mixbins. 0 to 5 are the speakers; the "
+        "others are inputs for the effects, which put their result into the speakers. Sent "
+        "directly: what sounds put into the speaker themselves. After the DSP: that plus what "
+        "came through the effects.");
+    if (ImGui::BeginTable("speakers", 3, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
         char name[32];
         float em = ImGui::GetFontSize();
-        ImGui::TableSetupColumn("mixbin", ImGuiTableColumnFlags_WidthFixed, em * 7.0f);
-        ImGui::TableSetupColumn("the game's mix", ImGuiTableColumnFlags_WidthFixed, em * 7.0f);
-        ImGui::TableSetupColumn(fx > 0 ? "with the effects" : "with the effects (bypassed)",
-                                ImGuiTableColumnFlags_WidthFixed, em * 11.0f);
-        ImGui::TableSetupColumn("difference");
+        ImGui::TableSetupColumn("speaker", ImGuiTableColumnFlags_WidthFixed, em * 9.0f);
+        ImGui::TableSetupColumn("sent directly", ImGuiTableColumnFlags_WidthFixed, em * 7.0f);
+        ImGui::TableSetupColumn(fx > 0 ? "after the DSP" : "after the DSP (not heard)",
+                                ImGuiTableColumnFlags_WidthFixed, em * 12.0f);
         ImGui::TableHeadersRow();
         for (int b = 0; b < 6; b++) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             bin_name(b, name, sizeof name);
-            ImGui::TextUnformatted(name);
+            if (b == 3 && !six)
+                ImGui::TextDisabled("%s (not heard)", name);
+            else
+                ImGui::TextUnformatted(name);
             ImGui::TableNextColumn();
             level(in[b]);
             ImGui::TableNextColumn();
             level(out[b]);
-            ImGui::TableNextColumn();
-            if (in[b] < -120.0f && out[b] < -120.0f)
-                ImGui::TextDisabled("-");
-            else if (in[b] < -120.0f)
-                ImGui::TextColored(kCause, "only the effects");
-            else if (out[b] - in[b] >= 0.05f || out[b] - in[b] <= -0.05f)
-                ImGui::TextColored(kCause, "%+.1f dB", out[b] - in[b]);
-            else
-                ImGui::TextDisabled("%+.1f dB", out[b] - in[b]);
         }
         ImGui::EndTable();
+    }
+    if (!six) {
+        ImGui::TextUnformatted("Folded to stereo: left");
+        ImGui::SameLine();
+        level(heard[0]);
+        ImGui::SameLine();
+        ImGui::TextUnformatted("right");
+        ImGui::SameLine();
+        level(heard[1]);
     }
 
     ImGui::SeparatorText("Effects, in the order they run");
     n = xbox_AudioFxCount();
     if (!n)
         ImGui::TextDisabled("This chain's effects are not described: run the game's regen "
-                            "(static-cling tools/gp_fx.sh) with this toolkit.");
+                            "(common/tools/regen.sh) with this toolkit.");
     for (int k = 0; k < n; k++) {
         XboxAudioFx f;
         if (!xbox_AudioFxGet(k, &f))
@@ -444,20 +472,7 @@ void nv2a_vk_audio_mark(void)
 {
     xbox_AudioMark();
     s_marks++;
-    s_note = 0;
     s_marked_at = GetTickCount64();
-}
-
-int nv2a_vk_audio_effects_toggle(void)
-{
-    int fx = xbox_AudioEffects();
-
-    if (fx < 0)
-        return 0;
-    xbox_AudioEffectsSet(!fx);
-    s_note = fx ? 2 : 1;
-    s_marked_at = GetTickCount64();
-    return 1;
 }
 
 int nv2a_vk_audio_notice(void)
@@ -479,10 +494,7 @@ void nv2a_vk_audio_notice_draw(void)
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs
                      | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing
                      | ImGuiWindowFlags_NoNav)) {
-        if (s_note == 0)
-            ImGui::Text("Audio mark %u: the last 10 s saved", s_marks.load());
-        else
-            ImGui::Text("Effects %s (F9)", s_note == 1 ? "on" : "off");
+        ImGui::Text("Audio mark %u: the last 10 s saved", s_marks.load());
     }
     ImGui::End();
 }
@@ -506,7 +518,7 @@ void nv2a_vk_audio_tab(void)
         int fx = xbox_AudioEffects();
         bool on = fx > 0;
         ImGui::BeginDisabled(fx < 0);
-        if (ImGui::Checkbox("Effects (F9)", &on))
+        if (ImGui::Checkbox("DSP effects", &on))
             xbox_AudioEffectsSet(on);
         ImGui::EndDisabled();
         tip("Hear the title's DSP effects (reverb, echo), or the game's mix without them, to "

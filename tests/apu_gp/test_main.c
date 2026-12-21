@@ -15,6 +15,7 @@
 #include <windows.h>
 #include "test_expect.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -273,6 +274,19 @@ int main(void)
         xbox_AudioFxLevels(in_db, out_db);
         check(in_db[0] > -100.0f && in_db[0] < 0.0f && out_db[0] > -100.0f,
               "DSP tab: levels of bin 0 before and after the chain");
+
+        /* The stereo output's meter: centre alone, both sides 3 dB lower. */
+        xbox_AudioEffectsSet(0);
+        for (f = 0; f < 15000; f++) {
+            memset(mixbins, 0, sizeof mixbins);
+            for (i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
+                mixbins[2][i] = 0.5f;
+            mcpx_apu_dsp_frame(d, mixbins);
+        }
+        xbox_AudioEffectsSet(1);
+        check(xbox_AudioOutput(in_db) == 2 && fabsf(in_db[0] + 9.03f) < 0.05f
+              && fabsf(in_db[1] + 9.03f) < 0.05f,
+              "DSP tab: the stereo output's level, the centre folded at -3 dB");
     }
     mcpx_apu_dsp_gprst_write(0);
     mcpx_apu_dsp_ack_poll(d);

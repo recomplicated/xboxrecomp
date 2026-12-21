@@ -1549,10 +1549,9 @@ static const char *slot_make(Slot *s)
     return NULL;
 }
 
-/* Esc: the settings menu, or shuts either. F1: the sound and rumble menu. F10: the
+/* Esc: the settings menu, or shuts either. F1: the developer options. F10: the
  * performance panel. F8: a frame capture, when capture
- * is on (RECOMP_FRAME_CAPTURE, or the menu). Pause: an audio mark. F9: the
- * DSP effects on or off. */
+ * is on (RECOMP_FRAME_CAPTURE, or the menu). Pause: an audio mark. */
 static int key_pressed(unsigned key)
 {
     if (key == VK_F8 && nv2a_capture_on()) {
@@ -1576,8 +1575,6 @@ static int key_pressed(unsigned key)
         nv2a_vk_audio_mark();
         return 1;
     }
-    if (key == VK_F9)
-        return nv2a_vk_audio_effects_toggle();
 #endif
     (void)key;
     return 0;

@@ -27,13 +27,13 @@ int apu_gp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRA
 uint32_t apu_gp_y_read(uint32_t off);
 void apu_gp_y_write(uint32_t off, uint32_t val);
 
-/* The A/B switch (F9, the menu's Audio tab): 1 the effects are heard, 0 they
+/* The A/B switch (the menu's Audio and DSP tabs): 1 the effects are heard, 0 they
  * are bypassed (the chain still runs, so the switch is instant and its
  * delay lines stay current). Any thread. */
 int xbox_AudioEffects(void);
 void xbox_AudioEffectsSet(int on);
 
-/* The menu's Audio tab: what the effects are and do. Any thread; a value
+/* The menu's DSP tab: what the effects are and do. Any thread; a value
  * may be a frame old or mix two frames. */
 typedef struct XboxAudioFx {
     uint32_t at, words;         /* its state: X address and length */
@@ -57,9 +57,12 @@ int xbox_AudioFxState(int k, uint32_t *words, uint8_t *changed, int max);
  * (-1 if none). */
 int xbox_AudioFxUpdates(int64_t *ms_ago);
 /* Each mixbin's level over the last half second, in dB below full scale:
- * as the game's mix put it in, and as the effects left it (the speakers,
- * bins 0-5, are what is heard when the effects are on). */
+ * what the voices sent to it, and what it holds after the effects. Bins 0-5
+ * are the speakers: 5.1 hears them as they are, stereo folded. */
 void xbox_AudioFxLevels(float in_db[32], float out_db[32]);
+/* Channels the device gets (6 or 2), and the stereo output's left and right
+ * level over the last half second (apu_dsp.c). */
+int xbox_AudioOutput(float stereo_db[2]);
 
 /* For tests: the GP's state, and the chain loaded now (NULL if none). */
 const dsp_t *apu_gp_state(void);

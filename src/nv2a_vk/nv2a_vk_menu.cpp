@@ -468,7 +468,7 @@ void window(int which)
     ImGui::SetNextWindowPos(ImVec2(em, em), ImGuiCond_Once);
     ImGui::SetNextWindowSize(ImVec2(wide, 0.0f));       // as high as what is in it
     ImGui::SetNextWindowBgAlpha(0.9f);
-    if (ImGui::Begin(settings ? "Settings (Esc)###settings" : "Sound and rumble (F1)###debug",
+    if (ImGui::Begin(settings ? "Settings (Esc)###settings" : "Developer options (F1)###debug",
                      &open, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse)) {
         status();
         if (settings)
@@ -696,7 +696,7 @@ void nv2a_vk_menu_input(void)
         e[i] = s_events[i];
     s_count = 0;
     ReleaseSRWLockExclusive(&s_lock);
-    // The sound and rumble menu is the mouse's only.
+    // The developer options are the mouse's only.
     const int nav = ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     bool settings = s_open == NV2A_VK_MENU_SETTINGS;
     if (settings)

@@ -706,12 +706,12 @@ for one run.
   the renderer starts (`nv2a_vk_exact_depth()`); the file and the variable win.
 - **The menus** (`nv2a_vk_menu.cpp`, in a build with `XBOXRECOMP_IMGUI`): the
   settings, Basic and Advanced, with Esc or a pad's Back held for
-  `RECOMP_PAD_MENU_MS`; and the sound and rumble one, Audio, DSP and Rumble, with
+  `RECOMP_PAD_MENU_MS`; and the developer options, Audio, DSP and Rumble, with
   F1. Esc shuts either, F1 its own. One is open at a time,
   drawn in the panel's Dear ImGui context, by the thread that presents. The
   window's thread hands it the messages (`xbox_FramebufferWindowOnInput()`); the
   title sees no key, mouse or pad while the settings are open, and no mouse with the
-  sound and rumble menu, which takes nothing else (`xbox_InputSetOverlay()`): the game
+  developer options, which take nothing else (`xbox_InputSetOverlay()`): the game
   can be played beside it. The pads are polled for the settings (`xbox_InputMenuPad()`): D-pad or left stick to move, A to
   choose, the bumpers for the tabs, B to go back: out of a list, then the Basic
   tab's changes, then the menu. The Basic tab is one

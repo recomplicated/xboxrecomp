@@ -242,12 +242,19 @@ static void tz_init(void)
  * 2 surround), 0x10000 Dolby Digital, 0x20000 DTS. Stereo, or surround with
  * Dolby Digital when the player chose 5.1: some titles fill the centre and LFE
  * only with both. Nothing here encodes AC3, the device gets the six channels.
- * RECOMP_AUDIO_SETTING gives the title another word, for tests. */
+ * RECOMP_AUDIO_SETTING gives the title another word, for tests. Also for the
+ * menu's DSP tab. */
+unsigned xbox_AudioSetting(void)
+{
+    const char *e = getenv("RECOMP_AUDIO_SETTING");
+
+    return e && *e ? (unsigned)strtoul(e, NULL, 0) : xa2_output_51() ? 0x10002 : 0;
+}
+
 static ULONG audio_flags(void)
 {
     static ULONG said;
-    const char *e = getenv("RECOMP_AUDIO_SETTING");
-    ULONG flags = e && *e ? (ULONG)strtoul(e, NULL, 0) : xa2_output_51() ? 0x10002 : 0;
+    ULONG flags = xbox_AudioSetting();
 
     if (flags != said) {
         said = flags;
