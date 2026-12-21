@@ -232,7 +232,7 @@ fn main() {
         }
     }
     println!("{:<14} {p:>9} {x:>9} {u:>11} {c:>9}", "TOTAL");
-    if x > 0 {
+    if x > 0 || u > 0 {
         std::process::exit(1);
     }
 }
