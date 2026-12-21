@@ -27,4 +27,5 @@ pub mod manual_scan;
 pub mod xbeconfig;
 pub mod pyjson;
 pub mod cli;
+pub mod abi;
 pub mod disasm;

@@ -1,11 +1,12 @@
 # recomp_rs: the translator and the disassembler in Rust
 
-Two programs, each a port of a Python tool with the same inputs and the
+Three programs, each a port of a Python tool with the same inputs and the
 same output, byte for byte:
 
 | Program | Python | |
 |---|---|---|
 | `xbdisasm` | `python -m tools.disasm` | finds the functions; about 25 times faster |
+| `xbabi_analysis` | `python -m tools.abi_analysis` | guesses calling conventions |
 | `xbrecomp` | `python -m tools.recomp` | writes the C (`gen/`) and `summary.json` |
 
 A game's `regen.sh` (xboxrecomp-common) runs them, and a release's setup
@@ -25,6 +26,9 @@ Run from the toolkit checkout, with the Python's arguments:
 
     target/release/xbdisasm.exe <default.xbe> --analysis-json X/analysis.json \
         --seed-functions <game>/config/seed_functions.json -o X/disasm -v
+    target/release/xbabi_analysis.exe <default.xbe> \
+        --functions X/disasm/functions.json \
+        --identified X/func_id/identified_functions.json --output-dir X/abi
     target/release/xbrecomp.exe <default.xbe> --all --split 1000 \
         --split-functions 1000 --back-edge-yield \
         --disasm-dir X/disasm --func-id-dir X/func_id --abi-dir X/abi \
@@ -62,6 +66,7 @@ refused with a message: `--entry-stubs`, `--manual-functions` with
 | `disasm/image.rs` | `tools/disasm/loader.py` |
 | `disasm/functions.rs`, `disasm/labels.rs`, `disasm/xrefs.rs`, `disasm/output.rs` | the same names in `tools/disasm` |
 | `disasm/cli.rs` | `tools/disasm/__main__.py`, `disasm.py` |
+| `abi.rs` | `tools/abi_analysis` |
 
 A fix to one of those Python files is a fix to its Rust file too. Where
 the Python's output depends on its own iteration order (a `set` of
