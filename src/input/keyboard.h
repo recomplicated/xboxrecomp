@@ -134,11 +134,12 @@ int  xbox_InputKeyboardOn(void);
 /* 0 when it is not, else 1 with *out filled by xbox_InputKeyboardState(). */
 int  xbox_InputKeyboardPoll(XBOX_INPUT_STATE *out);
 
-/* Non-zero while an overlay drawn on the game's window (a host-side
- * settings menu) has the keyboard and mouse: the keys read as released and
- * the mouse layer (RECOMP_MKB) lets go of the pointer. The pads read as
- * untouched too; the menu reads them by xbox_InputMenuPad(). */
-void xbox_InputSetOverlay(int on);
+/* What an overlay drawn on the game's window (a host-side menu) has of the
+ * input; 0: nothing. With either the mouse layer (RECOMP_MKB) lets go of the
+ * pointer. ALL: the keys read as released and the pads as untouched; the menu
+ * reads those by xbox_InputMenuPad(). MOUSE: keys and pads stay the title's. */
+enum { XBOX_OVERLAY_ALL = 1, XBOX_OVERLAY_MOUSE = 2 };
+void xbox_InputSetOverlay(int what);
 int  xbox_InputOverlay(void);
 
 /* The map, row by row (tests, and the table in README.md). */

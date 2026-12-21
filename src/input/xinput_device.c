@@ -93,7 +93,7 @@ static void title_pad(DWORD port, XBOX_GAMEPAD *pad)
     if (touched(pad))
         s_pad_used = 1;
     pad->wButtons = xbox_PadHoldApply(port, pad->wButtons, GetTickCount64());
-    xbox_PadGate(&gate[port], pad, xbox_InputOverlay());
+    xbox_PadGate(&gate[port], pad, xbox_InputOverlay() == XBOX_OVERLAY_ALL);
 }
 
 /* ======================================================================== */

@@ -6529,9 +6529,11 @@ static void test_menu(void)
     CHECK(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) > 100);
 
     /* F1: the other menu, for the sound and rumble, in place of this one; F1 or Esc
-     * shut it, and Esc opens the settings again. */
-    CHECK(s_on_key(VK_F1) && nv2a_vk_menu_open() == NV2A_VK_MENU_DEBUG && s_input_overlay == 1);
+     * shut it, and Esc opens the settings again. It has the mouse only. */
+    CHECK(s_on_key(VK_F1) && nv2a_vk_menu_open() == NV2A_VK_MENU_DEBUG && s_input_overlay == 2);
     menu_pictures();
+    CHECK(!s_on_input(WM_KEYDOWN, 'W', 0) && !s_on_input(WM_KEYUP, 'W', 0));  /* the title's */
+    CHECK(s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(790, 470)));
     CHECK(s_on_key(VK_F1) && !nv2a_vk_menu_open() && s_input_overlay == 0);
     CHECK(s_on_key(VK_F1) && s_on_key(VK_ESCAPE) && !nv2a_vk_menu_open());
     CHECK(s_on_key(VK_ESCAPE) && nv2a_vk_menu_open() == NV2A_VK_MENU_SETTINGS);
@@ -7006,7 +7008,7 @@ static void test_present(void)
     /* Its window closed, the title goes on. */
     CHECK(nv2a_vk_present_on() && s_external == 3);
 #if defined(XBOXRECOMP_IMGUI)
-    CHECK(s_on_key(VK_F1) && s_input_overlay == 1);
+    CHECK(s_on_key(VK_F1) && s_input_overlay == 2);
 #endif
     window = (HWND)s_window;
     s_window = NULL;

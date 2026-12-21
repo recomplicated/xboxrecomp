@@ -1,8 +1,9 @@
 /*
  * The settings (nv2a_vk_settings.h) as a menu over the picture: Esc, or Back held
  * on a pad (../input/pad_hold.h). F1 opens the other one, of the sound and rumble
- * (the Audio, DSP and Rumble tabs). While one is
- * open the keyboard, the mouse and the pads are its own. Built
+ * (the Audio, DSP and Rumble tabs). While the
+ * settings are open the keyboard, the mouse and the pads are theirs; the other has
+ * the mouse only, so that the game can be played beside it. Built
  * with XBOXRECOMP_IMGUI, and drawn where the performance panel is.
  */
 #ifndef NV2A_VK_MENU_H

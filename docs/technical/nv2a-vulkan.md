@@ -710,8 +710,9 @@ for one run.
   F1. Esc shuts either, F1 its own. One is open at a time,
   drawn in the panel's Dear ImGui context, by the thread that presents. The
   window's thread hands it the messages (`xbox_FramebufferWindowOnInput()`); the
-  title sees no key, mouse or pad meanwhile (`xbox_InputSetOverlay()`). The pads
-  are polled for it (`xbox_InputMenuPad()`): D-pad or left stick to move, A to
+  title sees no key, mouse or pad while the settings are open, and no mouse with the
+  sound and rumble menu, which takes nothing else (`xbox_InputSetOverlay()`): the game
+  can be played beside it. The pads are polled for the settings (`xbox_InputMenuPad()`): D-pad or left stick to move, A to
   choose, the bumpers for the tabs, B to go back: out of a list, then the Basic
   tab's changes, then the menu. The Basic tab is one
   column of rows of its own (`setting()`), for a pad: left and right change the

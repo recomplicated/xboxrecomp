@@ -29,7 +29,7 @@
 static volatile unsigned char s_key_down[256];
 static volatile int s_overlay;
 
-void xbox_InputSetOverlay(int on) { s_overlay = on != 0; }
+void xbox_InputSetOverlay(int what) { s_overlay = what; }
 int  xbox_InputOverlay(void) { return s_overlay; }
 
 void xbox_InputKeySet(int vk, int down)
@@ -264,10 +264,11 @@ void xbox_InputKeyboardState(XBOX_INPUT_STATE *out)
     static DWORD packet;
     InputBindings b;
     uint8_t down[INPUT_KEY_COUNT];
+    int taken = s_overlay == XBOX_OVERLAY_ALL;
 
     /* One snapshot of the table, so a poll sees one set of keys. */
     for (int vk = 0; vk < INPUT_KEY_COUNT; vk++)
-        down[vk] = s_overlay ? 0 : s_key_down[vk];
+        down[vk] = taken ? 0 : s_key_down[vk];
     xbox_InputKeyboardBindings(&b);
 
     memset(out, 0, sizeof *out);

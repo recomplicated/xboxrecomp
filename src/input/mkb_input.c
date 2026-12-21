@@ -323,7 +323,7 @@ int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState)
     WORD b = 0;
     BYTE analog[8];
     LONG dx, dy, wheel, btn;
-    int any = 0, i;
+    int any = 0, i, overlay;
     static DWORD packet;
 
     if (!pState || dwPort != 0 || !mkb_enabled())
@@ -337,13 +337,15 @@ int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState)
     }
 
     /* An overlay menu has the pointer: show it, drop what moved meanwhile. */
-    if (xbox_InputOverlay()) {
+    overlay = xbox_InputOverlay();
+    if (overlay) {
         mkb_manage_cursor(0);
         InterlockedExchange(&s_dx, 0);
         InterlockedExchange(&s_dy, 0);
         InterlockedExchange(&s_wheel, 0);
         InterlockedExchange(&s_mouse_btn, 0);
-        return 0;
+        if (overlay == XBOX_OVERLAY_ALL)
+            return 0;
     }
 
     /* Foreground gate: while the user is elsewhere the mouse belongs to
@@ -358,7 +360,7 @@ int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState)
         memset((void *)s_vk_down, 0, sizeof s_vk_down);
         return 0;
     }
-    mkb_manage_cursor(1);
+    mkb_manage_cursor(!overlay);
 
     dx    = InterlockedExchange(&s_dx, 0);
     dy    = InterlockedExchange(&s_dy, 0);

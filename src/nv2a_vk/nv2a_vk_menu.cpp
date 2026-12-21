@@ -18,11 +18,9 @@
 #include <cstring>
 
 #include "../input/input_focus.h"
+#include "../input/keyboard.h"
 #include "../input/pad_hold.h"
 #include "../input/xinput_xbox.h"
-
-extern "C" void xbox_InputSetOverlay(int on);
-extern "C" void xbox_InputKeysClear(void);
 
 namespace {
 
@@ -415,14 +413,15 @@ void advanced(float left)
 }
 
 // The tabs, in the order they are drawn: the settings', then the other menu's. The
-// bumpers go round the open menu's.
+// bumpers go round the settings'.
 enum { TAB_BASIC, TAB_ADVANCED, TAB_AUDIO, TAB_DSP, TAB_RUMBLE, TABS };
 int s_tab;              // the open one
 bool s_back;            // B: shut the menu after this picture
 int s_tab_to = -1;      // a bumper's, until it is open
 
-void bumpers(int first, int count)
+void bumpers(void)
 {
+    const int count = TAB_AUDIO;
     int by = int(ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false))
            - int(ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false));
 
@@ -430,11 +429,11 @@ void bumpers(int first, int count)
     if (!by || ImGui::IsAnyItemActive() || ImGui::IsKeyDown(ImGuiKey_GamepadFaceLeft)
         || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
         return;
-    int at = (s_tab_to < 0 ? s_tab : s_tab_to) - first;
+    int at = s_tab_to < 0 ? s_tab : s_tab_to;
 
-    if (at < 0 || at >= count)
+    if (at >= count)
         at = 0;
-    s_tab_to = first + (at + by + count) % count;
+    s_tab_to = (at + by + count) % count;
 }
 
 bool tab(const char *name, int which)
@@ -473,9 +472,7 @@ void window(int which)
                      &open, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse)) {
         status();
         if (settings)
-            bumpers(TAB_BASIC, TAB_AUDIO - TAB_BASIC);
-        else
-            bumpers(TAB_AUDIO, TABS - TAB_AUDIO);
+            bumpers();
         if (settings && ImGui::BeginTabBar("tabs")) {
             if (tab("Basic", TAB_BASIC)) {
                 basic(left);
@@ -502,7 +499,7 @@ void window(int which)
             }
             ImGui::EndTabBar();
         }
-        if (ImGui::IsWindowAppearing())
+        if (settings && ImGui::IsWindowAppearing())
             ImGui::SetNavCursorVisible(true);
     }
     ImGui::End();
@@ -552,7 +549,6 @@ void pads(ImGuiIO &io)
     bool shut = s_pad_new.exchange(false) || !xbox_InputFocused();
     XBOX_GAMEPAD p = {};
 
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
     if (xbox_InputMenuPad(&p, shut))
         io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
     else
@@ -700,7 +696,13 @@ void nv2a_vk_menu_input(void)
         e[i] = s_events[i];
     s_count = 0;
     ReleaseSRWLockExclusive(&s_lock);
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    // The sound and rumble menu is the mouse's only.
+    const int nav = ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    bool settings = s_open == NV2A_VK_MENU_SETTINGS;
+    if (settings)
+        io.ConfigFlags |= nav;
+    else
+        io.ConfigFlags &= ~nav;
     for (i = 0; i < n; i++) {
         switch (e[i].message) {
         case WM_KEYDOWN:
@@ -724,7 +726,8 @@ void nv2a_vk_menu_input(void)
             break;
         }
     }
-    pads(io);
+    if (settings)
+        pads(io);
 }
 
 void nv2a_vk_menu_draw(void)
@@ -760,11 +763,12 @@ void nv2a_vk_menu_show(int which)
     s_draft_drop = true;
     if (was == NV2A_VK_MENU_DEBUG)
         nv2a_vk_rumble_closed();
-    if (!was != !which)
-        xbox_InputSetOverlay(which != 0);
-    if (!which || was)
-        return;                         // shut, or the keys were already the menu's
-    xbox_InputKeysClear();
+    xbox_InputSetOverlay(which == NV2A_VK_MENU_SETTINGS ? XBOX_OVERLAY_ALL
+                         : which ? XBOX_OVERLAY_MOUSE : 0);
+    if (!which)
+        return;
+    if (which == NV2A_VK_MENU_SETTINGS)
+        xbox_InputKeysClear();          // their releases go to the menu
     AcquireSRWLockExclusive(&s_lock);
     s_count = 0;
     s_events[s_count++] = { WM_KILLFOCUS, 0, 0, 0 };    // nothing is held
@@ -780,8 +784,11 @@ int nv2a_vk_menu_message(unsigned message, uintptr_t w, intptr_t l)
         return 0;
     }
     switch (message) {
-    case WM_KEYDOWN:
-    case WM_KEYUP: case WM_MOUSEMOVE: case WM_MOUSEWHEEL: case WM_KILLFOCUS:
+    case WM_KEYDOWN: case WM_KEYUP:
+        if (s_open != NV2A_VK_MENU_SETTINGS)
+            return 0;                   // the title's
+        break;
+    case WM_MOUSEMOVE: case WM_MOUSEWHEEL: case WM_KILLFOCUS:
     case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_RBUTTONDOWN: case WM_RBUTTONUP:
     case WM_MBUTTONDOWN: case WM_MBUTTONUP:
         break;

@@ -190,6 +190,15 @@ static void test_combos(void)
     CHECK(st.Gamepad.wButtons == (0x0010 | 0x0001), "Enter+Up: 0x%04X", st.Gamepad.wButtons);
     CHECK(st.Gamepad.bAnalogButtons[0] == 255, "Z: A %d", st.Gamepad.bAnalogButtons[0]);
 
+    /* An overlay with all of the input takes the keys, one with the mouse does not. */
+    xbox_InputSetOverlay(XBOX_OVERLAY_ALL);
+    xbox_InputKeyboardState(&st);
+    CHECK(st.Gamepad.wButtons == 0, "overlay: 0x%04X", st.Gamepad.wButtons);
+    xbox_InputSetOverlay(XBOX_OVERLAY_MOUSE);
+    xbox_InputKeyboardState(&st);
+    CHECK(st.Gamepad.wButtons == (0x0010 | 0x0001), "mouse overlay: 0x%04X", st.Gamepad.wButtons);
+    xbox_InputSetOverlay(0);
+
     /* Clear releases everything. */
     xbox_InputKeysClear();
     for (int vk = 0; vk < 256; vk++)
