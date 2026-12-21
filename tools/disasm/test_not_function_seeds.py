@@ -57,6 +57,27 @@ class NotFunctionTest(unittest.TestCase):
         self.assertNotIn(callee, det.functions)
         self.assertIn(BASE, det.functions)
 
+    def test_a_marked_tail_jump_target_does_not_hang(self):
+        # +0:  jmp CALLEE, past another function's prologue at +16
+        # +32: CALLEE. The tail-jump pass proposed it again in every round.
+        callee = BASE + 32
+        body = b"\x55\x8b\xec\x5d\xc3".ljust(16, b"\xcc")
+        data = b"\xe9" + struct.pack("<i", callee - (BASE + 5))
+        engine, image = _engine(data.ljust(16, b"\xcc") + body * 2)
+        det = FunctionDetector(engine, image, XRefTracker(), LabelManager())
+        det.not_functions = {callee}
+        rounds = []
+        run = det._pass_tail_jump_targets
+
+        def counted(sections):
+            rounds.append(1)
+            self.assertLess(len(rounds), 10, "the pass repeats forever")
+            return run(sections)
+
+        det._pass_tail_jump_targets = counted
+        det.detect_all([image.section])
+        self.assertNotIn(callee, det.functions)
+
     def test_seed_file_entries(self):
         entries = [{"start": "0x00010000"},
                    {"start": "0x00010010", "not_function": True}]

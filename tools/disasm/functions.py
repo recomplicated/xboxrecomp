@@ -1192,7 +1192,9 @@ class FunctionDetector:
 
             self._add_candidate(target, config.CONFIDENCE_TAIL_JUMP,
                                 "tail_jump_target")
-            added = True
+            # A not_function address is never added: counting it would have
+            # the caller repeat this pass forever.
+            added = added or target in self._candidates
 
         added = self._pass_cond_branch_orphans(bodies, starts, reachable) or added
         return added
