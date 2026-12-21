@@ -20,6 +20,7 @@
  *   format 2 the top 24.
  */
 #include "apu_gp.h"
+#include "apu_mixcap.h"
 #include "apu_regs.h"
 #include "apu_shim.h"
 
@@ -149,6 +150,7 @@ static void load_code(MCPXAPUState *d, uint32_t n)
             return;
         }
     h = apu_gp_hash(words, n);
+    apu_mixcap_fx(MIXCAP_FX_CODE, 0x171, words, n);
 
     /* DirectSound clears X:$80-$FFF and Y before loading, and sets
      * m0-m5 linear (the others already are). */
@@ -176,6 +178,7 @@ static void load_code(MCPXAPUState *d, uint32_t n)
 
 static void load_state(MCPXAPUState *d, uint32_t src, uint32_t dest, uint32_t n)
 {
+    static uint32_t words[0x1800];
     uint32_t i, v;
 
     /* The program's DMA reaches X up to $17FF. */
@@ -188,8 +191,9 @@ static void load_state(MCPXAPUState *d, uint32_t src, uint32_t dest, uint32_t n)
             fprintf(stderr, "[APU-GP] effects state: scratch 0x%X unmapped\n", src + 4 * i);
             return;
         }
-        s_gp.x[gp_mixbuf(dest + i)] = v;
+        s_gp.x[gp_mixbuf(dest + i)] = words[i] = v;
     }
+    apu_mixcap_fx(MIXCAP_FX_STATE, dest, words, n);
     if (!s_base_set) {
         memcpy(s_base, s_gp.x, sizeof s_base);
         s_base_set = 1;

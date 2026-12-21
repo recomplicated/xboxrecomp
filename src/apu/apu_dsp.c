@@ -153,6 +153,7 @@ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
     if (qatomic_read(&s_gp_reset_pending)) {
         qatomic_set(&s_gp_reset_pending, 0);
         apu_gp_reset();
+        apu_mixcap_fx(MIXCAP_FX_RESET, 0, NULL, 0);
     }
     if (s_dsp_ack_auto) {
         uint32_t *slot = dsp_ack_auto_slot(d);
@@ -231,9 +232,10 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
      * BL BR); 6 on are sends, which DirectSound's effects read. */
     int off = (d->ep_frame_div % 8) * NUM_SAMPLES_PER_FRAME;
     /* The VP's 32 mixbins as they are, before the effects use them. */
-    apu_mixcap_frame((const float (*)[NUM_SAMPLES_PER_FRAME])mixbins);
+    apu_mixcap_frame((const float (*)[NUM_SAMPLES_PER_FRAME])mixbins, 0);
     /* With a translated chain, bins 0-5 are what the GP sends the EP. */
     int gp_fx = !s_gp_in_reset && apu_gp_frame(d, mixbins);
+    apu_mixcap_frame((const float (*)[NUM_SAMPLES_PER_FRAME])mixbins, 1);
 
     if (d->monitor.point != MCPX_APU_DEBUG_MON_VP) {
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
