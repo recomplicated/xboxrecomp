@@ -1,5 +1,5 @@
 /*
- * The audio smoke test's Audio tab (nv2a_vk_audio.h). It only reads: totals,
+ * The audio smoke test's Glitches tab (nv2a_vk_audio.h). It only reads: totals,
  * the device queue and the event ring, through the xbox_Audio* calls; the
  * events it keeps are copied on the panel's thread while it is drawn.
  */
@@ -27,6 +27,7 @@ int         xbox_AudioQueueMin(void);
 int         xbox_AudioQueueHigh(void);
 int         xbox_AudioEvents(XboxAudioEvent *out, int max, uint32_t *cursor);
 void        xbox_AudioMark(void);
+int         xbox_AudioMarkFile(char *buf, int size);
 int         xbox_AudioEventText(const XboxAudioEvent *e, char *buf, int size);
 int         xbox_AudioEffects(void);        /* src/apu/apu_gp.h, the A/B switch */
 void        xbox_AudioEffectsSet(int on);
@@ -62,6 +63,7 @@ NONE(int, xbox_AudioQueueHigh, (void), 0)
 NONE(int, xbox_AudioEvents, (XboxAudioEvent *, int, uint32_t *), 0)
 NONE(int, xbox_AudioEventText, (const XboxAudioEvent *, char *buf, int size),
      (size > 0 ? (buf[0] = 0) : 0))
+NONE(int, xbox_AudioMarkFile, (char *, int), 0)
 NONE(int, xbox_AudioEffects, (void), -1)
 extern "C" void xbox_AudioEffectsSet_none(int) {}
 NV2A_VK_STANDIN(void, xbox_AudioEffectsSet, (int))
@@ -81,14 +83,20 @@ NV2A_VK_STANDIN(void, xbox_AudioMark, (void))
 namespace {
 
 /* apu_stats.h's categories, by number */
-enum { CAT_SIGNAL = 4, CAT_MARK = 5, CATS = 6 };
+enum { CAT_HOST, CAT_TIMING, CAT_TITLE, CAT_STREAM, CAT_SIGNAL, CAT_MARK, CATS };
 
 const ImVec4 kClean(0.45f, 0.85f, 0.45f, 1.0f);
 const ImVec4 kCause(1.0f, 0.75f, 0.3f, 1.0f);
 const ImVec4 kHeard(1.0f, 0.45f, 0.4f, 1.0f);
+const ImVec4 kMark(0.6f, 0.75f, 1.0f, 1.0f);
+
+/* red for what is heard, amber for what may cause it */
+const ImVec4 &colour(int c)
+{
+    return c == CAT_MARK ? kMark : c == CAT_SIGNAL || c == CAT_HOST ? kHeard : kCause;
+}
 
 std::atomic<uint64_t> s_marked_at;              // GetTickCount64 of the last Pause
-std::atomic<unsigned> s_marks;
 
 /* The events read so far, the last HISTORY of them (panel thread). */
 const unsigned HISTORY = 8192;
@@ -153,43 +161,59 @@ void tip(const char *text)
     }
 }
 
-/* One row per category: clean, or how often it fired in the span. */
-void verdict(int64_t from, int64_t to, bool whole)
-{
-    unsigned count[CATS] = {};
-    int kinds = xbox_AudioStatKinds(), cats = xbox_AudioCategories();
+/* How often each kind fired in the span; the whole run from the totals. */
+const int KINDS = 32;
+unsigned s_count[KINDS];
 
-    if (whole) {
-        for (int k = 0; k < kinds; k++) {
-            int c = xbox_AudioStatCategory(k);
-            if (c >= 0 && c < CATS)
-                count[c] += xbox_AudioStatTotal(k);
-        }
-    } else {
-        for (unsigned i = first(); i < s_n; i++) {
-            int c = xbox_AudioStatCategory(ev(i).kind);
-            if (ev(i).t_us >= from && ev(i).t_us <= to && c >= 0 && c < CATS)
-                count[c]++;
-        }
-    }
-    if (!ImGui::BeginTable("verdict", 2, ImGuiTableFlags_SizingFixedFit))
+void count(int64_t from, int64_t to, bool whole)
+{
+    for (int k = 0; k < KINDS; k++)
+        s_count[k] = whole && k < xbox_AudioStatKinds() ? xbox_AudioStatTotal(k) : 0;
+    for (unsigned i = first(); i < s_n && !whole; i++)
+        if (ev(i).t_us >= from && ev(i).t_us <= to && ev(i).kind >= 0 && ev(i).kind < KINDS)
+            s_count[ev(i).kind]++;
+}
+
+void times(unsigned n, const ImVec4 &fired)
+{
+    if (n)
+        ImGui::TextColored(fired, "%u", n);
+    else
+        ImGui::TextColored(kClean, "clean");
+}
+
+/* A row per category, which opens to its kinds. */
+void tally(const char *id, const int *cats, int n)
+{
+    if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingFixedFit))
         return;
     ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 11.0f);
     ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch);
-    for (int c = 0; c < cats && c < CATS; c++) {
-        if (c == CAT_MARK)
-            continue;
+    for (int i = 0; i < n; i++) {
+        int c = cats[i], kinds = xbox_AudioStatKinds();
+        unsigned sum = 0;
+        for (int k = 0; k < kinds && k < KINDS; k++)
+            if (xbox_AudioStatCategory(k) == c)
+                sum += s_count[k];
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
-        ImGui::TextUnformatted(xbox_AudioCategoryName(c));
+        bool open = ImGui::TreeNodeEx(xbox_AudioCategoryName(c), ImGuiTreeNodeFlags_SpanAvailWidth);
         tip(xbox_AudioCategoryHint(c));
         ImGui::TableNextColumn();
-        if (!count[c])
-            ImGui::TextColored(kClean, "clean");
-        else
-            ImGui::TextColored(c == CAT_SIGNAL ? kHeard : kCause, "%u event%s", count[c],
-                               count[c] == 1 ? "" : "s");
-        tip(xbox_AudioCategoryHint(c));
+        times(sum, colour(c));
+        if (!open)
+            continue;
+        for (int k = 0; k < kinds && k < KINDS; k++) {
+            if (xbox_AudioStatCategory(k) != c)
+                continue;
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(xbox_AudioStatName(k));
+            tip(xbox_AudioStatHint(k));
+            ImGui::TableNextColumn();
+            times(s_count[k], colour(c));
+        }
+        ImGui::TreePop();
     }
     ImGui::EndTable();
 }
@@ -222,9 +246,8 @@ void timeline(int64_t from, int64_t to)
         if (e.t_us < from || e.t_us > to || c < 0 || c >= cats)
             continue;
         float x = at.x + label + float((e.t_us - from) * per), y = at.y + row * c;
-        ImVec4 col = c == CAT_MARK ? ImVec4(0.6f, 0.75f, 1.0f, 1.0f) : c == CAT_SIGNAL ? kHeard : kCause;
         dl->AddRectFilled(ImVec2(x - 1.0f, y + 1.0f), ImVec2(x + 1.0f, y + row - 1.0f),
-                          ImGui::GetColorU32(col));
+                          ImGui::GetColorU32(colour(c)));
     }
     char ends[32];
     snprintf(ends, sizeof ends, "%.0f s", (to - from) / 1e6);
@@ -266,27 +289,21 @@ void latest(int64_t from, int64_t to, int64_t now)
         ImGui::TextDisabled("No events.");
 }
 
-/* Every kind with its total since the start. */
-void kinds(void)
+/* The sound ahead of the device: under one of its buffers (512 samples by
+ * default) it is about to run out. */
+void buffered(void)
 {
-    int n = xbox_AudioStatKinds();
+    int lo = xbox_AudioQueueMin(), hi = xbox_AudioQueueHigh();
 
-    if (!ImGui::BeginTable("kinds", 3, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg))
+    if (lo < 0) {
+        ImGui::TextDisabled("Sound buffered: nothing played yet");
         return;
-    ImGui::TableSetupColumn("kind", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 7.0f);
-    ImGui::TableSetupColumn("where", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 11.0f);
-    ImGui::TableSetupColumn("total", ImGuiTableColumnFlags_WidthStretch);
-    for (int k = 0; k < n; k++) {
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn();
-        ImGui::TextUnformatted(xbox_AudioStatName(k));
-        tip(xbox_AudioStatHint(k));
-        ImGui::TableNextColumn();
-        ImGui::TextDisabled("%s", xbox_AudioCategoryName(xbox_AudioStatCategory(k)));
-        ImGui::TableNextColumn();
-        ImGui::Text("%u", xbox_AudioStatTotal(k));
     }
-    ImGui::EndTable();
+    ImGui::Text("Sound buffered: up to %.0f ms, lowest", hi / 48.0);
+    tip("Sound already made and waiting for the device. The lowest is of the last second; at 0 the "
+        "device runs dry and you hear a gap.");
+    ImGui::SameLine();
+    ImGui::TextColored(lo < 512 ? kCause : kClean, "%.0f ms", lo / 48.0);
 }
 
 /* The DSP tab. Mixbin roles are DirectSound's: 6-9 feed the crosstalk
@@ -471,7 +488,6 @@ void nv2a_vk_audio_dsp_tab(void)
 void nv2a_vk_audio_mark(void)
 {
     xbox_AudioMark();
-    s_marks++;
     s_marked_at = GetTickCount64();
 }
 
@@ -485,6 +501,7 @@ void nv2a_vk_audio_notice_draw(void)
 {
     const ImGuiViewport *view = ImGui::GetMainViewport();
     float em = ImGui::GetFontSize();
+    char file[600] = "";
 
     if (!nv2a_vk_audio_notice())
         return;
@@ -494,14 +511,25 @@ void nv2a_vk_audio_notice_draw(void)
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs
                      | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing
                      | ImGuiWindowFlags_NoNav)) {
-        ImGui::Text("Audio mark %u: the last 10 s saved", s_marks.load());
+        switch (xbox_AudioMarkFile(file, sizeof file)) {
+        case 1:
+            ImGui::Text("Last 10 s of sound saved: %s", file);
+            break;
+        case -1:
+            ImGui::Text("Sound not saved: cannot write %s", file);
+            break;
+        default:
+            ImGui::TextUnformatted("Saving the last 10 s of sound");
+        }
     }
     ImGui::End();
 }
 
 void nv2a_vk_audio_tab(void)
 {
-    static const char *const kWindows[3] = { "Last minute", "Around the last mark", "Since start" };
+    static const char *const kWindows[3] = { "Last minute", "Around the last save", "Since start" };
+    static const int kAudible[] = { CAT_SIGNAL, CAT_HOST };
+    static const int kCauses[] = { CAT_TIMING, CAT_TITLE, CAT_STREAM };
     int64_t now = xbox_AudioNowUs(), from, to;
 
     if (!xbox_AudioStatKinds()) {
@@ -509,40 +537,27 @@ void nv2a_vk_audio_tab(void)
         return;
     }
     pull();
-    if (ImGui::Button("Mark now (Pause)"))
+    if (ImGui::Button("Save last 10 s (Pause)"))
         nv2a_vk_audio_mark();
-    tip("Saves the last 10 s of sound, the events, the voices and the pad input to "
-        "RECOMP_AUDIO_MARK_DIR (runs/audio-marks). Press Pause in the game just after a glitch.");
-    ImGui::SameLine();
-    {
-        int fx = xbox_AudioEffects();
-        bool on = fx > 0;
-        ImGui::BeginDisabled(fx < 0);
-        if (ImGui::Checkbox("DSP effects", &on))
-            xbox_AudioEffectsSet(on);
-        ImGui::EndDisabled();
-        tip("Hear the title's DSP effects (reverb, echo), or the game's mix without them, to "
-            "compare. They keep running either way, so the switch is instant.");
-    }
+    tip("Saves the sound as it was played, with the events, the voices and the pad input beside it, "
+        "in runs/audio-marks (RECOMP_AUDIO_MARK_DIR). Press Pause in the game just after a glitch.");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11.0f);
     ImGui::Combo("##window", &s_window, kWindows, 3);
+    tip("The time the whole tab looks at. Since start counts everything; the others keep at most "
+        "20 of a kind a second.");
+    buffered();
     if (!span(now, &from, &to)) {
-        ImGui::TextDisabled("No mark yet.");
+        ImGui::TextDisabled("Nothing saved yet.");
         return;
     }
-    verdict(from, to, s_window == 2);
-    {
-        int lo = xbox_AudioQueueMin(), hi = xbox_AudioQueueHigh();
-        if (lo < 0)
-            ImGui::TextDisabled("Device queue: nothing played yet");
-        else
-            ImGui::TextDisabled("Device queue: lowest %d samples in the last second, high %d", lo, hi);
-    }
-    ImGui::Separator();
+    count(from, to, s_window == 2);
+    ImGui::SeparatorText("Audible");
+    tally("audible", kAudible, 2);
+    ImGui::SeparatorText("Possible causes");
+    tally("causes", kCauses, 3);
+    ImGui::SeparatorText("When");
     timeline(from, to);
-    ImGui::Separator();
+    ImGui::SeparatorText("Latest");
     latest(from, to, now);
-    if (ImGui::CollapsingHeader("Every kind, since start"))
-        kinds();
 }

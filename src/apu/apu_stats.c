@@ -71,23 +71,19 @@ static const struct { const char *name, *hint; int cat; } s_kind[APU_ST_KINDS] =
 };
 
 static const struct { const char *name, *hint; } s_cat[APU_CAT_COUNT] = {
-    { "Host device",
-      "The host's audio device: underruns, refused buffers, a stalled device. "
-      "Next: RECOMP_AUDIO_HOST=1 (host playback accounting), the device buffers "
-      "(RECOMP_AUDIO_BUF_COUNT, RECOMP_AUDIO_BUF_SAMPLES), another program holding the device." },
+    /* what to run next for each: src/apu/README.md, "Finding a glitch" */
+    { "Sound device",
+      "The host's audio device ran out of sound, had too much of it, or stopped taking it. Sound was lost." },
     { "APU timing",
-      "The APU frame thread: gaps, the front end held by the title's sound code, a stopped sequencer. "
-      "Next: RECOMP_APU_TRACE=1 ([APU-IRQ] lines), then RECOMP_APU_TRACE_REGS around one gap." },
-    { "Title held up",
-      "The title's threads: slow file reads, long busy-waits. A sound whose data or command comes late starts late. "
-      "Next: RECOMP_LOG_READS=1 around the moment, or the stalling caller in a debugger." },
+      "The APU's thread came late, or the game held it up. A short delay is covered by the sound already buffered." },
+    { "Game held up",
+      "The game's threads waited: slow file reads, long busy-waits. A sound whose data or command comes late "
+      "starts late. Often harmless." },
     { "Stream supply",
-      "Stream voices: one ran dry and was refilled late (the title's feeder). "
-      "Next: RECOMP_APU_SSL_LOG=<voice> on the voice the event names." },
+      "A streamed sound (music, speech) ran out of data and the game refilled it late." },
     { "Output signal",
-      "What reached the device: holes, clicks, jumps on the APU's frame edges, clipping. With every row above clean "
-      "the cause is inside the mix: the mark's voice list for candidates, then RECOMP_APU_SOLO=<voice> and "
-      "RECOMP_APU_VOICE_DUMP=<voice>." },
+      "The sound sent to the device, checked for silence cut into it, clicks and clipping. With no possible cause "
+      "at the same moment, the fault is in the mix itself." },
     { "Marks", "Moments you marked with Pause." },
 };
 

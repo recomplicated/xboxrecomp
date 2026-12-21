@@ -27,7 +27,7 @@ int apu_gp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRA
 uint32_t apu_gp_y_read(uint32_t off);
 void apu_gp_y_write(uint32_t off, uint32_t val);
 
-/* The A/B switch (the menu's Audio and DSP tabs): 1 the effects are heard, 0 they
+/* The A/B switch (the menu's DSP tab): 1 the effects are heard, 0 they
  * are bypassed (the chain still runs, so the switch is instant and its
  * delay lines stay current). Any thread. */
 int xbox_AudioEffects(void);

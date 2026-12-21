@@ -139,6 +139,19 @@ Access to 0xFE800000+
 
 This allows recompiled code to access APU registers using normal memory operations, exactly as the original Xbox code did.
 
+## Finding a glitch
+
+The Glitches tab of the developer options (F1, `apu_stats.c`) counts what was heard and
+what may have caused it. What to run next, by the row that fired:
+
+| Row | Next |
+|---|---|
+| Sound device | `RECOMP_AUDIO_HOST=1` (host playback accounting); the device buffers, `RECOMP_AUDIO_BUF_COUNT` and `RECOMP_AUDIO_BUF_SAMPLES`; another program holding the device |
+| APU timing | `RECOMP_APU_TRACE=1` (`[APU-IRQ]` lines), then `RECOMP_APU_TRACE_REGS` around one gap |
+| Game held up | `RECOMP_LOG_READS=1` around the moment, or the stalling caller in a debugger |
+| Stream supply | `RECOMP_APU_SSL_LOG=<voice>` on the voice the event names |
+| Output signal, no cause at the same moment | The fault is in the mix: the saved `.txt`'s voices for candidates, then `RECOMP_APU_SOLO=<voice>` and `RECOMP_APU_VOICE_DUMP=<voice>` |
+
 ## Voice Processor Details
 
 The VP processes 256 hardware voices per frame:

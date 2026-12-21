@@ -1,5 +1,5 @@
 /*
- * The audio smoke test (src/apu/apu_stats.h) in the menu: its Audio tab,
+ * The audio smoke test (src/apu/apu_stats.h) in the menu: its Glitches tab,
  * its DSP tab, and Pause to mark a glitch. Built with XBOXRECOMP_IMGUI. A program without the
  * APU (the replay tool, the draw test) gets an empty tab.
  */

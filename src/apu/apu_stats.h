@@ -19,7 +19,7 @@ extern "C" {
 #endif
 
 /* Where a cause would lie. The panel shows one verdict row per category;
- * names and next steps come from xbox_AudioCategoryName/Hint. */
+ * names come from xbox_AudioCategoryName/Hint. */
 enum {
     APU_CAT_HOST,       /* the host audio device */
     APU_CAT_TIMING,     /* the APU frame thread */
@@ -106,7 +106,7 @@ int         xbox_AudioStatCategory(int kind);
 uint32_t    xbox_AudioStatTotal(int kind);
 int         xbox_AudioCategories(void);
 const char *xbox_AudioCategoryName(int cat);
-/* what the category covers and what to run next when it fired */
+/* what the category covers; README.md says what to run next */
 const char *xbox_AudioCategoryHint(int cat);
 /* the lowest device queue (samples) in the last whole second; -1 none yet */
 int         xbox_AudioQueueMin(void);

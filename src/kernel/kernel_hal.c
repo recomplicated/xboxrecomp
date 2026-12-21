@@ -707,7 +707,7 @@ VOID __stdcall xbox_KeStallExecutionProcessor(ULONG MicroSeconds)
     if (MicroSeconds == 0)
         return;
     /* A long stall holds whichever thread called it, often the timer
-     * thread's DPCs: counted for the audio panel. */
+     * thread's DPCs: counted for the Glitches tab. */
     if (MicroSeconds >= 1000)
         apu_stats_event(APU_ST_DPC_STALL, (int32_t)MicroSeconds, 0);
 

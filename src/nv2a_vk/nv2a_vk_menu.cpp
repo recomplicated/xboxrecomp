@@ -414,14 +414,14 @@ void advanced(float left)
 
 // The tabs, in the order they are drawn: the settings', then the other menu's. The
 // bumpers go round the settings'.
-enum { TAB_BASIC, TAB_ADVANCED, TAB_AUDIO, TAB_DSP, TAB_RUMBLE, TABS };
+enum { TAB_BASIC, TAB_ADVANCED, TAB_GLITCHES, TAB_DSP, TAB_RUMBLE, TABS };
 int s_tab;              // the open one
 bool s_back;            // B: shut the menu after this picture
 int s_tab_to = -1;      // a bumper's, until it is open
 
 void bumpers(void)
 {
-    const int count = TAB_AUDIO;
+    const int count = TAB_GLITCHES;
     int by = int(ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false))
            - int(ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false));
 
@@ -485,7 +485,7 @@ void window(int which)
             ImGui::EndTabBar();
         }
         if (!settings && ImGui::BeginTabBar("tabs")) {
-            if (tab("Audio", TAB_AUDIO)) {
+            if (tab("Glitches", TAB_GLITCHES)) {
                 nv2a_vk_audio_tab();
                 ImGui::EndTabItem();
             }
