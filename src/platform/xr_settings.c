@@ -220,11 +220,11 @@ static void move_in(const char *name, const char *section, const char *const *re
 
 static void move_in_old_files(void)
 {
-    /* launcher.ini's switches: name, then where each goes. */
+    /* launcher.ini's switches: name, then where each goes. Its sound= is left out:
+     * 5.1 there was the default and never reached the title, [sound] output's does. */
     static const char *const kLauncher[] = {
         "keyboard", "input", "keyboard",
         "rumble", "input", "rumble",
-        "sound", "sound", "channels",
         NULL };
     static const char *const kOld[] = { "nv2a.ini", "launcher.ini", "mkb.ini" };
     char path[1040];

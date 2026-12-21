@@ -40,6 +40,7 @@ static int      dev_seq_errors;
 int  xa2_init(void)          { return 1; }
 void xa2_shutdown(void)      {}
 int  xa2_is_active(void)     { return 1; }
+int  xa2_output_51(void)     { return dev_ch == 6; }
 int  xa2_channels(void)      { return dev_ch; }
 int  xa2_get_buffer_size(void) { return 512; }
 int  xa2_get_buffer_count(void) { return 4; }

@@ -26,8 +26,7 @@
 #pragma comment(lib, "ole32.lib")
 
 #define XA2_SAMPLE_RATE   48000
-/* Channels per sample: 6 (the EP's FL FR C LFE BL BR), or 2 with
- * RECOMP_AUDIO_CHANNELS=2. */
+/* Channels per sample: 6 (the EP's FL FR C LFE BL BR) in 5.1, 2 in stereo. */
 #define XA2_CH_MAX        6
 static int g_xa2_channels = 2;
 #define XA2_CHANNELS      g_xa2_channels
@@ -88,6 +87,12 @@ static int                     g_xa2_frames_written = 0;
 static const GUID xa2_subtype_float =
     { 0x00000003, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
 
+int xa2_output_51(void)
+{
+    static const char *const kOutput[] = { "stereo", "5.1", NULL };
+    return xr_setting_word("sound", "output", "RECOMP_AUDIO_OUTPUT", kOutput, 0) == 1;
+}
+
 int xa2_init(void)
 {
     HRESULT hr;
@@ -118,11 +123,9 @@ int xa2_init(void)
     }
 
     /* 5.1 goes to a mastering voice at the device's own channel count, which
-     * places or folds the channels; stereo keeps a 2-channel one, as before
-     * 5.1 output existed. */
-    static const char *const kChannels[] = { "5.1", "stereo", NULL };
-    g_xa2_channels = xr_setting_word("sound", "channels", "RECOMP_AUDIO_CHANNELS",
-                                     kChannels, 0) == 1 ? 2 : 6;
+     * places or folds the channels; stereo, folded in the APU, to a 2-channel
+     * one. */
+    g_xa2_channels = xa2_output_51() ? 6 : 2;
     hr = IXAudio2_CreateMasteringVoice(g_xa2, &g_xa2_master,
         g_xa2_channels == 2 ? 2 : XAUDIO2_DEFAULT_CHANNELS, XA2_SAMPLE_RATE,
         0, NULL, NULL, 0);

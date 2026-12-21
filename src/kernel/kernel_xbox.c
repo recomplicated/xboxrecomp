@@ -10,6 +10,7 @@
  */
 
 #include "kernel.h"
+#include "apu/apu_xaudio2.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -160,7 +161,7 @@ NTSTATUS __stdcall xbox_XeUnloadSection(PXBE_SECTION_HEADER Section)
  *   - Region: North America
  *   - Video: NTSC, widescreen+HDTV enabled
  *   - Language: English
- *   - Audio: Stereo, Dolby Digital
+ *   - Audio: stereo, or 5.1 when the player chose it
  *   - DVD Region: Region 1 (North America)
  *   - Time zone: the host's
  * ============================================================================ */
@@ -237,6 +238,25 @@ static void tz_init(void)
 #endif
 }
 
+/* XC_AUDIO as the title reads it: the low half is the mode (0 stereo, 1 mono,
+ * 2 surround), 0x10000 Dolby Digital, 0x20000 DTS. Stereo, or surround with
+ * Dolby Digital when the player chose 5.1: some titles fill the centre and LFE
+ * only with both. Nothing here encodes AC3, the device gets the six channels.
+ * RECOMP_AUDIO_SETTING gives the title another word, for tests. */
+static ULONG audio_flags(void)
+{
+    static ULONG said;
+    const char *e = getenv("RECOMP_AUDIO_SETTING");
+    ULONG flags = e && *e ? (ULONG)strtoul(e, NULL, 0) : xa2_output_51() ? 0x10002 : 0;
+
+    if (flags != said) {
+        said = flags;
+        fprintf(stderr, "[KERNEL] audio setting reported to the title: 0x%08X\n",
+                (unsigned)flags);
+    }
+    return flags;
+}
+
 NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
     ULONG ValueIndex, PULONG Type, PVOID Value, ULONG ValueLength, PULONG ResultLength)
 {
@@ -267,10 +287,8 @@ NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
         break;
 
     case XC_AUDIO:
-        /* Stereo PCM matches the two-channel host output. 1 means mono;
-         * advertising AC3 requires an encoded-output path. */
         if (ValueLength >= sizeof(ULONG)) {
-            *(PULONG)Value = 0x00000000;
+            *(PULONG)Value = audio_flags();
             if (Type) *Type = 4; /* REG_DWORD */
             if (ResultLength) *ResultLength = sizeof(ULONG);
         }

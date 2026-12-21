@@ -137,7 +137,6 @@ static void test_move_in(void)
     CHECK(text && !strcmp(strstr(text, "[video]"),
                           "[video]\nscale=3\nedge_smoothing=fxaa\n\n"
                           "[input]\nkeyboard=on\nrumble=console\n\n"
-                          "[sound]\nchannels=stereo\n\n"
                           "[mouse]\nsens=1.5\ninvert_y=1\n"), "moved in: %s", text ? text : "none");
     CHECK(text && text[0] == '#', "a new file says what it is");
     CHECK(!got("nv2a.ini") && !got("launcher.ini") && !got("mkb.ini"), "the old files gone");

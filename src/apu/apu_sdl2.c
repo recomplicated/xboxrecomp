@@ -164,6 +164,11 @@ void xa2_shutdown(void)
 }
 
 /* SDL2 output stays stereo. */
+int xa2_output_51(void)
+{
+    return 0;
+}
+
 int xa2_channels(void)
 {
     return 2;

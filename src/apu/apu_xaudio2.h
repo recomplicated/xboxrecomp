@@ -23,10 +23,15 @@ void xa2_shutdown(void);
 /* Returns 1 if XAudio2 is active. */
 int xa2_is_active(void);
 
+/* Whether the player chose 5.1 (settings.ini's [sound] output, or
+ * RECOMP_AUDIO_OUTPUT: stereo, the default, or 5.1). One choice for what the
+ * title is told (XC_AUDIO, kernel_xbox.c) and what the device gets. Always 0
+ * where the backend is stereo only (SDL2). */
+int xa2_output_51(void);
+
 /* Channels per sample the device was opened with: 6 for 5.1 (FL FR C LFE
- * BL BR, the EP's order), or 2 for stereo (settings.ini's [sound] channels, or
- * RECOMP_AUDIO_CHANNELS: 5.1 or stereo). Fixed from
- * xa2_init to xa2_shutdown. */
+ * BL BR, the EP's order), or 2 for stereo. Fixed from xa2_init to
+ * xa2_shutdown. */
 int xa2_channels(void);
 
 /* Submit interleaved float samples (1.0 = full scale, may exceed it),
