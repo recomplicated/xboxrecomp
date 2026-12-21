@@ -733,7 +733,7 @@ impl PySet {
                         self.table[i + j] = Some(key);
                         self.fill += 1;
                         if self.fill * 5 >= mask * 3 {
-                            self.resize(self.fill * 4);
+                            self.resize(self.fill * if self.fill > 50000 { 2 } else { 4 });
                         }
                         return;
                     }

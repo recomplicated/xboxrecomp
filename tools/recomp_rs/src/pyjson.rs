@@ -71,3 +71,10 @@ pub fn dumps_indent2(v: &PyJ) -> String {
     write(v, 0, &mut out);
     out
 }
+
+/// `json.dumps(s)`.
+pub fn quoted(s: &str) -> String {
+    let mut out = String::new();
+    escape(s, &mut out);
+    out
+}

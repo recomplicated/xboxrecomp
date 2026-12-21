@@ -103,6 +103,7 @@ name = "recomp_rs"
 version = "0.1.0"
 dependencies = [
  "capstone",
+ "capstone-sys",
  "indexmap",
  "regex",
  "serde",
