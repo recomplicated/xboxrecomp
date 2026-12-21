@@ -2,6 +2,10 @@
 
     python tools/fork/test-all.py              everything
     python tools/fork/test-all.py nv2a_vk      only the projects named
+    python tools/fork/test-all.py recomp_rs    only the Rust translator's check
+
+Everything includes the Python tools' tests and the Rust translator's check
+(tools/recomp_rs/check.py, no game data), which needs Rust (cargo).
 
 Builds in build/tests, where each project also leaves its logs.
 """
@@ -87,6 +91,16 @@ def main():
         projects.remove("d3d8_smoke")       # only builds inside the toolkit
         projects.append("nv2a_replay")
 
+    # The Rust translator against the Python's own tests, alongside the
+    # rest: about a minute, most of it the Python tests (tools/recomp_rs).
+    rust_check = everything or "recomp_rs" in projects
+    projects = [p for p in projects if p != "recomp_rs"]
+    if rust_check:
+        rust_log = open(BUILD / "recomp_rs-test.log", "w")
+        rust = subprocess.Popen([sys.executable, "tools/recomp_rs/check.py"], cwd=ROOT,
+                                stdout=rust_log, stderr=rust_log,
+                                creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+
     # Build them all, then test what was built. Eight projects at a time.
     with ThreadPoolExecutor(8) as pool:
         pool.map(build, projects)
@@ -101,6 +115,10 @@ def main():
     if everything:
         passed = run("pytest-test.log", [sys.executable, "-m", "pytest", "tools", "-q", "-n", "8"])
         results["pytest"] = "passed" if passed else "FAILED"
+    if rust_check:
+        results["recomp_rs"] = "passed" if rust.wait() == 0 else "FAILED"
+        rust_log.close()
+        projects.append("recomp_rs")
 
     # One line for each run in the history.
     seconds = round(time.time() - start)
