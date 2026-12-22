@@ -32,8 +32,8 @@ capture format changes with the toolkit, and an older replay stops at
 `bad record N`. It is a target of `tests/nv2a_capture`:
 
 ```
-cmake -S tests/nv2a_capture -B build-replay -DXBOXRECOMP_NV2A_VK=ON -DXBOXRECOMP_VULKAN_INCLUDE=<vulkan headers>
-cmake --build build-replay --config Release --target nv2a-replay
+cmake -S tests/nv2a_capture -B build-replay -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=<toolkit>/cmake/llvm-mingw.cmake -DLLVM_MINGW=<llvm-mingw> -DXBOXRECOMP_NV2A_VK=ON -DXBOXRECOMP_VULKAN_INCLUDE=<vulkan headers>
+cmake --build build-replay --target nv2a-replay
 ```
 
 ## Options

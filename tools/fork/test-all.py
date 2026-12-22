@@ -3,11 +3,15 @@
     python tools/fork/test-all.py              everything
     python tools/fork/test-all.py nv2a_vk      only the projects named
     python tools/fork/test-all.py recomp_rs    only the Rust translator's check
+    python tools/fork/test-all.py --msvc       with MSVC, for upstream and as a
+                                               second opinion
 
+Built with llvm-mingw, the compiler of the games and their releases.
 Everything includes the Python tools' tests and the Rust translator's check
 (tools/recomp_rs/check.py, no game data), which needs Rust (cargo).
 
-Builds in build/tests, where each project also leaves its logs.
+Builds in build/tests-clang (build/tests with --msvc), where each project also
+leaves its logs.
 """
 import os
 import subprocess
@@ -17,9 +21,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILD = ROOT / "build" / "tests"
+MSVC = "--msvc" in sys.argv
+BUILD = ROOT / "build" / ("tests" if MSVC else "tests-clang")
 HISTORY = "C:/workspace/test-history.csv"
 VCVARS = r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
+LLVM_MINGW = "C:/workspace/deps/llvm-mingw-e3ad77d117a4"
 
 CMAKE_OPTIONS = [
     "-G", "Ninja",
@@ -29,6 +35,11 @@ CMAKE_OPTIONS = [
     "-DXBOXRECOMP_IMGUI=C:/workspace/deps/imgui",
     "-DXBOXRECOMP_D3D8_TEST_MODE=EXTERNAL",
 ]
+if not MSVC:
+    CMAKE_OPTIONS += [
+        f"-DCMAKE_TOOLCHAIN_FILE={ROOT.as_posix()}/cmake/llvm-mingw.cmake",
+        f"-DLLVM_MINGW={LLVM_MINGW}",
+    ]
 
 # These measure time, so they run one by one after the others.
 RUN_ALONE = ["cpu_one", "host_timer_until", "kernel_tick_count"]
@@ -37,7 +48,8 @@ results = {}    # project: "passed", "FAILED" or "not for Windows"
 
 
 def use_visual_studio():
-    """Take over the environment of Visual Studio's x64 prompt."""
+    """Take over the environment of Visual Studio's x64 prompt: CMake and
+    Ninja, and the compiler some of the Python tools' tests call."""
     output = subprocess.check_output(f'"{VCVARS}" >nul 2>nul && set', shell=True, text=True)
     for line in output.splitlines():
         name, value = line.split("=", 1)
@@ -84,7 +96,7 @@ def main():
     use_visual_studio()
 
     # Which projects: the ones named, or all.
-    projects = sys.argv[1:]
+    projects = [name for name in sys.argv[1:] if name != "--msvc"]
     everything = not projects
     if everything:
         projects = [file.parent.name for file in ROOT.glob("tests/*/CMakeLists.txt")]
@@ -128,7 +140,7 @@ def main():
     skipped = outcomes.count("not for Windows")
     when = time.strftime("%Y-%m-%d %H:%M")
     with open(HISTORY, "a") as history:
-        history.write(f"{when},{ROOT.name},{passed} passed,{failed} failed,{seconds} s\n")
+        history.write(f"{when},{ROOT.name}{' msvc' if MSVC else ''},{passed} passed,{failed} failed,{seconds} s\n")
 
     # Say how it went.
     for project, result in results.items():
