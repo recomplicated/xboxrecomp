@@ -212,10 +212,10 @@ static VkShaderModule shader_for(uint64_t k, int fragment)
 }
 
 
-/* With the state's words, or for any state: all of it (PART_ALL), what shades the
- * fragments or what else there is, with the part that shades them. Any thread. */
-enum { PART_ALL = 0, PART_FRAGMENT, PART_REST };
-static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkPipeline with)
+/* With the state's words, or for any state: all of it (PART_ALL), or a library of
+ * what makes the vertices, shades the fragments or puts them out. Any thread. */
+enum { PART_ALL = 0, PART_VERTICES, PART_FRAGMENT, PART_OUTPUT };
+static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part)
 {
     static const VkPrimitiveTopology topologies[3] = {
         VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
@@ -259,7 +259,6 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkP
     VkPipelineRenderingCreateInfo rc = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
     VkGraphicsPipelineLibraryCreateInfoEXT lib =
         { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT };
-    VkPipelineLibraryCreateInfoKHR use = { VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR };
     VkGraphicsPipelineCreateInfo ci = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
     VkPipeline out = VK_NULL_HANDLE;
     uint32_t constants[2 + OWN_WORDS];
@@ -336,20 +335,15 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkP
     ci.pDynamicState = &dy;
     ci.layout = s_card.layout;
     if (part != PART_ALL) {
-        lib.flags = VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT;
+        ci.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
         rc.pNext = &lib;
-        ci.stageCount = 1;
-        if (part == PART_FRAGMENT) {
-            ci.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
-            ci.pStages = &st[1];
-        } else {
-            lib.flags = VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT
-                      | VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT
-                      | VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT;
-            lib.pNext = &use;
-            use.libraryCount = 1;
-            use.pLibraries = &with;
-        }
+        ci.stageCount = part != PART_OUTPUT;
+        ci.pStages = &st[part == PART_FRAGMENT];
+        lib.flags = part == PART_FRAGMENT ? VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT
+                  : part == PART_OUTPUT
+                    ? VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT
+                    : VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT
+                      | VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT;
     }
     from = now_ms();
     made = vkCreateGraphicsPipelines(s_card.dev, s_cache, 1, &ci, NULL, &out);
@@ -359,27 +353,41 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkP
     return made == VK_SUCCESS ? out : VK_NULL_HANDLE;
 }
 
-/* Those that read the state differ in little a fragment's program sees: they share
- * it, where the card can, as it takes half a second to compile. */
-static VkPipeline fragment_part(uint64_t of)
+/* Those that read the state share their parts, where the card can: a fragment part takes
+ * half a second to compile. The parts are kept, as what is linked from them still uses
+ * them (NVIDIA's driver crashes at the draw otherwise). */
+static VkPipeline shared_part(uint64_t k, int part)
 {
-    static struct { uint64_t key; VkPipeline pipeline; volatile LONG made; } shared[128];
+    enum { MOST = 256 };
+    struct Shared { uint64_t key; VkPipeline pipeline; volatile LONG made; };
+    static struct Shared all[PART_OUTPUT + 1][MOST];
+    struct Shared *shared = all[part];
     static SRWLOCK lock = SRWLOCK_INIT;
+    /* What of a key pipeline_part() makes each part with. */
+    static const uint64_t sees[PART_OUTPUT + 1] = {
+        [PART_VERTICES] = 3ull << KEY_TOPO | KEY_DEPTH_CLAMP | KEY_PROGRAM | KEY_TWO_SIDED
+                        | 3ull << KEY_FILL | KEY_SMOOTH | KEY_RECIPROCAL | KEY_FIXED | KEY_EXACT,
+        [PART_FRAGMENT] = KEY_TWO_SIDED | 3ull << KEY_SAMPLES | KEY_DEPTH_REPLACE
+                        | KEY_CUTOUT | KEY_EACH | KEY_EXACT,
+        [PART_OUTPUT]   = KEY_ZETA | 7ull << KEY_CLASS | 0x1Full << KEY_LOGIC
+                        | 3ull << KEY_SAMPLES | KEY_EACH | KEY_NOTHING,
+    };
+    uint64_t of = (k & sees[part]) | 1;
     uint32_t i;
     int mine;
 
     AcquireSRWLockExclusive(&lock);
-    for (i = 0; i < 128 && shared[i].key && shared[i].key != (of | 1); i++)
+    for (i = 0; i < MOST && shared[i].key && shared[i].key != of; i++)
         ;
-    if (i == 128) {                     /* there are fewer of them */
+    if (i == MOST) {                    /* there are fewer of them */
         ReleaseSRWLockExclusive(&lock);
         return VK_NULL_HANDLE;
     }
     mine = !shared[i].key;
-    shared[i].key = of | 1;
+    shared[i].key = of;
     ReleaseSRWLockExclusive(&lock);
     if (mine) {
-        shared[i].pipeline = pipeline_part(of | 1, NULL, PART_FRAGMENT, VK_NULL_HANDLE);
+        shared[i].pipeline = pipeline_part(of, NULL, part);
         InterlockedExchange(&shared[i].made, 1);
     }
     while (!shared[i].made)             /* another thread is at it */
@@ -387,17 +395,34 @@ static VkPipeline fragment_part(uint64_t of)
     return shared[i].pipeline;
 }
 
+/* The parts are all libraries and the last call only links them, as DXVK does. With the
+ * output's state in that call instead, Mesa before 26.3.3 lost it: nothing was drawn, or
+ * in wrong colours. */
+static VkPipeline pipeline_linked(uint64_t k)
+{
+    VkPipelineLibraryCreateInfoKHR use = { VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR };
+    VkGraphicsPipelineCreateInfo ci = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+    VkPipeline parts[3], out = VK_NULL_HANDLE;
+
+    parts[0] = shared_part(k, PART_VERTICES);
+    parts[1] = shared_part(k, PART_FRAGMENT);
+    parts[2] = shared_part(k, PART_OUTPUT);
+    use.libraryCount = 3;
+    use.pLibraries = parts;
+    ci.pNext = &use;
+    ci.layout = s_card.layout;
+    if (parts[0] && parts[1] && parts[2]
+        && vkCreateGraphicsPipelines(s_card.dev, s_cache, 1, &ci, NULL, &out) != VK_SUCCESS)
+        out = VK_NULL_HANDLE;
+    return out;
+}
+
 /* One that reads the state. Any thread. */
 static VkPipeline pipeline_general(uint64_t k)
 {
-    VkPipeline with = VK_NULL_HANDLE, out = VK_NULL_HANDLE;
+    VkPipeline out = s_card.has_parts ? pipeline_linked(k) : VK_NULL_HANDLE;
 
-    if (s_card.has_parts)
-        with = fragment_part(k & (KEY_TWO_SIDED | 3ull << KEY_SAMPLES | KEY_DEPTH_REPLACE
-                                  | KEY_CUTOUT | KEY_EACH | KEY_EXACT));
-    if (with)
-        out = pipeline_part(k, NULL, PART_REST, with);
-    return out ? out : pipeline_part(k, NULL, PART_ALL, VK_NULL_HANDLE);
+    return out ? out : pipeline_part(k, NULL, PART_ALL);
 }
 
 /* The card's compiled pipelines, from the last time. */
@@ -564,7 +589,7 @@ static void make(Nv2aVkPipeline *p)
     InterlockedExchange(&p->state, MAKING);
     s.busy++;
     LeaveCriticalSection(&s.lock);
-    made = p->own ? pipeline_part(p->key, p->words, PART_ALL, VK_NULL_HANDLE)
+    made = p->own ? pipeline_part(p->key, p->words, PART_ALL)
                   : pipeline_general(p->key);
     EnterCriticalSection(&s.lock);
     p->pipeline = made;
@@ -748,7 +773,7 @@ static Nv2aVkPipeline *find_own(uint64_t key, const GpuDraw *d)
 /* ---- drawing -------------------------------------------------------------- */
 
 /* What of a key decides how long a driver takes: the shaders and, where the fragment's
- * is not shared (fragment_part), a surface of one or two channels and whether a depth it
+ * is not shared (shared_part), a surface of one or two channels and whether a depth it
  * sets is kept. An RX 480 that knows those takes 10 ms for the rest. */
 static uint64_t program_of(uint64_t k)
 {

@@ -143,6 +143,12 @@ each is compiled before its first draw, to compare.
   and was nine tenths of a frame's GPU time at a high resolution.
 - The pipelines that read the state share their fragment part
   (`VK_EXT_graphics_pipeline_library`): one compile of half a second for 15.
+- What makes the vertices, shades the fragments and puts them out are each a library,
+  and the last call only links the three, as DXVK does. The parts are kept: NVIDIA's
+  driver uses them at the draw. Until 2026-12-22 that call also
+  carried the output's state. Vulkan allows it, but Mesa from 24.1 to before 26.3.3
+  (its fix: e516ac4b) could lose that state: on an RX 480 all was black with 26.2.8, and
+  colours and text were wrong with 26.3.2.
 - Without that extension each is compiled whole. An RX 480's driver (26.12.1,
   2026-12-15) took 11 to 13 s for one, three times on the way to a race, each time
   with the picture stopped: the fragment's program, again for each set of colour
