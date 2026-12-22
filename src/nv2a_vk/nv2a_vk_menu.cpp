@@ -6,6 +6,7 @@
 #include "nv2a_vk_settings.h"
 #include "nv2a_capture.h"
 #include "nv2a_vk_audio.h"
+#include "nv2a_vk_mods.h"
 #include "nv2a_vk_rumble.h"
 #include "imgui.h"
 #include "imgui_internal.h"     // NavInitWindow, SetKeyOwner, RenderArrow
@@ -49,6 +50,8 @@ ImGuiKey key(WPARAM vk)
     case VK_NEXT:   return ImGuiKey_PageDown;
     case VK_HOME:   return ImGuiKey_Home;
     case VK_END:    return ImGuiKey_End;
+    case VK_BACK:   return ImGuiKey_Backspace;      // typing a mod's value
+    case VK_DELETE: return ImGuiKey_Delete;
     default:        return ImGuiKey_None;
     }
 }
@@ -412,16 +415,145 @@ void advanced(float left)
     help_area(high);
 }
 
+// The Mods tab (nv2a_vk_mods.h): each mod that is on, and its values, typed or
+// stepped with left and right. A value is the game's from when its field is left.
+const int kModsShown = 32, kModValues = 16;
+struct Typed {
+    bool editing;               // changed here, not yet the game's
+    double value;
+} s_typed[kModsShown][kModValues];
+
+void typed_drop(void)
+{
+    for (auto &mod : s_typed)
+        for (Typed &t : mod)
+            t.editing = false;
+}
+
+const char *number(char (&t)[32], double v, bool whole)
+{
+    snprintf(t, sizeof t, whole ? "%.0f" : "%g", v);
+    return t;
+}
+
+void value_help(char *out, size_t n, const NV2aVkModValue &v)
+{
+    char game[32], mod[32], low[32], high[32];
+
+    snprintf(out, n, "%s%sGame: %s. Mod: %s. From %s to %s; left and right step it.",
+             v.help ? v.help : "", v.help ? "\n" : "", number(game, v.game, v.whole),
+             number(mod, v.mod, v.whole), number(low, v.lowest, v.whole),
+             number(high, v.highest, v.whole));
+}
+
+// A step a tenth of the range or less: 1 for whole numbers, else a power of ten.
+double value_step(const NV2aVkModValue &v)
+{
+    double range = v.highest - v.lowest;
+
+    if (v.whole || !(range > 0.0))
+        return 1.0;
+    return std::pow(10.0, std::floor(std::log10(range / 10.0)));
+}
+
+void mod_value(const NV2aVkMod &m, int i, Typed &t, float left)
+{
+    static char help[1024];
+    const NV2aVkModValue &v = m.values[i];
+    double step = value_step(v);
+    char text[1024];
+    int by = 0;
+
+    if (!t.editing)
+        t.value = m.is[i];
+    ImGui::PushID(i);
+    ImGui::AlignTextToFramePadding();
+    ImGui::Indent();
+    ImGui::TextUnformatted(v.name);
+    ImGui::Unindent();
+    ImGui::SameLine(left);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::InputScalar("##value", ImGuiDataType_Double, &t.value, nullptr, nullptr,
+                           v.whole ? "%.0f" : "%g"))
+        t.editing = true;
+    ImGuiID id = ImGui::GetItemID();
+    if (ImGui::IsItemFocused() && !ImGui::IsItemActive()) {
+        const ImGuiKey keys[] = { ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight,
+                                  ImGuiKey_LeftArrow, ImGuiKey_RightArrow };
+        for (int k = 0; k < 4; k++) {
+            ImGui::SetKeyOwner(keys[k], id);        // or they move to another row
+            if (ImGui::IsKeyPressed(keys[k], ImGuiInputFlags_Repeat, id))
+                by = k & 1 ? 1 : -1;
+        }
+    }
+    if (by) {
+        t.value = (std::round(t.value / step) + by) * step;
+        t.editing = true;
+    }
+    value_help(text, sizeof text, v);
+    bool nav = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
+    if (ImGui::IsItemHovered() || (nav && !s_help.text)) {
+        snprintf(help, sizeof help, "%s", text);
+        s_help = { help, nullptr };
+    }
+    if (t.editing && !ImGui::IsItemActive()) {
+        double x = t.value;
+
+        if (!(x >= v.lowest))               // NaN too
+            x = v.lowest;
+        if (x > v.highest)
+            x = v.highest;
+        if (v.whole)
+            x = std::round(x);
+        t.editing = false;
+        if (x != m.is[i] && m.changed)
+            m.changed(m.ctx, i, x);
+    }
+    ImGui::PopID();
+}
+
+void mods_tab(float left)
+{
+    float wrap = ImGui::GetContentRegionAvail().x, high = 0.0f;
+    int count = ImMin(nv2a_vk_mods_count(), kModsShown);
+    char text[1024];
+    ImVec2 at;
+
+    s_help = {};
+    for (int k = 0; k < count; k++) {
+        const NV2aVkMod &m = *nv2a_vk_mod(k);
+
+        if (k)
+            gap();
+        ImGui::PushID(k);
+        row(m.name, false, &at);
+        if (!k)
+            ImGui::SetItemDefaultFocus();       // for the keyboard
+        help_is(m.help, nullptr);
+        if (m.help)
+            high = ImMax(high, ImGui::CalcTextSize(m.help, nullptr, false, wrap).y);
+        for (int i = 0; i < m.count && i < kModValues; i++) {
+            mod_value(m, i, s_typed[k][i], left);
+            value_help(text, sizeof text, m.values[i]);
+            high = ImMax(high, ImGui::CalcTextSize(text, nullptr, false, wrap).y);
+        }
+        ImGui::PopID();
+    }
+    ImGui::Separator();
+    ImGui::TextDisabled("Mods are turned on and off in the launcher.");
+    help_area(high);
+}
+
 // The tabs, in the order they are drawn: the settings', then the other menu's. The
-// bumpers go round the settings'.
-enum { TAB_BASIC, TAB_ADVANCED, TAB_GLITCHES, TAB_DSP, TAB_RUMBLE, TABS };
+// bumpers go round the settings'; Mods is there only when a mod is on.
+enum { TAB_BASIC, TAB_ADVANCED, TAB_MODS, TAB_GLITCHES, TAB_DSP, TAB_RUMBLE, TABS };
 int s_tab;              // the open one
 bool s_back;            // B: shut the menu after this picture
 int s_tab_to = -1;      // a bumper's, until it is open
 
 void bumpers(void)
 {
-    const int count = TAB_GLITCHES;
+    const int count = nv2a_vk_mods_count() ? TAB_MODS + 1 : TAB_MODS;
     int by = int(ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false))
            - int(ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false));
 
@@ -461,6 +593,7 @@ void window(int which)
 
     if (s_draft_drop.exchange(false)) {
         drafts_drop();
+        typed_drop();
         ImGui::ClosePopupsOverWindow(nullptr, false);   // of when it was shut
     }
     if (wide > view->Size.x - em)
@@ -480,6 +613,10 @@ void window(int which)
             }
             if (tab("Advanced", TAB_ADVANCED)) {
                 advanced(left);
+                ImGui::EndTabItem();
+            }
+            if (nv2a_vk_mods_count() && tab("Mods", TAB_MODS)) {
+                mods_tab(left);
                 ImGui::EndTabItem();
             }
             ImGui::EndTabBar();
@@ -710,6 +847,9 @@ void nv2a_vk_menu_input(void)
             if (key(e[i].w) != ImGuiKey_None)
                 io.AddKeyEvent(key(e[i].w), e[i].message == WM_KEYDOWN);
             break;
+        case WM_CHAR:
+            io.AddInputCharacterUTF16((ImWchar16)e[i].w);
+            break;
         case WM_MOUSEWHEEL:
             io.AddMouseWheelEvent(0.0f, float(GET_WHEEL_DELTA_WPARAM(e[i].w)) / WHEEL_DELTA);
             break;
@@ -784,7 +924,7 @@ int nv2a_vk_menu_message(unsigned message, uintptr_t w, intptr_t l)
         return 0;
     }
     switch (message) {
-    case WM_KEYDOWN: case WM_KEYUP:
+    case WM_KEYDOWN: case WM_KEYUP: case WM_CHAR:
         if (s_open != NV2A_VK_MENU_SETTINGS)
             return 0;                   // the title's
         break;
