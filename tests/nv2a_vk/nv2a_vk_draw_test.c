@@ -609,6 +609,7 @@ static void test_alpha(void)
 #define REPORT_AT 0x60000u
 
 extern void nv2a_pb_exec_idle(void);
+extern void nv2a_pb_exec_memory_freed(uint32_t va, uint32_t bytes);
 
 static void count_on(void)
 {
@@ -6891,7 +6892,7 @@ static void test_present(void)
     CHECK(at(400, 16) == NV2A_VK_SCALES);
 
     /* Larger than the title's: what it draws is in the window so. */
-    for (i = 4; i; i -= 3) {
+    for (i = 4; i == 4 || i == 1; i -= 3) {     /* 4, then 1 */
         nv2a_vk_scale((int)i);
         flip();
         clear(0xFF000000u);
