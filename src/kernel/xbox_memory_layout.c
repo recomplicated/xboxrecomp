@@ -77,12 +77,14 @@ static size_t g_span_size = 0;
  * every fixed-address window is carved out of it (layout_map_view,
  * layout_commit_at). See the span reservation in xbox_MemoryLayoutInit. */
 static int g_span_whole_window = 0;
-/* Windows, and POSIX without a span: the hold from the arena's top to
- * XBOX_HELD_TOP (xbox_MemoryLayoutInit), in 64 MB pieces. */
+/* POSIX without a span: the hold from the arena's top to XBOX_HELD_TOP
+ * (xbox_MemoryLayoutInit), in 64 MB pieces. */
+#if !defined(_WIN32)
 #define HELD_PIECE       (64u * 1024u * 1024u)
 #define HELD_PIECES_MAX  32
 static void *g_held_above[HELD_PIECES_MAX];
 static int g_held_count;
+#endif
 
 /* POSIX: hand back the part of our span reservation a fixed-address window is
  * about to take. Only when the span holds the whole window; the stock span
@@ -157,13 +159,12 @@ static HANDLE g_contig_mapping = NULL;
  *
  * Every guest window lives at host g_memory_offset + guest VA: RAM at 0, the
  * arena above it, the contiguous window at 0x80000000, the tiled aperture at
- * 0xF0000000, and the NV2A, MCPX and flash apertures near the top. Reserving
- * only RAM, and letting the OS pick the base, leaves the rest
- * to luck. Under Wine the base landed at host 0x7FFF0000, so the contiguous
- * window fell on host 0xFFFF0000, which was taken (error 487). The kernel page
- * inside it went with it, and the title faulted reading guest 0x8000FFF0.
+ * 0xF0000000, and the NV2A, MCPX and flash apertures near the top. A base
+ * chosen because RAM alone fits there leaves the rest to luck. Wine puts each
+ * thread's 1 MB kernel stack at the lowest free address from 4 GB up, so with
+ * the base at 0x10000000 the tiled aperture always fell on the first one.
  *
- * So reserve 4 GB as one placeholder
+ * So the 4 GB are reserved first, as one placeholder
  * (VirtualAlloc2 + MEM_RESERVE_PLACEHOLDER). Each window is then carved out of
  * it: split the placeholder (VirtualFree MEM_RELEASE|MEM_PRESERVE_PLACEHOLDER)
  * and replace that piece with a view (MapViewOfFile3) or with private memory
@@ -173,9 +174,7 @@ static HANDLE g_contig_mapping = NULL;
  * the same way, with MEM_RESERVE | MEM_REPLACE_PLACEHOLDER.
  *
  * Both functions are resolved at run time from kernelbase.dll: they need
- * Windows 10 1803 or later, and Wine has them too. Without them, the fallback
- * looks for a free 4 GB hole and maps into it without holding it (see
- * win_reserve_guest_window).
+ * Windows 10 1803 or later, and Wine has them too. Without them init fails.
  *
  * POSIX hosts do not use any of this. They keep the span to XBOX_HELD_TOP in
  * xbox_MemoryLayoutInit, which works there because munmap can release part of
@@ -202,16 +201,9 @@ typedef PVOID (WINAPI *pfn_MapViewOfFile3)(HANDLE, HANDLE, PVOID, ULONG64,
 static pfn_VirtualAlloc2  s_VirtualAlloc2;
 static pfn_MapViewOfFile3 s_MapViewOfFile3;
 
-/* Non-zero while the window is held as placeholders. */
+/* Non-zero while the window is held. */
 static uintptr_t g_win_window_base;
 static size_t    g_win_window_size;
-static const char *g_win_reserve_method = "none (fixed base list, nothing held)";
-
-static int win_in_window(uintptr_t addr, size_t size)
-{
-    return g_win_window_size && addr >= g_win_window_base
-        && addr + size <= g_win_window_base + g_win_window_size;
-}
 
 /* Make [addr, addr + size) a placeholder of its own. This fails when the range
  * already is exactly one placeholder, which is fine. The replace call that
@@ -276,111 +268,87 @@ static uint64_t ext_vma_span(uint64_t lo)
     return GUEST_VMEM_TOP - lo;
 }
 
-/* Map a view of `mapping` at a fixed host address. On Windows, inside the
- * reserved window, the view replaces the placeholder there. Elsewhere this is
- * the MapViewOfFileEx call it always was. */
+/* Map a view of `mapping` at a fixed host address inside the guest window. On
+ * Windows the view replaces the placeholder there. */
 static void *layout_map_view(HANDLE mapping, size_t size, void *addr)
 {
 #if defined(_WIN32)
-    if (win_in_window((uintptr_t)addr, size)) {
-        win_split_placeholder((uintptr_t)addr, size);
-        return s_MapViewOfFile3(mapping, GetCurrentProcess(), addr, 0, size,
-                                MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE,
-                                NULL, 0);
-    }
-#endif
+    win_split_placeholder((uintptr_t)addr, size);
+    return s_MapViewOfFile3(mapping, GetCurrentProcess(), addr, 0, size,
+                            MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, NULL, 0);
+#else
     span_release_for(addr, size);
     return MapViewOfFileEx(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size, addr);
+#endif
 }
 
-/* Commit zeroed read-write memory at a fixed host address. Same split as
- * layout_map_view. Replace the placeholder with a reservation, then commit it.
- * Two steps, because MEM_COMMIT together with MEM_REPLACE_PLACEHOLDER is not
- * documented to work. */
+/* Commit zeroed read-write memory at a fixed host address inside the guest
+ * window. On Windows, replace the placeholder with a reservation, then commit
+ * it: MEM_COMMIT together with MEM_REPLACE_PLACEHOLDER is not documented to
+ * work. */
 static void *layout_commit_at(void *addr, size_t size)
 {
 #if defined(_WIN32)
-    if (win_in_window((uintptr_t)addr, size)) {
-        win_split_placeholder((uintptr_t)addr, size);
-        if (!s_VirtualAlloc2(GetCurrentProcess(), addr, size,
-                             MEM_RESERVE | MEM_REPLACE_PLACEHOLDER,
-                             PAGE_NOACCESS, NULL, 0))
-            return NULL;
-        return VirtualAlloc(addr, size, MEM_COMMIT, PAGE_READWRITE);
-    }
-#endif
+    win_split_placeholder((uintptr_t)addr, size);
+    if (!s_VirtualAlloc2(GetCurrentProcess(), addr, size,
+                         MEM_RESERVE | MEM_REPLACE_PLACEHOLDER,
+                         PAGE_NOACCESS, NULL, 0))
+        return NULL;
+    return VirtualAlloc(addr, size, MEM_COMMIT, PAGE_READWRITE);
+#else
     span_release_for(addr, size);
     return VirtualAlloc(addr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#endif
 }
 
 #if defined(_WIN32)
 /* Reserve the guest window and map RAM at its base. Returns the RAM view, or
- * NULL. On NULL the caller falls back to the fixed try_bases list.
- *
- * 1. Placeholders (see above): the whole window is ours before anything is
- *    mapped into it.
- * 2. No placeholder API, or it failed: reserve a window to find a free hole,
- *    release it, and map RAM at its base. The later windows are mapped at
- *    fixed addresses without a reservation. That is racy, but at init nothing
- *    else is likely to allocate 4 GB of address space in between. */
+ * NULL after saying why. */
 static void *win_reserve_guest_window(HANDLE mapping, size_t ram_size)
 {
-    size_t window = (size_t)WIN_GUEST_WINDOW;
     HMODULE kb = GetModuleHandleA("kernelbase.dll");
-    void *ram;
+    void *base, *ram;
 
-    window = (window + 0xFFFF) & ~(size_t)0xFFFF;
     if (kb) {
         s_VirtualAlloc2 = (pfn_VirtualAlloc2)(void (*)(void))
             GetProcAddress(kb, "VirtualAlloc2");
         s_MapViewOfFile3 = (pfn_MapViewOfFile3)(void (*)(void))
             GetProcAddress(kb, "MapViewOfFile3");
     }
-
-    if (s_VirtualAlloc2 && s_MapViewOfFile3) {
-        void *base = s_VirtualAlloc2(GetCurrentProcess(), NULL, window,
-                                     MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
-                                     PAGE_NOACCESS, NULL, 0);
-        if (base) {
-            g_win_window_base = (uintptr_t)base;
-            g_win_window_size = window;
-            ram = layout_map_view(mapping, ram_size, base);
-            if (ram == base) {
-                g_win_reserve_method = "placeholder (VirtualAlloc2 + MapViewOfFile3)";
-                return ram;
-            }
-            fprintf(stderr, "xbox_MemoryLayoutInit: placeholder reservation at %p"
-                    " could not take the RAM view (error %lu); falling back\n",
-                    base, GetLastError());
-            if (ram)
-                UnmapViewOfFile(ram);
-            win_release_window();
-        } else {
-            fprintf(stderr, "xbox_MemoryLayoutInit: VirtualAlloc2 placeholder"
-                    " reservation of %zu MB failed (error %lu); falling back\n",
-                    window >> 20, GetLastError());
-        }
-    } else {
-        fprintf(stderr, "xbox_MemoryLayoutInit: VirtualAlloc2/MapViewOfFile3 not"
-                " found in kernelbase.dll; falling back to an unreserved"
-                " 4 GB window\n");
+    if (!s_VirtualAlloc2 || !s_MapViewOfFile3) {
+        fprintf(stderr, "xbox_MemoryLayoutInit: this Windows has no VirtualAlloc2"
+                " and MapViewOfFile3; Windows 10 version 1803 or later is needed\n");
+        return NULL;
     }
-
-    {
-        void *probe = VirtualAlloc(NULL, window, MEM_RESERVE, PAGE_NOACCESS);
-        if (probe) {
-            VirtualFree(probe, 0, MEM_RELEASE);
-            ram = MapViewOfFileEx(mapping, FILE_MAP_ALL_ACCESS, 0, 0,
-                                  ram_size, probe);
-            if (ram) {
-                g_win_reserve_method = "probed free window (not held; racy)";
-                return ram;
-            }
-        }
+    base = s_VirtualAlloc2(GetCurrentProcess(), NULL, (SIZE_T)WIN_GUEST_WINDOW,
+                           MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                           PAGE_NOACCESS, NULL, 0);
+    if (!base) {
+        fprintf(stderr, "xbox_MemoryLayoutInit: could not reserve the 4 GB guest"
+                " window (error %lu)\n", GetLastError());
+        return NULL;
     }
-    return NULL;
+    g_win_window_base = (uintptr_t)base;
+    g_win_window_size = (size_t)WIN_GUEST_WINDOW;
+    ram = layout_map_view(mapping, ram_size, base);
+    if (!ram) {
+        fprintf(stderr, "xbox_MemoryLayoutInit: could not map RAM at %p"
+                " (error %lu)\n", base, GetLastError());
+        win_release_window();
+    }
+    return ram;
 }
 #endif /* _WIN32 */
+
+/* A window of the guest address space could not be placed. The title would
+ * fault at its first touch of it, somewhere unrelated: end the start here. */
+static BOOL layout_failed(const char *what, uint32_t va)
+{
+    fprintf(stderr, "xbox_MemoryLayoutInit: could not place the %s at Xbox VA"
+            " 0x%08X (error %lu)\n", what, va, GetLastError());
+    xbox_MemoryLayoutShutdown();
+    return FALSE;
+}
 
 static HANDLE g_nv2a_ack_thread = NULL;
 static volatile LONG g_nv2a_ack_stop = 0;
@@ -2754,12 +2722,13 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
     }
 
     /*
-     * Map the base view at the desired virtual address.
-     * Try the original Xbox base address first. If that fails (common on
-     * Windows 11 where low addresses are often reserved), try page-aligned
-     * addresses upward until we find a free region.
+     * Map the base view, with the guest window above it reserved.
      */
     {
+#if defined(_WIN32)
+        g_memory_base = win_reserve_guest_window(g_mapping_handle,
+                                                 g_xbox_total_ram);
+#else
         static const uintptr_t try_bases[] = {
             XBOX_BASE_ADDRESS,      /* 0x00010000 - original Xbox address */
             0x00800000,             /* 8 MB - above typical PEB/TEB region */
@@ -2769,39 +2738,14 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
             0,                      /* sentinel - let OS choose */
         };
 
-        /* Iterate the whole array, sentinel included. The old condition
-         * (try_bases[i] != 0 || i == 0) stopped *at* the zero rather than
-         * using it, so the "let the OS choose" fallback never ran: the loop
-         * tried the fixed addresses and gave up. Invisible on Windows, where
-         * one of the low bases succeeds -- fatal on arm64 macOS, where all of
-         * them sit inside the 4 GB __PAGEZERO segment and none can. */
-#if defined(_WIN32)
-        /* RECOMP_WIN_PLACEHOLDER=1 reserves the whole guest window instead;
-         * see win_reserve_guest_window. Opt-in: so far it has only been run
-         * under Wine/Proton, where the OS-chosen base otherwise lands the
-         * contiguous window and the tiled aperture on taken host ranges
-         * (error 487). Off, the fixed base list below runs as before. The
-         * POSIX span below depends on releasing part of a reservation, which
-         * VirtualFree(MEM_RELEASE) refuses on Windows and on Wine: a non-zero
-         * size fails with ERROR_INVALID_PARAMETER. */
-        if (getenv("RECOMP_WIN_PLACEHOLDER"))
-            g_memory_base = win_reserve_guest_window(g_mapping_handle,
-                                                     g_xbox_total_ram);
-#else
         /* Reserve RAM and the range above it as one span, and map RAM at
          * its head.
          * VirtualFree releases just the slice about to be used, so each view
          * replaces our own reservation rather than racing for free space.
          *
          * POSIX only. Win32 VirtualFree cannot release part of a reservation:
-         * MEM_RELEASE with a nonzero size is ERROR_INVALID_PARAMETER, so both
-         * frees below fail, the base view never maps, and the whole span stays
-         * reserved. That is 2 GB the OS tends to place at
-         * 0x80000000 -- exactly the host range the contiguous window (guest
-         * 0x80000000) needs, which then fails with error 487 and the first
-         * touch of the kernel page faults. Doing this on Windows needs
-         * placeholder reservations (VirtualAlloc2), which is what
-         * RECOMP_WIN_PLACEHOLDER above does. */
+         * MEM_RELEASE with a nonzero size is ERROR_INVALID_PARAMETER. That
+         * takes the placeholders win_reserve_guest_window uses. */
         g_span_size = XBOX_HELD_TOP;
         /* RECOMP_EXT_VMA: hold the whole 4 GB guest window, as Windows does
          * with its placeholder. Linux places mappings top-down, so the host
@@ -2830,8 +2774,10 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         } else {
             g_span_whole_window = 0;
         }
-#endif
 
+        /* No span: the fixed bases, then wherever the OS puts it. Iterate the
+         * sentinel too: on arm64 macOS every fixed base sits inside the 4 GB
+         * __PAGEZERO segment. */
         const size_t n_bases = sizeof(try_bases) / sizeof(try_bases[0]);
         for (size_t i = 0; !g_memory_base && i < n_bases; i++) {
             LPVOID hint = try_bases[i] ? (LPVOID)try_bases[i] : NULL;
@@ -2852,6 +2798,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                 break;
             }
         }
+#endif
     }
 
     if (!g_memory_base) {
@@ -2864,12 +2811,8 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
 
     g_memory_offset = (uintptr_t)g_memory_base - XBOX_MAP_START;
 #if defined(_WIN32)
-    fprintf(stderr, "xbox_MemoryLayoutInit: guest window reservation: %s,"
-            " base %p", g_win_reserve_method, g_memory_base);
-    if (g_win_window_size)
-        fprintf(stderr, ", %zu MB held\n", g_win_window_size >> 20);
-    else
-        fprintf(stderr, "\n");
+    fprintf(stderr, "xbox_MemoryLayoutInit: guest window: %zu MB held at %p\n",
+            g_win_window_size >> 20, g_memory_base);
 #endif
 
     /* Guest page zero: no access.
@@ -3345,18 +3288,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
             fprintf(stderr, "  Contiguous window: %u MB at Xbox VA 0x%08X\n",
                     XBOX_CONTIG_SIZE / (1024 * 1024), XBOX_CONTIG_BASE);
         } else {
-            /* Say what is in the way. Under Wine the base view lands wherever
-             * the loader left room, and 0x80000000 + offset can be taken. */
-            DWORD err = GetLastError();
-            MEMORY_BASIC_INFORMATION mbi;
-            fprintf(stderr, "  WARNING: contiguous window at 0x%08X (native %p) "
-                    "failed (error %lu); pinned physical allocations will fault\n",
-                    XBOX_CONTIG_BASE, (void *)contig_native, err);
-            if (VirtualQuery((LPCVOID)contig_native, &mbi, sizeof(mbi)))
-                fprintf(stderr, "    occupant: base %p alloc-base %p size 0x%zx "
-                        "state 0x%lx type 0x%lx\n",
-                        mbi.BaseAddress, mbi.AllocationBase, mbi.RegionSize,
-                        (unsigned long)mbi.State, (unsigned long)mbi.Type);
+            return layout_failed("contiguous window", XBOX_CONTIG_BASE);
         }
     }
 
@@ -3410,9 +3342,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                     "0x%08X (zeroed, no register semantics)\n",
                     XBOX_NV2A_SIZE / (1024 * 1024), XBOX_NV2A_BASE);
         } else {
-            fprintf(stderr, "  WARNING: NV2A aperture at 0x%08X failed "
-                    "(error %lu); D3D register access will fault\n",
-                    XBOX_NV2A_BASE, GetLastError());
+            return layout_failed("NV2A aperture", XBOX_NV2A_BASE);
         }
     }
 
@@ -3516,9 +3446,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                     "0x%08X (APU/AC97/USB/NIC, zeroed)\n",
                     XBOX_MCPX_SIZE / (1024 * 1024), XBOX_MCPX_BASE);
         } else {
-            fprintf(stderr, "  WARNING: MCPX aperture at 0x%08X failed "
-                    "(error %lu); USB/audio register access will fault\n",
-                    XBOX_MCPX_BASE, GetLastError());
+            return layout_failed("MCPX aperture", XBOX_MCPX_BASE);
         }
     }
 
@@ -3533,9 +3461,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                     "0x%08X (zeroed, not a real BIOS image)\n",
                     XBOX_FLASH_SIZE / (1024 * 1024), XBOX_FLASH_BASE);
         } else {
-            fprintf(stderr, "  WARNING: flash aperture at 0x%08X failed "
-                    "(error %lu); a title reading flash will fault\n",
-                    XBOX_FLASH_BASE, GetLastError());
+            return layout_failed("flash aperture", XBOX_FLASH_BASE);
         }
     }
 
@@ -3597,19 +3523,15 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      * title's stray pointer would then find host memory. The console has no
      * RAM mirrors in virtual address space: what lies above its RAM is
      * ordinary virtual memory (kernel lab v8), which the arena models. Not
-     * needed when the POSIX span, the Windows placeholder window or the
-     * RECOMP_EXT_VMA tracker holds it. In pieces, so a host page already in
-     * use there costs only its own piece.
+     * needed when the POSIX span or the RECOMP_EXT_VMA tracker holds it, nor on
+     * Windows, which holds the whole window. In pieces, so a host page already
+     * in use there costs only its own piece.
      */
+#if !defined(_WIN32)
     {
-#if defined(_WIN32)
-        int window_held = g_win_window_size != 0;
-#else
-        int window_held = 0;
-#endif
         uint64_t lo = g_xbox_arena_top;
 
-        if (!g_span_base && !window_held && !getenv("RECOMP_EXT_VMA")) {
+        if (!g_span_base && !getenv("RECOMP_EXT_VMA")) {
             for (; lo + HELD_PIECE <= XBOX_HELD_TOP
                    && g_held_count < HELD_PIECES_MAX; lo += HELD_PIECE) {
                 void *r = VirtualAlloc(
@@ -3620,6 +3542,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
             }
         }
     }
+#endif
 
     /* Guest address space above the arena, for titles that ask for a specific
      * high address. RECOMP_EXT_VMA; a no-op without it. Straight after the
@@ -3639,15 +3562,12 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         if (ext) {
             uintptr_t host = (uintptr_t)(lo + (uint64_t)g_memory_offset);
 #if defined(_WIN32)
-            if (win_in_window(host, (size_t)ext)) {
-                win_split_placeholder(host, (size_t)ext);
-                if (s_VirtualAlloc2(GetCurrentProcess(), (PVOID)host, (SIZE_T)ext,
-                                    MEM_RESERVE | MEM_REPLACE_PLACEHOLDER,
-                                    PAGE_NOACCESS, NULL, 0))
-                    held = (size_t)ext;
-                else            /* guest_vmem then reserves what is still free */
-                    VirtualFree((LPVOID)host, 0, MEM_RELEASE);
-            }
+            win_split_placeholder(host, (size_t)ext);
+            if (!s_VirtualAlloc2(GetCurrentProcess(), (PVOID)host, (SIZE_T)ext,
+                                 MEM_RESERVE | MEM_REPLACE_PLACEHOLDER,
+                                 PAGE_NOACCESS, NULL, 0))
+                return layout_failed("extended VMA range", (uint32_t)lo);
+            held = (size_t)ext;
 #else
             if (g_span_base && host >= (uintptr_t)g_span_base
                     && host + ext <= (uintptr_t)g_span_base + g_span_size)
@@ -3734,15 +3654,12 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                     (unsigned)(tiled_size / (1024 * 1024)),
                     XBOX_TILED_BASE);
         } else {
-            fprintf(stderr, "  WARNING: tiled aperture at 0x%08X failed"
-                    " (error %lu); rendering writes will fault\n",
-                    XBOX_TILED_BASE, GetLastError());
+            return layout_failed("tiled aperture", XBOX_TILED_BASE);
         }
     }
 
 #if defined(_WIN32)
-    if (g_win_window_size)
-        win_settle_placeholders();
+    win_settle_placeholders();
 #endif
     /* The title's drawing is executed and nobody said who draws it. */
     if (getenv("RECOMP_PB_EXEC") && !getenv("RECOMP_NV2A_VK")) {
@@ -3804,11 +3721,8 @@ void xbox_MemoryLayoutShutdown(void)
         UnmapViewOfFile(g_memory_base);
         g_memory_base = NULL;
     }
-    /* The apertures. Left mapped, a second init cannot place them: the first
-     * run still owns 0x80000000, 0xFD000000, 0xFE800000, 0xFF000000 and the
-     * tiled alias, and every one of those comes back as "failed" while init
-     * still returns TRUE because they are best-effort. The result is a layout
-     * that looks initialised and has no device apertures at all. */
+    /* The apertures. Left mapped, they keep their addresses from a second
+     * init. */
     if (g_tiled_view) {
         UnmapViewOfFile(g_tiled_view);
         g_tiled_view = NULL;
@@ -3847,8 +3761,10 @@ void xbox_MemoryLayoutShutdown(void)
 
     guest_vmem_shutdown();
 
+#if !defined(_WIN32)
     while (g_held_count > 0)
         VirtualFree(g_held_above[--g_held_count], 0, MEM_RELEASE);
+#endif
     /* Whatever is left of the span. The views carved out of it are already
      * unmapped above; this releases the range itself. */
     if (g_span_base) {

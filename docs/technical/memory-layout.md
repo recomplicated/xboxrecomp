@@ -118,25 +118,16 @@ Xbox addresses are 32-bit and arithmetic in recompiled code can overflow. The ui
 
 ### The Memory Offset
 
-When the mapping lands at the original Xbox address (0x00000000), `g_xbox_mem_offset` is 0 and the MEM macros are identity casts. When Windows cannot map at the preferred address (common on Windows 11 where low addresses are reserved), the offset adjusts all accesses:
+`g_xbox_mem_offset` is the host address of guest address 0. Every guest window sits at that offset plus its Xbox address: RAM at 0, the contiguous window at `0x80000000`, the tiled aperture at `0xF0000000`, the devices from `0xFD000000`. One base has to suit them all:
 
 ```c
 // Set once during init, then read-only
 ptrdiff_t g_xbox_mem_offset = (uintptr_t)actual_base - XBOX_MAP_START;
 ```
 
-The implementation tries multiple base addresses in order of preference:
+So on Windows the whole 4 GB guest address space is reserved first, as one placeholder (`VirtualAlloc2`, Windows 10 version 1803 or later, and Wine), and each window replaces its piece of it. Nothing else in the process can be placed in between. On POSIX hosts RAM and the range up to `0x80000000` are reserved as one span.
 
-```c
-static const uintptr_t try_bases[] = {
-    0x00010000,  // Original Xbox address (ideal)
-    0x00800000,  // 8 MB - above typical PEB/TEB
-    0x01000000,  // 16 MB
-    0x02000000,  // 32 MB
-    0x10000000,  // 256 MB
-    0,           // Let OS choose (last resort)
-};
-```
+`xbox_MemoryLayoutInit` returns FALSE when a window cannot be placed, and says which. Until 2026-12-22 Windows tried a list of low bases that RAM alone fitted, and a missing window was a warning. Under Wine the base `0x10000000` always put the tiled aperture on host `0x100000000`, where Wine keeps the first thread's kernel stack.
 
 ## Section Initialization
 

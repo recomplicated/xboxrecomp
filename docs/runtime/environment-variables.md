@@ -59,7 +59,6 @@ Opt-ins that change how the kernel layer behaves. Each fixes a class of titles; 
 |---|---|---|---|
 | `RECOMP_SAVE_DIR=<dir>` | off | Root for the title's `UDATA`, `TDATA` and cache folders; created if missing. Absolute. Saves left in the game folder are then not used. | `kernel_path.c` |
 | `RECOMP_EXT_VMA` | off | Honours a title's reservation at a fixed address above the arena (256 MB). | `guest_vmem.c`, `xbox_memory_layout.c` |
-| `RECOMP_WIN_PLACEHOLDER` | off | Reserves the guest window with placeholders on Windows hosts where fixed bases are taken. | `xbox_memory_layout.c` |
 | `RECOMP_TITLE_KEVENTS=1` | off | Host events for every event a title builds inline instead of through `KeInitializeEvent`. Without it, only those the title sets with `KeSetEvent` (and the D3D wake event) get one. | `kernel_bridge.c` |
 | `RECOMP_CPU` | gone | Guest threads always take turns on one guest CPU (`docs/technical/one-guest-cpu.md`); `parallel` and the guest lock (`RECOMP_GUEST_LOCK`, `_QUANTUM`, `_CPU_TRACE`, `RECOMP_GUEST_CPUS`) are gone. Set, it prints one line and is ignored. | `kernel_cpu.c` |
 | `RECOMP_CPU_SETTLE_MS=N` | 2 | Milliseconds a guest thread that signals an object waits for the threads it woke to come back from their host waits, so a higher one runs before it goes on. | `kernel_cpu.c` |
