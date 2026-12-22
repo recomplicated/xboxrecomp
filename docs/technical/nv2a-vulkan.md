@@ -1077,6 +1077,60 @@ Live at that spot, unpaced, at 4 with SSAA 8x, 16x anisotropy and widescreen:
 the same settings (one run each). The title's own thread is the limit. At 1 it
 hid all of this: compare at high settings too.
 
+## Costs on the executor's thread (2026-12)
+
+A review of the renderer for speed named six costs. They were measured and one
+fix was tried. Nothing was changed: no gain was shown.
+
+### Findings
+
+| | Where | Cost |
+|---|---|---|
+| 1 | `texture_for`, `part_update` | every sampled texture is hashed again once a frame |
+| 2 | `touched` | a touch of any guarded page has every texture hashed again |
+| 3 | `texture_for` | the depth buffers and surfaces are walked for every textured stage of every draw, before the cache lookup |
+| 4 | `nv2a_vk_pipeline_for` | the shortcut compares the whole `GpuDraw`, so state that chooses no pipeline misses it |
+| 5 | `surface_memory`, `unchanged` | without page guards, each switch of render target compares the whole surface with guest memory |
+| 6 | `stream`, `draw_open` | a full stream buffer waits for every frame in flight |
+
+### Measured
+
+Recorded routes in four titles (Burnout 3, Burnout Revenge and OutRun 2 in a
+race, copy-back `never`; Fable in game, `touch`), timed with `__rdtsc()`
+probes under `RECOMP_NV2A_VK_STATS` (80613a2f, local branch `nv2a-vk-probes`).
+The executor worked 3.5 to 8.7 ms a frame (`RECOMP_PERF_LOG`), and every spot
+held its paced rate. Milliseconds a frame, the probes' own time included:
+
+| | Burnout 3 | Revenge | OutRun 2 | Fable | What it found |
+|---|---|---|---|---|---|
+| 1 | 0.28 | 0.21 | 0.26 | 0.31 | 95 to 241 textures, 4.4 to 5.8 MB, none changed |
+| 2 | 0 | 0 | 0 | 0 | only on Fable's loading screens, about 0.01 |
+| 3 | 0.25 | 0.20 | 0.20 | 0.19 | 1,000 to 1,800 calls, 820 to 1,130 of them plain cache hits |
+| 4 | 0.13 | 0.08 | 0.11 | 0.25 | 65 to 85% of draws miss, most of those find the same pipeline |
+| 5 | 0.19 | 0.21 | 0.31 (to 0.68) | - | 9 to 17 compares, 3.9 to 6.7 MB, none changed |
+| 6 | - | - | - | - | never filled; Fable's flushes were readbacks while loading |
+
+Not measured: other titles, a title that often touches drawn pages, a scene
+that fills the stream buffer.
+
+What a fix would have to solve:
+
+- 1: knowing which pages the title wrote.
+- 5: comparing once a frame would miss what the title writes into a surface
+  between two switches of one frame.
+
+### Tried: 3
+
+`texture_for` called `texture_drawn`, `title_owns` and `store_range` only for a
+texture overlapping the range from the lowest surface to the highest
+(`g.drawn_lo`, `g.drawn_hi`), and `texture_depth` returned early outside the
+lowest and highest depth buffer.
+
+Burnout 3's race, one run each without the probes: 3.86 to 3.95 ms of work a
+frame with it, 3.83 to 3.93 without. No change, so it was dropped. How many
+calls it skipped was not counted, so this does not tell a skip that saves
+nothing from one that was seldom taken.
+
 ## Deferred
 
 Title-side hooks that depend on Direct3D calls (widescreen for a title that has
