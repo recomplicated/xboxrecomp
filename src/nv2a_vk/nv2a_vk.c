@@ -4197,6 +4197,10 @@ static void zeta_from_colours(Zeta *z, const Nv2aVkDepth *d, const Nv2aTarget *t
     s_stats.card_copies++;
 }
 
+static int clear_locks_up(const VkRect2D *rect, int zeta);
+static int clear_drawn(const Nv2aTarget *t, const VkRect2D *rect, uint32_t mask, const float *color,
+                       VkImageAspectFlags aspect, const VkClearDepthStencilValue *zs);
+
 /* Before a batch that is drawn in depth: the first one after a clear says what its
  * depths are like, and a surface drawn over its memory since, what they are. */
 static void zeta_for_batch(const Nv2aRawBatch *b)
@@ -4213,6 +4217,7 @@ static void zeta_for_batch(const Nv2aRawBatch *b)
     if (z->reciprocal != w && (z->fresh >= 0.0f || w)) {
         VkClearAttachment at;
         VkClearRect cr;
+        VkRect2D all = { { 0, 0 }, { g.surf->w, g.surf->h } };
 
         if (z->fresh < 0.0f)
             say_once(15, "a w-buffer where other depths are, which are lost", b->target->zeta_va);
@@ -4224,8 +4229,11 @@ static void zeta_for_batch(const Nv2aRawBatch *b)
         cr.rect.extent.width = g.surf->w * g.scale;
         cr.rect.extent.height = g.surf->h * g.scale;
         cr.layerCount = 1;
-        begin_rendering();
-        vkCmdClearAttachments(g.cmd, 1, &at, 1, &cr);
+        if (!clear_locks_up(&all, 1)
+            || !clear_drawn(b->target, &all, 0, NULL, at.aspectMask, &at.clearValue.depthStencil)) {
+            begin_rendering();
+            vkCmdClearAttachments(g.cmd, 1, &at, 1, &cr);
+        }
         z->version++;
     }
     zeta_from_colours(z, &depth, b->target);
@@ -5493,6 +5501,86 @@ static int draw(const Nv2aRawBatch *b)
     return 1;
 }
 
+/* NVIDIA's driver may lock the card up when a part of a multisampled image is cleared
+ * (Dolphin's BUG_BROKEN_MSAA_CLEAR). A depth buffer may be larger than the surface. */
+static int clear_locks_up(const VkRect2D *rect, int zeta)
+{
+    const uint32_t nvidia = 0x10DE;
+    uint32_t w = rect->extent.width, h = rect->extent.height;
+
+    return g.many && g.props.vendorID == nvidia
+        && (w != g.surf->w || h != g.surf->h
+            || (zeta && zeta_used() && (w != g.zeta->w || h != g.zeta->h)));
+}
+
+/* A clear drawn as a rectangle, after choose_many(): the colour's channels in `mask` (red is
+ * 1), and what `aspect` names of the depths. 0: it could not be. */
+static int clear_drawn(const Nv2aTarget *t, const VkRect2D *rect, uint32_t mask, const float *color,
+                       VkImageAspectFlags aspect, const VkClearDepthStencilValue *zs)
+{
+    float x0 = (float)rect->offset.x, y0 = (float)rect->offset.y;
+    float x1 = x0 + (float)rect->extent.width, y1 = y0 + (float)rect->extent.height;
+    Nv2aVshOutput verts[4];             /* a batch's own may be waiting in these */
+    uint32_t index[6], i;
+    uint64_t key;
+    GpuDraw d;
+    int drawn;
+
+    if (!scratch(4))
+        return 0;
+    memcpy(verts, s_verts, sizeof verts);
+    memcpy(index, s_index, sizeof index);
+    memset(&d, 0, sizeof d);
+    surface_state(&d, t);
+    d.surface[2] = 1.0f;                /* the depth is as the image holds it */
+    memset(s_verts, 0, 4 * sizeof *s_verts);
+    for (i = 0; i < 4; i++) {
+        s_verts[i].pos[0] = i == 1 || i == 2 ? x1 : x0;
+        s_verts[i].pos[1] = i >= 2 ? y1 : y0;
+        s_verts[i].pos[2] = aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? zs->depth : 0.0f;
+        s_verts[i].pos[3] = 1.0f;
+        if (mask)
+            memcpy(s_verts[i].d0, color, 4 * sizeof *color);
+    }
+    for (i = 0; i < 6; i++)
+        s_index[i] = i < 3 ? i : i == 3 ? 0 : i - 2;
+    if (g.stream_at + 8192 > g.stream_end)
+        flush();
+    begin_rendering();
+    count_end();
+    fixed_state();
+    if (aspect & VK_IMAGE_ASPECT_DEPTH_BIT) {
+        dyn_u32(DS_ZTEST, &g.dyn.ztest, VK_TRUE);
+        dyn_u32(DS_ZWRITE, &g.dyn.zwrite, VK_TRUE);
+    }
+    if (aspect & VK_IMAGE_ASPECT_STENCIL_BIT) {
+        dyn_u32(DS_STEST, &g.dyn.stest, VK_TRUE);
+        dyn_stencil_op(VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_REPLACE,
+                       VK_COMPARE_OP_ALWAYS);
+        dyn_u32(DS_SREF, &g.dyn.sref, zs->stencil);
+    }
+    key = nv2a_vk_pipeline_key(TOPO_TRIANGLES, mask, 0, 0, 0, 0, zeta_used() != NULL, 0, 0,
+                               g.surf->cls, 0);
+    if (mask == 0xF)
+        key |= 0xFull << KEY_MASK;      /* the bit of X1R5G5B5 too */
+    if (g.surf == &s_nothing)
+        key |= KEY_NOTHING;
+    if (nv2a_vk_quality_next()) {
+        /* What is in neither depth nor several samples now keeps its pixels. */
+        uint32_t samples = g.many ? nv2a_vk_quality_next()->samples : 1;
+        GpuDraw next = d;
+
+        flag_samples(&next, samples);
+        nv2a_vk_quality_look(key | (uint64_t)log2_of(samples) << KEY_SAMPLES, &next);
+    }
+    if (g.many)
+        key |= (uint64_t)log2_of(g.samples) << KEY_SAMPLES;
+    drawn = submit(&d, 4, UINT32_MAX, 6, key, rect);
+    memcpy(s_verts, verts, sizeof verts);
+    memcpy(s_index, index, sizeof index);
+    return drawn;
+}
+
 static int clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aRawClear *c)
 {
     VkClearAttachment at[2];
@@ -5560,7 +5648,10 @@ static int clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aRawCl
     choose_many(g.zeta && (c->flags & 3),
                 color == 0xF0 && cr.rect.extent.width == g.surf->w
                 && cr.rect.extent.height == g.surf->h);
-    if (n) {
+    if (n && !(clear_locks_up(&cr.rect, (c->flags & 3) != 0)
+               && clear_drawn(t, &cr.rect, color == 0xF0 ? 0xFu : 0, f,
+                              g.zeta && (c->flags & 3) ? at[n - 1].aspectMask : 0,
+                              &at[n - 1].clearValue.depthStencil))) {
         VkClearRect larger = cr;
 
         larger.rect = scaled_rect(&cr.rect);
@@ -5574,45 +5665,12 @@ static int clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aRawCl
             surface_fill_guest(g.surf, &cr.rect, v);
         surface_changed(g.surf);
     } else if (color) {
-        /* Some channels only: a rectangle drawn with the others masked. */
-        float x0 = (float)cr.rect.offset.x, y0 = (float)cr.rect.offset.y;
-        float x1 = x0 + (float)cr.rect.extent.width, y1 = y0 + (float)cr.rect.extent.height;
+        /* Some channels only: drawn with the others masked. */
         uint32_t mask = (color & 0x10 ? 1u : 0u) | (color & 0x20 ? 2u : 0u)
-                      | (color & 0x40 ? 4u : 0u) | (color & 0x80 ? 8u : 0u), i;
-        uint64_t key;
-        GpuDraw d;
+                      | (color & 0x40 ? 4u : 0u) | (color & 0x80 ? 8u : 0u);
 
-        if (!scratch(4))
-            return 1;
         choose_many(0, 0);
-        memset(&d, 0, sizeof d);
-        surface_state(&d, t);
-        memset(s_verts, 0, 4 * sizeof *s_verts);
-        for (i = 0; i < 4; i++) {
-            s_verts[i].pos[0] = i == 1 || i == 2 ? x1 : x0;
-            s_verts[i].pos[1] = i >= 2 ? y1 : y0;
-            s_verts[i].pos[3] = 1.0f;
-            memcpy(s_verts[i].d0, f, sizeof f);
-        }
-        for (i = 0; i < 6; i++)
-            s_index[i] = i < 3 ? i : i == 3 ? 0 : i - 2;
-        if (g.stream_at + 8192 > g.stream_end)
-            flush();
-        begin_rendering();
-        count_end();
-        fixed_state();
-        key = nv2a_vk_pipeline_key(TOPO_TRIANGLES, mask, 0, 0, 0, 0, zeta_used() != NULL, 0, 0,
-                           g.surf->cls, 0);
-        if (nv2a_vk_quality_next()) {           /* it keeps its pixels */
-            uint32_t samples = g.many ? nv2a_vk_quality_next()->samples : 1;
-            GpuDraw next = d;
-
-            flag_samples(&next, samples);
-            nv2a_vk_quality_look(key | (uint64_t)log2_of(samples) << KEY_SAMPLES, &next);
-        }
-        if (g.many)
-            key |= (uint64_t)log2_of(g.samples) << KEY_SAMPLES;
-        if (submit(&d, 4, UINT32_MAX, 6, key, &cr.rect)) {
+        if (clear_drawn(t, &cr.rect, mask, f, 0, NULL)) {
             surface_drawn(g.surf);
             surface_changed(g.surf);
         }

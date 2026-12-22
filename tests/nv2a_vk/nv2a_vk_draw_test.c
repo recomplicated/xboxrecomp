@@ -5425,6 +5425,117 @@ static void test_many(void)
     flip();
 }
 
+static PFN_vkCmdClearAttachments s_clear;
+static unsigned s_part_clears;
+
+/* Clears of less than the depth buffer, which is MANY_H rows; of colours alone, the image may
+ * be the one of one sample. */
+static void VKAPI_PTR clear_seen(VkCommandBuffer cmd, uint32_t n, const VkClearAttachment *at,
+                                 uint32_t rects, const VkClearRect *r)
+{
+    s_part_clears += at[n - 1].aspectMask != VK_IMAGE_ASPECT_COLOR_BIT
+                     && (r->rect.extent.width < MANY_W || r->rect.extent.height < MANY_H);
+    s_clear(cmd, n, at, rects, r);
+}
+
+static uint32_t many_half(uint32_t x, uint32_t y)
+{
+    uint16_t v;
+
+    memcpy(&v, s_mem + MANY_AT + (y * MANY_W + x) * 2, 2);
+    return v;
+}
+
+/* A part of a surface cleared, of its depths and of its stencils, exactly; on NVIDIA's
+ * cards with several samples not by vkCmdClearAttachments. */
+static void test_part_clear(void)
+{
+    static const uint32_t flags[] = { 0xF3, 0xF0, 0x01, 0x02, 0xF1, 0xF2, 0x03 };
+    static const uint32_t formats[] = { 0x0121, 0x0122, 0x0123 };
+    const uint32_t red = 0xFFFF0000u, old = 0xFF102030u, far_z = 0x7FFFFF11u;
+    uint32_t half[3][2], n, i;
+
+    setup();
+    nv2a_vk_scale(1);
+    s_clear = vkCmdClearAttachments;
+    vkCmdClearAttachments = clear_seen;
+    for (n = 1; n <= 4; n += 3) {
+        nv2a_vk_samples((int)n);
+        flip();
+        s_part_clears = 0;
+        for (i = 0; i < 28; i++) {
+            uint32_t how = flags[i % 7], c = rnd(), z = rnd(), depth;
+
+            many_surface();
+            depths(1);
+            method(0x1D8C, far_z);
+            method(0x1D90, old);
+            method(0x1D94, 0xF3);
+            method(0x1D98, 4u | 11u << 16);      /* columns 4-11, rows 2-9 */
+            method(0x1D9C, 2u | 9u << 16);
+            method(0x1D8C, z);
+            method(0x1D90, c);
+            count_on();
+            method(0x1D94, how);
+            ask(0);
+            depths(0);
+            flip();
+            CHECK(answer(0) == 0);
+            c = how & 0xF0 ? c : old;
+            CHECK(many_pixel(4, 2) == c && many_pixel(11, 9) == c);
+            CHECK(many_pixel(3, 2) == old && many_pixel(12, 9) == old);
+            CHECK(many_pixel(4, 1) == old && many_pixel(11, 10) == old);
+            depth = (how & 1 ? z & 0xFFFFFF00u : far_z & 0xFFFFFF00u)
+                  | (how & 2 ? z & 0xFFu : far_z & 0xFFu);
+            texels(MANY_Z, 0x12, MANY_W, MANY_H, MANY_W * 4);
+            CHECK(pixel(4, 2) == depth && pixel(11, 9) == depth);
+            CHECK(pixel(3, 2) == far_z && pixel(12, 9) == far_z);
+            CHECK(pixel(4, 1) == far_z && pixel(11, 10) == far_z);
+            method(0x1E70, 0);
+            pass(4);
+        }
+        /* 16 bits: as with one sample, the bit that is not alpha's too. */
+        for (i = 0; i < 6; i++) {
+            surface(MANY_AT, MANY_W, MANY_H, MANY_W * 2, formats[i / 2]);
+            method(0x0214, MANY_Z);
+            method(0x1D98, 1023u << 16);
+            method(0x1D9C, 1023u << 16);
+            clear(0);
+            method(0x1D98, 4u | 11u << 16);
+            method(0x1D9C, 2u | 9u << 16);
+            clear(i & 1 ? 0xFF8040C0u : 0x00FF80FFu);
+            flip();
+            if (n == 1)
+                half[i / 2][i & 1] = many_half(4, 2);
+            CHECK(many_half(4, 2) == half[i / 2][i & 1] && many_half(4, 2) != many_half(3, 2));
+        }
+        /* All of a surface, its depth buffer larger; then a w-buffer in that. */
+        many_surface();
+        clear(old);
+        surface(MANY_AT, MANY_W, MANY_H - 8, MANY_W * 4, 0x0128);
+        method(0x0214, MANY_Z);
+        clear(old);
+        depths(1);
+        method(0x0290, 0x10000);
+        w_quad(0, 8, 5000.0f, red);
+        w_quad(4, 12, 6000.0f, 0xFF00FF00u);
+        method(0x0290, 0);
+        depths(0);
+        flip();
+        CHECK(many_pixel(6, 2) == red && many_pixel(10, 2) == 0xFF00FF00u
+              && many_pixel(14, 2) == old);
+        if (n == 1)
+            CHECK(s_part_clears >= 24);
+        else if (strstr(nv2a_vk_card(), "NVIDIA"))
+            CHECK(s_part_clears == 0);
+        many_surface();
+    }
+    vkCmdClearAttachments = s_clear;
+    nv2a_vk_samples(1);
+    main_surface();
+    flip();
+}
+
 /* `nv2a-vk-draw-test test_name`: only that test, from a fresh start (ctest runs
  * each so, side by side). */
 /* Draws and clears this test drops on purpose, which main's count allows. */
@@ -5548,6 +5659,7 @@ static void test_all(void)
     RUN(test_programs);
     RUN(test_scale);
     RUN(test_many);
+    RUN(test_part_clear);
 }
 
 /* ---- the window's swap chain (nv2a_vk_present.h): `present` -------------- */

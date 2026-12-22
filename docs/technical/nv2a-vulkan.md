@@ -320,7 +320,8 @@ card, a vertex range outside guest memory, no transform) is not drawn: it is
 counted by reason (`Nv2aVkStats.dropped_by`, `RECOMP_NV2A_VK_STATS`,
 `nv2a-replay --mode vulkan`) and the first of each reason is said once. On
 the 60 regression captures there were none before the fallback went.
-`batch.vert` now draws only the rectangle of a clear of some colour channels.
+`batch.vert` now draws only a clear's rectangle: of some colour channels, or of a
+part of a multisampled image on NVIDIA's cards.
 
 Operations are `NV_vertex_program`'s and `NV_vertex_program1_1`'s. The
 instruction words, and what those documents do not say, are
@@ -622,6 +623,10 @@ are next drawn to.
   with `pixel` a cut-out is shaded once for a pixel. Their textures keep the pixel's
   level of detail in every mode, as alpha is another one in a finer level: with that,
   Halo's bushes were fuller than without supersampling.
+- *A part of the samples cleared* is drawn as a rectangle on NVIDIA's cards, not
+  cleared with `vkCmdClearAttachments`: their driver may lock the card up on that
+  (Dolphin's `BUG_BROKEN_MSAA_CLEAR`). It counts as a part when the depth buffer is
+  larger than the surface.
 - A card with fewer samples uses what it has; without memory for them they are off,
   said once.
 
