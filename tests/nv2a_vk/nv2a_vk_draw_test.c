@@ -17,6 +17,7 @@
 #include "nv2a_perf.h"
 #include "guest_guard.h"
 #include "nv2a_vk.h"
+#include "nv2a_vk_api.h"
 #include "nv2a_vk_pipeline_cache.h"
 #include "nv2a_vk_pipelines.h"
 #include "nv2a_vk_present.h"
@@ -27,6 +28,7 @@
 #if defined(_WIN32)
 #include <windows.h>
 #include <io.h>
+#include <vulkan/vulkan_win32.h>
 #if defined(XBOXRECOMP_IMGUI)
 #include "nv2a_vk_panel.h"
 #include "nv2a_vk_menu.h"
@@ -6794,6 +6796,102 @@ static void test_overlay(void)
 }
 
 
+/* The window's surface as lost at one of the calls that can say so, until another is made. */
+enum { LOST_NOT, LOST_AT_SIZE, LOST_AT_ACQUIRE, LOST_AT_PRESENT };
+static volatile LONG s_lost, s_no_surface, s_surfaces;
+static PFN_vkGetInstanceProcAddr s_instance_proc;
+static PFN_vkGetDeviceProcAddr s_device_proc;
+static PFN_vkCreateWin32SurfaceKHR s_surface_make;
+static PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR s_surface_size;
+static PFN_vkAcquireNextImageKHR s_acquire;
+static PFN_vkQueuePresentKHR s_queue_present;
+
+static VkResult VKAPI_PTR lose_make(VkInstance i, const VkWin32SurfaceCreateInfoKHR *ci,
+                                    const VkAllocationCallbacks *a, VkSurfaceKHR *out)
+{
+    VkResult r;
+
+    if (s_no_surface) {
+        InterlockedDecrement(&s_no_surface);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    r = s_surface_make(i, ci, a, out);
+    InterlockedExchange(&s_lost, LOST_NOT);
+    InterlockedIncrement(&s_surfaces);
+    return r;
+}
+
+static VkResult VKAPI_PTR lose_size(VkPhysicalDevice d, VkSurfaceKHR s, VkSurfaceCapabilitiesKHR *c)
+{
+    return s_lost == LOST_AT_SIZE ? VK_ERROR_SURFACE_LOST_KHR : s_surface_size(d, s, c);
+}
+
+static VkResult VKAPI_PTR lose_acquire(VkDevice d, VkSwapchainKHR c, uint64_t ns, VkSemaphore s,
+                                       VkFence f, uint32_t *i)
+{
+    return s_lost == LOST_AT_ACQUIRE ? VK_ERROR_SURFACE_LOST_KHR : s_acquire(d, c, ns, s, f, i);
+}
+
+static VkResult VKAPI_PTR lose_present(VkQueue q, const VkPresentInfoKHR *pi)
+{
+    VkResult r = s_queue_present(q, pi);        /* its semaphore is waited for either way */
+
+    return s_lost == LOST_AT_PRESENT ? VK_ERROR_SURFACE_LOST_KHR : r;
+}
+
+#define LOSE(which, real, with) if (strcmp(name, #which) == 0) { \
+    real = (PFN_##which)f; return (PFN_vkVoidFunction)with; }
+
+static PFN_vkVoidFunction VKAPI_PTR lose_instance(VkInstance i, const char *name)
+{
+    PFN_vkVoidFunction f = s_instance_proc(i, name);
+
+    LOSE(vkCreateWin32SurfaceKHR, s_surface_make, lose_make)
+    LOSE(vkGetPhysicalDeviceSurfaceCapabilitiesKHR, s_surface_size, lose_size)
+    return f;
+}
+
+static PFN_vkVoidFunction VKAPI_PTR lose_device(VkDevice d, const char *name)
+{
+    PFN_vkVoidFunction f = s_device_proc(d, name);
+
+    LOSE(vkAcquireNextImageKHR, s_acquire, lose_acquire)
+    LOSE(vkQueuePresentKHR, s_queue_present, lose_present)
+    return f;
+}
+
+/* A lost surface is made again, and the pictures go on; the window is 400x600. */
+static void test_surface_lost(void)
+{
+    LONG had, how, count;
+
+    main_surface();
+    for (how = LOST_AT_SIZE; how <= LOST_AT_PRESENT; how++) {
+        had = s_surfaces;
+        InterlockedExchange(&s_lost, how);
+        rect(0, 0, 64, 32, 0xFF000000u | (uint32_t)how * 0x10);
+        flip();
+        nv2a_vk_wait();
+        WAIT_FOR(s_surfaces == had + 1 && at(200, 160) == (uint32_t)how * 0x10);
+        CHECK(s_surfaces == had + 1 && s_lost == LOST_NOT);
+        CHECK(at(200, 160) == (uint32_t)how * 0x10);
+    }
+    /* No new one at first, and no new picture: the last again. */
+    flip();                                     /* past the redraw of the one before */
+    nv2a_vk_wait();
+    had = s_surfaces;
+    count = s_seen_count;
+    InterlockedExchange(&s_no_surface, 5);
+    InterlockedExchange(&s_lost, LOST_AT_SIZE);
+    WAIT_FOR(s_seen_count > count);
+    CHECK(s_surfaces == had + 1 && s_no_surface == 0 && s_seen_count > count);
+    CHECK(at(200, 160) == LOST_AT_PRESENT * 0x10);
+    rect(0, 0, 64, 32, 0xFF0000AAu);
+    flip();
+    nv2a_vk_wait();
+    CHECK(at(200, 160) == 0xAA && s_surfaces == had + 1);
+}
+
 static void test_present(void)
 {
     Nv2aVkPresentStats was;
@@ -6986,6 +7084,8 @@ static void test_present(void)
     WAIT_FOR(at(200, 160) == 0xAA);             /* shown again once it is back */
     CHECK(at(200, 160) == 0xAA);
 
+    test_surface_lost();
+
 #if defined(XBOXRECOMP_IMGUI)
     test_panel_graphs();
     test_panel();
@@ -7045,6 +7145,10 @@ static int present_main(void)
         return 77;
     }
     CHECK(!nv2a_vk_present_on() && s_external == 3);    /* no window yet, and ours */
+    s_instance_proc = vkGetInstanceProcAddr;
+    s_device_proc = vkGetDeviceProcAddr;
+    vkGetInstanceProcAddr = lose_instance;
+    vkGetDeviceProcAddr = lose_device;
     CloseHandle(CreateThread(NULL, 0, window_thread, opened, 0, NULL));
     WaitForSingleObject(opened, 5000);
     CHECK(GetForegroundWindow() != (HWND)s_window);

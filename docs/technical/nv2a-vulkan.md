@@ -787,9 +787,12 @@ tools and the tests draw without a window.
 - **Until the swap chain is ready** the window shows nothing: the presenter
   claims it when it starts, before any frame
   (`xbox_FramebufferWindowSetExternal(3)`), and the host's window then draws
-  none of the title's memory. If Vulkan cannot use it, then or later, that is
-  said and the process ends. A window closed with
+  none of the title's memory. If Vulkan cannot use it, or the card is lost
+  later, that is said and the process ends. A window closed with
   `RECOMP_CLOSE_KEEPS_RUNNING=1` only ends the pictures.
+- **A lost surface** (`VK_ERROR_SURFACE_LOST_KHR`) is made again with its swap
+  chain, tried at every look until it succeeds, and the last picture is shown again. It
+  is said in the log.
 - **The performance panel** ([below](#the-panel)) is drawn over the picture by the
   same thread. It is drawn again twice a second when no
   picture comes, and at once when F10 changes it.

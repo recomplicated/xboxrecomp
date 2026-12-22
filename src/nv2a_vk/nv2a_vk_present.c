@@ -221,6 +221,7 @@ static struct {
 
     HWND window;
     VkSurfaceKHR surface;
+    int lost;                   /* the surface is: surface_again() */
     VkSurfaceFormatKHR format;
     VkPresentModeKHR mode;
     int vsync;                  /* what the mode was chosen for */
@@ -433,11 +434,45 @@ static void slots_wait(void)
         vkWaitForFences(p.dev, 1, &p.slot[i].fence, VK_TRUE, UINT64_MAX);
 }
 
+static void views_destroy(void)
+{
+    uint32_t i;
+
+    for (i = 0; i < IMAGES; i++) {
+        if (p.view[i])
+            vkDestroyImageView(p.dev, p.view[i], NULL);
+        p.view[i] = VK_NULL_HANDLE;
+    }
+}
+
+/* What a call that failed so leaves: 0, a new surface is all it takes; else -1. */
+static int failed(VkResult r)
+{
+    if (r != VK_ERROR_SURFACE_LOST_KHR)
+        return -1;
+    p.lost = 1;
+    return 0;
+}
+
+static int surface_again(void);
+
 /* The window's size now; 0 when there is nothing to show in. */
 static int window_size(VkSurfaceCapabilitiesKHR *c, VkExtent2D *size)
 {
-    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(p.phys, p.surface, c) != VK_SUCCESS)
-        return -1;
+    int tries, ok;
+
+    for (tries = 0;; tries++) {
+        VkResult r;
+
+        if (p.lost && (ok = surface_again()) <= 0)
+            return ok;
+        r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(p.phys, p.surface, c);
+        if (r == VK_SUCCESS)
+            break;
+        ok = failed(r);
+        if (ok < 0 || tries)
+            return ok;
+    }
     *size = c->currentExtent;
     if (size->width == UINT32_MAX) {
         RECT r;
@@ -456,7 +491,7 @@ static int chain_make(void)
     VkSemaphoreCreateInfo si = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
     VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
     VkSurfaceCapabilitiesKHR c;
-    VkSwapchainKHR old = p.chain;
+    VkSwapchainKHR old;
     VkExtent2D size;
     VkResult r;
     uint32_t i, n = IMAGES;
@@ -464,17 +499,14 @@ static int chain_make(void)
 
     if (ok <= 0)
         return ok;
+    old = p.chain;                      /* none with a new surface */
     if (old) {
         slots_wait();
         nv2a_vk_present_lock(1);
         vkQueueWaitIdle(p.queue);       /* past the presents' waits too */
         nv2a_vk_present_unlock(1);
     }
-    for (i = 0; i < IMAGES; i++) {
-        if (p.view[i])
-            vkDestroyImageView(p.dev, p.view[i], NULL);
-        p.view[i] = VK_NULL_HANDLE;
-    }
+    views_destroy();
     ci.surface = p.surface;
     ci.minImageCount = c.minImageCount < 3 ? 3 : c.minImageCount;
     if (c.maxImageCount && ci.minImageCount > c.maxImageCount)
@@ -498,7 +530,7 @@ static int chain_make(void)
         vkDestroySwapchainKHR(p.dev, old, NULL);
     if (r != VK_SUCCESS) {
         p.chain = VK_NULL_HANDLE;
-        return -1;
+        return failed(r);
     }
     if (vkGetSwapchainImagesKHR(p.dev, p.chain, &n, p.image) != VK_SUCCESS)
         return -1;                      /* more than IMAGES, too */
@@ -1202,7 +1234,7 @@ static int show(Picture *pic, int panel, int overlay, int watched)
             break;
         if (r == VK_TIMEOUT || r == VK_NOT_READY)
             return 0;
-        if (r != VK_ERROR_OUT_OF_DATE_KHR)
+        if (r != VK_ERROR_OUT_OF_DATE_KHR && failed(r) < 0)
             return -1;
     }
     step(STEP_ACQUIRE);
@@ -1244,7 +1276,8 @@ static int show(Picture *pic, int panel, int overlay, int watched)
         r = vkQueuePresentKHR(p.queue, &pi);
     nv2a_vk_present_unlock(1);
     step(STEP_PRESENT);
-    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR && r != VK_ERROR_OUT_OF_DATE_KHR)
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR && r != VK_ERROR_OUT_OF_DATE_KHR
+        && failed(r) < 0)
         return -1;
     ++p.blit;
     if (pic)
@@ -1341,14 +1374,15 @@ static DWORD WINAPI present_thread(LPVOID unused)
         ok = xbox_FramebufferWindowHandle() ? window_size(&c, &size) : -1;
         panel = panel_mode();
         overlay = xbox_FramebufferOverlayState();
-        /* The last one again, with another panel or overlay or in a new size. The
-         * panel rides on the title's pictures: one of its own would take a refresh
-         * from the title's next, so it is drawn alone only once the title stops. */
+        /* The last one again, with another panel or overlay, in a new size or on a
+         * new surface. The panel rides on the title's pictures: one of its own would
+         * take a refresh from the title's next, so it is drawn alone only once the
+         * title stops. */
         tick = GetTickCount64();
         still = tick - drawn >= (panel & MENU || panel != was ? STILL_MS : PANEL_MS);
         again = ((panel != was || (panel && tick - at >= (panel & MENU ? MENU_MS : PANEL_MS)))
                  && still)
-             || overlay == 2
+             || overlay == 2 || !p.chain
              || aspect != nv2a_vk_aspect_is() || filter != nv2a_vk_present_filter_is()
              || crop != nv2a_vk_present_overscan_is() || smooth != nv2a_vk_present_smooth_is();
         nv2a_vk_settings_poll();
@@ -1361,7 +1395,7 @@ static DWORD WINAPI present_thread(LPVOID unused)
         shot = s_shot.pending ? 2 : 0;
         /* The title's next picture, or the last again if it has stopped drawing. */
         again |= shot && !pic && GetTickCount64() - s_shot.since >= SHOT_IDLE_MS;
-        if (p.vsync != nv2a_vk_present_vsync_is()) {
+        if (!p.lost && p.vsync != nv2a_vk_present_vsync_is()) {
             VkPresentModeKHR now = p.mode;
 
             choose_mode();
@@ -1528,6 +1562,60 @@ static const char *choose(void)
     return NULL;
 }
 
+static const char *surface_make(void)
+{
+    VkWin32SurfaceCreateInfoKHR wi = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
+    VkBool32 can = VK_FALSE;
+
+    wi.hinstance = GetModuleHandleA(NULL);
+    wi.hwnd = p.window;
+    if (vkCreateWin32SurfaceKHR(p.instance, &wi, NULL, &p.surface) != VK_SUCCESS) {
+        p.surface = VK_NULL_HANDLE;
+        return "the window has no surface";
+    }
+    if (vkGetPhysicalDeviceSurfaceSupportKHR(p.phys, p.family, p.surface, &can) != VK_SUCCESS
+        || !can)
+        return "the card cannot draw in this window";
+    return choose();
+}
+
+/* In place of the one lost, without a swap chain yet. 0: not now, and tried again at the
+ * next look. -1: the card is lost too. */
+static int surface_again(void)
+{
+    static int said;
+    VkSurfaceFormatKHR format = p.format;
+    const char *why;
+    VkResult r;
+
+    if (p.chain) {
+        slots_wait();
+        nv2a_vk_present_lock(1);
+        r = vkQueueWaitIdle(p.queue);
+        nv2a_vk_present_unlock(1);
+        if (r != VK_SUCCESS)
+            return -1;
+        views_destroy();
+        vkDestroySwapchainKHR(p.dev, p.chain, NULL);
+        p.chain = VK_NULL_HANDLE;
+    }
+    if (p.surface)
+        vkDestroySurfaceKHR(p.instance, p.surface, NULL);
+    why = surface_make();
+    if (!why && p.format.format != format.format)
+        why = "its format is another";          /* the panel's pipeline has the first */
+    if (why) {
+        p.format = format;
+        if (!said++)
+            fprintf(stderr, "[NV2A-VK] the window's surface is lost, and no new one yet: %s\n",
+                    why);
+        return 0;
+    }
+    p.lost = said = 0;
+    fprintf(stderr, "[NV2A-VK] the window's surface was lost: made again\n");
+    return 1;
+}
+
 static const char *slot_make(Slot *s)
 {
     VkCommandPoolCreateInfo pi = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
@@ -1598,10 +1686,8 @@ void nv2a_vk_present_close(void)
 
 static const char *open_window(void)
 {
-    VkWin32SurfaceCreateInfoKHR wi = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
     VkSemaphoreCreateInfo si = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
     VkSemaphoreTypeCreateInfo ti = { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };
-    VkBool32 can = VK_FALSE;
     const char *why;
     uint32_t i;
     HANDLE th;
@@ -1614,13 +1700,7 @@ static const char *open_window(void)
         return "no " #name;
     CHAIN_INSTANCE(NEED_I)
     CHAIN_DEVICE(NEED_D)
-    wi.hinstance = GetModuleHandleA(NULL);
-    wi.hwnd = p.window;
-    if (vkCreateWin32SurfaceKHR(p.instance, &wi, NULL, &p.surface) != VK_SUCCESS
-        || vkGetPhysicalDeviceSurfaceSupportKHR(p.phys, p.family, p.surface, &can) != VK_SUCCESS
-        || !can)
-        return "the card cannot draw in this window";
-    why = choose();
+    why = surface_make();
     if (why)
         return why;
     for (i = 0; i < SLOTS; i++) {
