@@ -552,8 +552,15 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
 #define PCRTC_INTR_VBLANK      (1u << 0)
 #define PMC_INTR_PCRTC         (1u << 24)
 
+#if defined(_WIN32) || defined(__aarch64__) \
+        || (defined(__x86_64__) && defined(__linux__))
 #if defined(_WIN32)
 #include "platform/mmio_decode.h"
+#elif defined(__aarch64__)
+#include "platform/mmio_decode_a64.h"
+#else
+#include "platform/mmio_decode_x86_64.h"
+#endif
 #include "nv2a_flip_counters.h"
 
 /* A register page kept as the hardware keeps it: read-only to the title,
@@ -562,7 +569,9 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
  * and is decoded and done through `alias`, a writable second view of the
  * page (the aperture is a section when pgraph_decode_wanted()), in one
  * exception. Without the view, or for an instruction the decoder does not
- * know, the page is opened around the write, which single-steps. */
+ * know, the page is opened around the write, which single-steps; off Windows
+ * there is no stepping, so the view is needed and such an instruction is a
+ * crash. */
 typedef struct RegPage {
     const char *name;
     uint32_t base;              /* in the register file */
@@ -675,6 +684,7 @@ static void pgraph_increment_check(uint32_t off, uint32_t size)
     }
 }
 
+#if defined(_WIN32)
 /* A title's write to a kept page, at `off` in it. */
 static LONG regpage_fault(RegPage *p, PEXCEPTION_POINTERS ep, uint32_t off)
 {
@@ -740,6 +750,29 @@ static LONG CALLBACK regpage_veh(PEXCEPTION_POINTERS ep)
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
+#else
+/* The same, from xbox_PosixMmioFault. 1 when the write was done. */
+int xbox_Nv2aPosixFault(void *ucv, uintptr_t fault)
+{
+    for (size_t i = 0; i < sizeof g_reg_pages / sizeof g_reg_pages[0]; i++) {
+        RegPage *p = g_reg_pages[i];
+        uint32_t off = (uint32_t)(fault - (uintptr_t)p->page);
+        int done;
+
+        if (!p->page || fault < (uintptr_t)p->page || off > 0x1000 - 8)
+            continue;
+        EnterCriticalSection(&g_pgraph_cs);
+#if defined(__aarch64__)
+        done = mmio_emulate_a64((ucontext_t *)ucv, off, p, regpage_rd, regpage_wr);
+#else
+        done = mmio_emulate_x86_64((ucontext_t *)ucv, off, p, regpage_rd, regpage_wr);
+#endif
+        LeaveCriticalSection(&g_pgraph_cs);
+        return done;
+    }
+    return 0;
+}
+#endif
 
 /* PCRTC_INTR's vblank bit, masked by PCRTC_INTR_EN, is the display's line
  * in PMC_INTR_0: the vblank latches the bit here and the title's write
@@ -771,6 +804,10 @@ static int regpage_keep(RegPage *p)
     if (g_nv2a_section)
         p->alias = (char *)MapViewOfFile(g_nv2a_section, FILE_MAP_WRITE,
                                          0, p->base, 0x1000);
+#if !defined(_WIN32)
+    if (!p->alias)
+        return 0;
+#endif
     if (!VirtualProtect(page, 0x1000, PAGE_READONLY, &old))
         return 0;
     p->page = page;
@@ -783,8 +820,12 @@ static void pgraph_trap_init(void)
 
     if (g_nv2a_memory) {
         InitializeCriticalSection(&g_pgraph_cs);
+#if defined(_WIN32)
         /* First, before the title's crash reporter, as for AC'97. */
         if (AddVectoredExceptionHandler(1, regpage_veh) && regpage_keep(&g_pg)) {
+#else
+        if (regpage_keep(&g_pg)) {
+#endif
             on = 1;
             regpage_keep(&g_pc);
         }
@@ -969,6 +1010,7 @@ void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param) { (void)method; (void)
 int xbox_Nv2aFlipStall(void) { return 0; }
 int xbox_Nv2aPgraphTrapOn(void) { g_pgraph_trap_on = 0; return 0; }
 int xbox_Nv2aVblankLatch(void) { return 0; }
+int xbox_Nv2aPosixFault(void *ucv, uintptr_t fault) { (void)ucv; (void)fault; return 0; }
 int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
 {
     (void)trapped_addr; (void)data;

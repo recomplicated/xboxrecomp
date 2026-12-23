@@ -77,6 +77,8 @@ extern volatile LONG g_nv2a_ack_stop;
 extern void *g_mcpx_regs;
 int pgraph_decode_wanted(void);
 void xbox_Nv2aAckStart(void);
+/* POSIX: a title's write to PGRAPH or PCRTC. 1 when it was done. */
+int xbox_Nv2aPosixFault(void *ucv, uintptr_t fault);
 
 /* NV2A GPU register aperture (see MemoryLayoutInit). Backed as plain RAM so
  * that D3D8 code linked into the title can poke it without faulting. */

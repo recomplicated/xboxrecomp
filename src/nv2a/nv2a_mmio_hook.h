@@ -51,6 +51,12 @@ uint32_t nv2a_hook_palette_snapshot(uint8_t rgb[256 * 3]);
 bool nv2a_hook_handle_mmio(PCONTEXT ctx, uintptr_t fault_addr,
                            uint32_t fault_xbox_va, int is_write);
 
+#if !defined(_WIN32)
+/* The same from a SIGSEGV handler, on Arm64 and Linux x86-64: ucv is its
+ * ucontext_t *. xbox_PosixMmioFault calls it. */
+bool nv2a_hook_handle_mmio_posix(void *ucv, uint32_t fault_xbox_va);
+#endif
+
 /*
  * Handle a GPU framebuffer/push buffer access.
  *

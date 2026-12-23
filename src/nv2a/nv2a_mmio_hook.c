@@ -31,7 +31,18 @@ static int g_mmio_decode_fail = 0;
  * (regardless of whether the MMIO hook is active). Keep its definition
  * outside the Win32 guard. */
 
-#if defined(_WIN32)
+/* Hosts whose faulting loads and stores can be decoded (platform/). */
+#if defined(__aarch64__) && !defined(_WIN32)
+#include "platform/mmio_decode_a64.h"
+#define TRAPS_POSIX 1
+#define mmio_emulate mmio_emulate_a64
+#elif defined(__x86_64__) && defined(__linux__)
+#include "platform/mmio_decode_x86_64.h"
+#define TRAPS_POSIX 1
+#define mmio_emulate mmio_emulate_x86_64
+#endif
+
+#if defined(_WIN32) || defined(TRAPS_POSIX)
 
 /* PVIDEO's registers are written by the title's thread through the MMIO
  * hook and read by the window thread for scanout. */
@@ -78,6 +89,7 @@ void nv2a_hook_pvideo_consume(unsigned bank)
     ReleaseSRWLockExclusive(&g_pvideo_lock);
 }
 
+#if defined(_WIN32)
 /* ============================================================
  * x86-64 register access helpers
  * ============================================================ */
@@ -410,6 +422,20 @@ static bool decode_and_handle(PCONTEXT ctx, uint32_t mmio_offset, int is_write)
     return false;
 }
 
+#else   /* TRAPS_POSIX */
+
+static uint64_t posix_rd(void *dev, uint32_t off, int size)
+{
+    return nv2a_mmio_read((NV2AState *)dev, off, (unsigned)size);
+}
+
+static void posix_wr(void *dev, uint32_t off, uint64_t v, int size)
+{
+    nv2a_mmio_write((NV2AState *)dev, off, v, (unsigned)size);
+}
+
+#endif
+
 /* ============================================================
  * Public API
  * ============================================================ */
@@ -457,13 +483,20 @@ void nv2a_hook_init(ptrdiff_t xbox_mem_offset)
     }
 }
 
+/* The lock of the trapped page an access is in. */
+static SRWLOCK *page_lock(uint32_t mmio_offset)
+{
+    return mmio_offset - NV2A_PVIDEO_MMIO < 0x1000u ? &g_pvideo_lock
+         : mmio_offset - NV2A_PRMDIO_MMIO < 0x1000u ? &g_prmdio_lock : NULL;
+}
+
+#if defined(_WIN32)
 bool nv2a_hook_handle_mmio(PCONTEXT ctx, uintptr_t fault_addr,
                            uint32_t fault_xbox_va, int is_write)
 {
     /* Compute MMIO offset within NV2A register space */
     uint32_t mmio_offset = fault_xbox_va - NV2A_MMIO_BASE;
-    SRWLOCK *lock = mmio_offset - NV2A_PVIDEO_MMIO < 0x1000u ? &g_pvideo_lock
-                  : mmio_offset - NV2A_PRMDIO_MMIO < 0x1000u ? &g_prmdio_lock : NULL;
+    SRWLOCK *lock = page_lock(mmio_offset);
     bool handled;
 
     if (lock) AcquireSRWLockExclusive(lock);
@@ -471,6 +504,26 @@ bool nv2a_hook_handle_mmio(PCONTEXT ctx, uintptr_t fault_addr,
     if (lock) ReleaseSRWLockExclusive(lock);
     return handled;
 }
+#else
+bool nv2a_hook_handle_mmio(PCONTEXT ctx, uintptr_t fault_addr,
+                           uint32_t fault_xbox_va, int is_write)
+{ (void)ctx; (void)fault_addr; (void)fault_xbox_va; (void)is_write; return false; }
+
+bool nv2a_hook_handle_mmio_posix(void *ucv, uint32_t fault_xbox_va)
+{
+    uint32_t mmio_offset = fault_xbox_va - NV2A_MMIO_BASE;
+    SRWLOCK *lock = page_lock(mmio_offset);
+    NV2AState *nv2a = nv2a_get_state();
+    bool handled;
+
+    if (!nv2a || !lock)
+        return false;
+    AcquireSRWLockExclusive(lock);
+    handled = mmio_emulate((ucontext_t *)ucv, mmio_offset, nv2a, posix_rd, posix_wr) != 0;
+    ReleaseSRWLockExclusive(lock);
+    return handled;
+}
+#endif
 
 bool nv2a_hook_handle_vram(uintptr_t fault_addr, uint32_t fault_xbox_va)
 {
@@ -491,7 +544,7 @@ bool nv2a_hook_handle_vram(uintptr_t fault_addr, uint32_t fault_xbox_va)
     return false;
 }
 
-#else /* !_WIN32 -- SIGSEGV-based MMIO trapping deferred to main.c port */
+#else /* no decoder for this host: nothing is trapped */
 
 bool nv2a_hook_pvideo_snapshot(uint32_t regs[0x1000 / 4])
 { (void)regs; return false; }
@@ -508,4 +561,4 @@ bool nv2a_hook_handle_mmio(PCONTEXT ctx, uintptr_t fault_addr,
 bool nv2a_hook_handle_vram(uintptr_t fault_addr, uint32_t fault_xbox_va)
 { (void)fault_addr; (void)fault_xbox_va; return false; }
 
-#endif /* _WIN32 */
+#endif /* _WIN32 || TRAPS_POSIX */

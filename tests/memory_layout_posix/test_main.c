@@ -26,7 +26,10 @@
  * in an answer nobody has established.
  */
 #include "xbox_memory_layout.h"
+#include "kernel.h"
+#include "../../src/nv2a/nv2a_mmio_hook.h"
 
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +46,18 @@ recomp_func_t recomp_lookup(unsigned int va) { (void)va; return 0; }
 recomp_func_t recomp_lookup_manual(unsigned int va) { (void)va; return 0; }
 
 static int failures = 0;
+
+/* As a game's handler does. */
+static void on_fault(int sig, siginfo_t *si, void *uc)
+{
+    if (!xbox_PosixMmioFault(uc, (uintptr_t)si->si_addr))
+        signal(sig, SIG_DFL);
+}
+
+static volatile uint32_t *nv2a_reg(uint32_t off)
+{
+    return (volatile uint32_t *)((uintptr_t)xbox_GetMemoryOffset() + 0xFD000000u + off);
+}
 
 static void check(int ok, const char *what, const char *detail)
 {
@@ -332,6 +347,47 @@ int main(int argc, char **argv)
         }
         free(big);
     }
+
+    /*
+     * 7. The NV2A's trapped registers, on hosts whose accesses can be decoded.
+     *
+     * A 1 written to an interrupt's status clears it and drops its line in
+     * PMC_INTR_0; PVIDEO's STOP clears BUFFER.
+     */
+#if defined(__aarch64__) || (defined(__x86_64__) && defined(__linux__))
+    {
+        BOOL ok7 = xbox_MemoryLayoutInit(xbe, n);
+        check(ok7, "init succeeds for the trapped registers", NULL);
+        if (ok7) {
+            volatile uint32_t *status = nv2a_reg(0x600100), *enable = nv2a_reg(0x600140);
+            struct sigaction sa, segv, bus;
+
+            memset(&sa, 0, sizeof sa);
+            sa.sa_sigaction = on_fault;
+            sa.sa_flags = SA_SIGINFO;
+            sigaction(SIGSEGV, &sa, &segv);
+            sigaction(SIGBUS, &sa, &bus);
+            check(xbox_Nv2aPgraphTrapOn(), "PGRAPH and PCRTC are trapped", NULL);
+            if (xbox_Nv2aPgraphTrapOn()) {
+                *enable = 1;
+                xbox_Nv2aVblankLatch();
+                check((*status & 1) && (*nv2a_reg(0x100) & (1u << 24)),
+                      "a vblank raises its status and its line", NULL);
+                *status = 1;
+                check(!(*status & 1) && !(*nv2a_reg(0x100) & (1u << 24)),
+                      "a 1 written to the status clears both", NULL);
+            }
+            nv2a_hook_init(xbox_GetMemoryOffset());
+            *nv2a_reg(0x8700) = 1;
+            check(*nv2a_reg(0x8700) & 1, "PVIDEO's BUFFER keeps its bit", NULL);
+            *nv2a_reg(0x8704) = 1;
+            check(!(*nv2a_reg(0x8700) & 1), "PVIDEO's STOP clears BUFFER", NULL);
+            sigaction(SIGSEGV, &segv, NULL);
+            sigaction(SIGBUS, &bus, NULL);
+            xbox_MemoryLayoutShutdown();
+        }
+    }
+#endif
 
     printf("\n%d failure(s)\n", failures);
     free(xbe);

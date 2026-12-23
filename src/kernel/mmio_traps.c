@@ -127,6 +127,7 @@ static LONG CALLBACK ac97_write_veh(PEXCEPTION_POINTERS ep)
 #include "../platform/mmio_decode_x86_64.h"
 #endif
 #include <sys/mman.h>
+#include <unistd.h>
 static size_t g_ac97_hsize;    /* host page: 16 KB on arm64 Darwin */
 
 static uint64_t ac97_posix_rd(void *dev, uint32_t off, int size)
@@ -350,11 +351,12 @@ int xbox_VehMmioFault(void *exception_pointers)
 #if defined(__aarch64__) || (defined(__x86_64__) && defined(__linux__))
 extern bool apu_hook_handle_mmio_posix(void *ucv, uintptr_t fault_addr,
                                        uint32_t fault_xbox_va, int is_write);
+extern bool nv2a_hook_handle_mmio_posix(void *ucv, uint32_t fault_xbox_va);
 #endif
 
 /* POSIX: call from the title's SIGBUS/SIGSEGV handler (SA_SIGINFO) with its
  * ucontext_t * and si_addr; on 1, return from the handler and the thread
- * resumes after the emulated instruction. APU, then AC'97, then OHCI. Linux
+ * resumes after the emulated instruction. APU, AC'97, NV2A, then OHCI. Linux
  * arm64 and Linux x86-64 have decoders; elsewhere nothing is trapped and this
  * returns 0. */
 int xbox_PosixMmioFault(void *ucv, uintptr_t fault)
@@ -370,6 +372,10 @@ int xbox_PosixMmioFault(void *ucv, uintptr_t fault)
             && apu_hook_handle_mmio_posix(ucv, fault, va, 0);
     if (xbox_Ac97PosixFault(ucv, fault))
         return 1;
+    if (xbox_Nv2aPosixFault(ucv, fault))
+        return 1;
+    if (va >= 0xFD000000u && va < 0xFE000000u)
+        return nv2a_hook_handle_mmio_posix(ucv, va);
     if (xbox_OhciOwnsAddress(va))
         return xbox_OhciHandleMmio(ucv, va);
 #else

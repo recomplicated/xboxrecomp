@@ -1061,7 +1061,6 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      */
     {
         uintptr_t nv2a_native = XBOX_NV2A_BASE + g_memory_offset;
-#if defined(_WIN32)
         /* Software-method traps write the read-only PGRAPH page through a
          * second view of it (pgraph_trap_init): the aperture is a section. */
         if (pgraph_decode_wanted()) {
@@ -1076,7 +1075,6 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
             }
         }
         if (!g_nv2a_memory)
-#endif
         g_nv2a_memory = layout_commit_at((LPVOID)nv2a_native, XBOX_NV2A_SIZE);
         nv2a_capture_init();
         if (g_nv2a_memory) {
