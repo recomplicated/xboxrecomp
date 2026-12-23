@@ -376,10 +376,9 @@ Sections 3, 5 and 6 of the [design](nv2a-vulkan-sync.md), without `touch`
 - **The picture** is not copied to the host: the flip records a copy on the
   card for [the window](#the-window), which only this back end draws.
 - **What reads guest memory itself gets it, with a wait:** textures the card
-  cannot make, palettes, vertex arrays in a drawn surface, frame dumps. A capture (`RECOMP_FRAME_CAPTURE`) does not
-  ask: what it saves of drawn surfaces is stale with `never` and zero with
-  `touch`, so `always` is the default while capture is on, from the start or
-  the menu.
+  cannot make, palettes, vertex arrays in a drawn surface, frame dumps. A capture (`RECOMP_FRAME_CAPTURE`) asks once, for all of it, as it
+  starts and after each gap: what its own frames draw, the replay draws. With `touch` it
+  cannot read the closed pages, so `always` is in its place while capture is on.
 - **A 2D copy** (`blit`) whose source is whole rows of the newest surface over
   it, of rows and not swizzled, copied whole rows of the same pitch to memory
   apart from it with no depth buffer under either, is copied on the card with

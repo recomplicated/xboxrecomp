@@ -19,7 +19,8 @@
  * because a title fills vertex buffers while the frame runs; a range is
  * written again only when its bytes changed.
  *
- * Memory the captured frames themselves draw into is left to the replay.
+ * Memory the captured frames themselves draw into is left to the replay. What
+ * was drawn before them is put in guest memory once, as they start.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -619,6 +620,7 @@ static void resume(void)
 {
     uint32_t i, k;
 
+    nv2a_pb_exec_sync_drawn();
     for (i = 0; i < RANGES; i++)
         for (k = 0; s_range[i].bytes && k < s_targets; k++)
             if (s_range[i].va < s_target[k].end
@@ -712,6 +714,7 @@ static void start(void)
         return;
     }
     setvbuf(s_file, NULL, _IOFBF, 4u << 20);
+    nv2a_pb_exec_sync_drawn();
     s_count++;
     memset(s_range, 0, sizeof s_range);
     s_ranges = s_targets = s_zetas = 0;

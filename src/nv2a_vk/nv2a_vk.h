@@ -39,8 +39,8 @@ typedef enum {
 } Nv2aVkCopyback;
 void nv2a_vk_copyback(Nv2aVkCopyback mode);
 
-/* Frame capture on: ALWAYS, so what it saves of drawn surfaces is what was
- * drawn; off: the mode from before. Any thread. */
+/* Frame capture on: ALWAYS instead of TOUCH, whose closed pages it cannot read;
+ * off: TOUCH again. Any thread. */
 void nv2a_vk_capture_copyback(int on);
 
 /* How many pixels wide and high the GPU draws one of the title's, 1 to

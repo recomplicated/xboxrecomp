@@ -908,6 +908,8 @@ static void surface_apply_clip(void)
 
 static int s_report_taken;              /* since it was last told of idling */
 
+void nv2a_pb_exec_sync_drawn(void) { s_be->sync(0, 0x100000000ull); }
+
 void nv2a_backend_register(const Nv2aBackend *backend)
 {
     s_be = backend;

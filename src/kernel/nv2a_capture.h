@@ -43,6 +43,8 @@ typedef struct {
 
 /* NULL: no hooks. Before the title submits work. */
 void nv2a_pb_exec_set_capture(const Nv2aCaptureHooks *hooks);
+/* Guest memory gets everything the back end has drawn and kept to itself. */
+void nv2a_pb_exec_sync_drawn(void);
 
 /* Where the pushbuffer walk (nv2a_pb_scan.c) stands: its GET, a CALL's return,
  * and the method whose parameters it is in the middle of. */

@@ -243,14 +243,13 @@ void status(void)
 }
 
 const char kCaptureHelp[] =
-    "On: F8 saves frames for nv2a-replay, from the next one, into %s-<n>.nvcap. What the GPU "
-    "draws is copied back to the game's memory at each flip while it is on, which is slower; "
-    "a picture drawn before it was switched on, and not since, is not in the capture. Game "
-    "data: never share the files.\n"
+    "On: F8, or Capture now, saves frames for nv2a-replay, from the next one, into "
+    "%s-<n>.nvcap. The game stops for a moment as a capture starts. Game data: never share "
+    "the files.\n"
     "Not kept for the next start.";
 
-// Not kept in the settings file: on, it slows the game (copy-back always). Returns
-// how high its help is.
+// Not kept in the settings file, so that F8 does nothing unasked. Returns how high its
+// help is.
 float capture_switch(float left, float wrap)
 {
     static char help[1536];
@@ -279,6 +278,9 @@ void capture_status(void)
         return;
     }
     busy = nv2a_capture_last(name, sizeof name);
+    if (action("Capture now", "Saves the frames set above, from the next one, as F8 does.")
+        && !busy)
+        nv2a_capture_request();
     base = std::strrchr(name, '\\');
     if (!base || std::strrchr(name, '/') > base)
         base = std::strrchr(name, '/');

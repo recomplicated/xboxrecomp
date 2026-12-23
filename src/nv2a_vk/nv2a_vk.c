@@ -7138,7 +7138,7 @@ static const char *start(void)
         g.copyback = NV2A_VK_COPYBACK_TOUCH;
     else if (e)
         fprintf(stderr, "[NV2A-VK] no copy-back mode %s: always, touch or never\n", e);
-    else if (nv2a_capture_on())                 /* it saves guest memory as it is */
+    else if (nv2a_capture_on())
         nv2a_vk_capture_copyback(1);
     fprintf(stderr, "[NV2A-VK] drawing on %s\n", g.props.deviceName);
     return NULL;
@@ -7189,7 +7189,7 @@ void nv2a_vk_textures_written(void) { InterlockedIncrement(&s_textures_written);
 
 void nv2a_vk_copyback(Nv2aVkCopyback mode) { g.copyback = mode; }
 
-/* The mode before capture asked for always, put back when it is off; -1: none
+/* The mode before capture asked for always (of TOUCH only), put back when it is off; -1: none
  * kept. RECOMP_NV2A_VK_COPYBACK wins over capture. */
 static int s_copyback_before = -1;
 
@@ -7197,7 +7197,7 @@ void nv2a_vk_capture_copyback(int on)
 {
     if (getenv("RECOMP_NV2A_VK_COPYBACK"))
         return;
-    if (on && s_copyback_before < 0) {
+    if (on && s_copyback_before < 0 && g.copyback == NV2A_VK_COPYBACK_TOUCH) {
         s_copyback_before = (int)g.copyback;
         g.copyback = NV2A_VK_COPYBACK_ALWAYS;
     } else if (!on && s_copyback_before >= 0) {

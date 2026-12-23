@@ -335,6 +335,32 @@ static unsigned records(const char *path, uint32_t type)
 }
 #endif
 
+#if defined(CAPTURE_EVERY)
+/* A back end that keeps a texture it drew to itself until it is asked for it: the frame
+ * drawn, and captured, has it. */
+static unsigned s_synced;
+
+static void sync_drawn(uint32_t va, uint64_t bytes)
+{
+    unsigned i;
+
+    if (va || bytes != 0x100000000ull)
+        return;
+    s_synced++;
+    for (i = 0; i < 0x1000; i++)
+        s_mem[TEX_AT + i] = (uint8_t)(i * 31 + s_synced * 77);
+}
+
+static void keep_drawn(void)
+{
+    static Nv2aBackend keeps;
+
+    keeps = *nv2a_backend_software();
+    keeps.sync = sync_drawn;
+    nv2a_backend_register(&keeps);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     static uint8_t drawn[W * H * 4];
@@ -406,9 +432,14 @@ int main(int argc, char **argv)
         putenv(every);
 #endif
     }
+    keep_drawn();
     nv2a_capture_init();
     setup();
     frame(0);
+    if (s_synced) {
+        fprintf(stderr, "FAIL: drawn memory copied back with no capture\n");
+        return 1;
+    }
     nv2a_capture_request();
     frame(1);                                        /* sees the request at its end */
     frame(2);                                        /* captured */
@@ -422,6 +453,11 @@ int main(int argc, char **argv)
     snprintf(go, sizeof go, "%s-0.nvcap", argv[1]);
     if (records(go, NV2A_CAPTURE_STATE_BEGIN) != 1 || records(go, NV2A_CAPTURE_STATE_END) != 2) {
         fprintf(stderr, "FAIL: %s has not one gap\n", go);
+        return 1;
+    }
+    if (s_synced != 2) {
+        fprintf(stderr, "FAIL: drawn memory copied back %u times, not at the start and after "
+                "the gap\n", s_synced);
         return 1;
     }
     snprintf(env, sizeof env, "%s.raw", argv[1]);

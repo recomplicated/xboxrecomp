@@ -10,7 +10,9 @@ time it, save its pictures, or find the draws behind a wrong pixel.
 F8 in the Vulkan renderer's window, or the renderer's menu (Debug, Frame
 capture), saves the next frames' commands and the memory they read to
 `capture-<n>.nvcap` beside the executable; the menu sets how many frames,
-and one in how many. `RECOMP_FRAME_CAPTURE=<path>` turns it on from the
+and one in how many, and has a button for where there is no F8 (Android). As a
+capture starts, everything drawn so far is copied to guest memory, once: the
+game stops for a moment. `RECOMP_FRAME_CAPTURE=<path>` turns it on from the
 start ([environment variables](../runtime/environment-variables.md)).
 A capture is game data: keep it out of every repository.
 
