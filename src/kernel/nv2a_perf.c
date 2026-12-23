@@ -40,6 +40,9 @@ static float s_gpu;                     /* known already of the open frame */
 static uint32_t s_shown[KEPT];          /* frames, by number, locked as above, */
 static float s_shown_ms[KEPT];          /* that were shown, so long after one */
 static uint64_t s_shown_ns;             /* the last was; its thread's */
+static float s_sent_ms[KEPT];           /* between pictures handed over, locked */
+static uint32_t s_sent;                 /* how many of those */
+static uint64_t s_sent_ns;              /* the last was; its thread's */
 static volatile int s_want;             /* nv2a_perf_set() */
 static double s_log_ms;                 /* a line every so many; 0: none */
 static double s_logged_ms;              /* since the last */
@@ -178,6 +181,7 @@ void nv2a_perf_frame(void)
         lock();
         s_first = s_count;
         s_shown[s_count % KEPT] = 0;    /* of the frame that was left open */
+        s_sent = 0;
         unlock();
         s_logged_ms = 0.0;
         s_phase_ns = xbox_HostNowNs();
@@ -234,6 +238,37 @@ void nv2a_perf_shown(uint32_t frame)
         unlock();
     }
     s_shown_ns = now;
+}
+
+void nv2a_perf_sent(void)
+{
+    uint64_t now;
+
+    if (!nv2a_perf_timing) {
+        s_sent_ns = 0;
+        return;
+    }
+    now = xbox_HostNowNs();
+    if (s_sent_ns) {
+        lock();
+        s_sent_ms[s_sent++ % KEPT] = (float)((double)(now - s_sent_ns) / 1e6);
+        unlock();
+    }
+    s_sent_ns = now;
+}
+
+uint32_t nv2a_perf_sent_times(float *out, uint32_t room)
+{
+    uint32_t n, i;
+
+    lock();
+    n = s_sent < KEPT ? s_sent : KEPT;
+    if (n > room)
+        n = room;
+    for (i = 0; i < n; i++)
+        out[i] = s_sent_ms[(s_sent - n + i) % KEPT];
+    unlock();
+    return n;
 }
 
 static int by_size(const void *a, const void *b)
@@ -318,6 +353,29 @@ static void pace(float *t, uint32_t n, Nv2aPerfPace *out)
     out->hitches = 0;
     for (i = 0; i < n; i++)
         out->hitches += t[i] >= out->target * 1.5;
+}
+
+void nv2a_perf_sent_pace(const float *t, uint32_t have, double ms, double target,
+                         Nv2aPerfPace *out)
+{
+    float took[KEPT];
+    uint32_t n = 0, i;
+    double sum = 0.0;
+
+    memset(out, 0, sizeof *out);
+    if (have > KEPT)
+        have = KEPT;
+    while (n < have && sum < ms) {
+        took[n] = t[have - 1 - n];
+        sum += took[n++];
+    }
+    if (!n)
+        return;
+    pace(took, n, out);
+    out->target = target;
+    out->hitches = 0;
+    for (i = 0; i < n; i++)
+        out->hitches += took[i] >= target * 1.5;
 }
 
 void nv2a_perf_sum(const Nv2aPerfFrame *f, uint32_t have, double ms, Nv2aPerfStats *out)

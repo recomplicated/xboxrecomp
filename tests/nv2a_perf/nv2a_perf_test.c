@@ -328,6 +328,61 @@ static void test_shown(void)
     CHECK(stats(1e9).shown.n == 0);
 }
 
+/* Pictures handed over: a title's, 16 ms apart, and an old one after each fourth,
+ * which leaves the next late. */
+static void test_sent(void)
+{
+    static float t[3000];
+    Nv2aPerfPace p;
+    uint32_t n;
+    int i;
+
+    nv2a_perf_set(0);
+    frame(1.0);
+    nv2a_perf_sent();                                   /* not timed */
+    pass(5.0);
+    nv2a_perf_sent();
+    CHECK(nv2a_perf_sent_times(t, 3000) == 0);
+    nv2a_perf_sent_pace(t, 0, 1000.0, 16.0, &p);
+    CHECK(p.n == 0);
+    nv2a_perf_set(1);
+    frame(1.0);
+    nv2a_perf_sent();                                   /* since nothing known */
+    CHECK(nv2a_perf_sent_times(t, 3000) == 0);
+    for (i = 0; i < 40; i++) {
+        pass(i % 4 ? 16.0 : 15.0);
+        nv2a_perf_sent();
+        if (i % 4 == 3) {
+            pass(1.0);
+            nv2a_perf_sent();
+        }
+    }
+    pass(24.0);
+    nv2a_perf_sent();
+    n = nv2a_perf_sent_times(t, 3000);
+    CHECK(n == 51 && near_to(t[50], 24) && near_to(t[49], 1) && near_to(t[48], 16));
+    nv2a_perf_sent_pace(t, n, 1e9, 16.0, &p);
+    CHECK(p.n == 51 && near_to(p.lo, 1) && near_to(p.hi, 24) && near_to(p.target, 16));
+    CHECK(p.hitches == 1);                              /* 1.5 times it, no less */
+    CHECK(near_to(p.jitter, (10 * (1 + 15) + 9 * 14 + 23) / 50.0));
+    nv2a_perf_sent_pace(t, n, 25.0, 16.0, &p);          /* the latest */
+    CHECK(p.n == 2 && near_to(p.lo, 1) && near_to(p.hi, 24));
+    CHECK(nv2a_perf_sent_times(t, 2) == 2 && near_to(t[0], 1) && near_to(t[1], 24));
+
+    for (i = 0; i < 5000; i++) {                        /* more than are kept */
+        pass(i < 4999 ? 2.0 : 3.0);
+        nv2a_perf_sent();
+    }
+    CHECK(nv2a_perf_sent_times(t, 3000) == 2048 && near_to(t[2047], 3) && near_to(t[0], 2));
+
+    nv2a_perf_set(0);                                   /* and none from before */
+    frame(1.0);
+    nv2a_perf_sent();
+    nv2a_perf_set(1);
+    frame(1.0);
+    CHECK(nv2a_perf_sent_times(t, 3000) == 0);
+}
+
 /* RECOMP_PERF_LOG: timed whether or not anything else asks. */
 static int test_log(void)
 {
@@ -351,6 +406,7 @@ int main(int argc, char **argv)
     test_gpu();
     test_pace();
     test_shown();
+    test_sent();
     printf("%s\n", s_bad ? "failed" : "passed");
     return s_bad != 0;
 }

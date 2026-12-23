@@ -834,7 +834,7 @@ start of a frame.
 |---|---|
 | work | that thread busy, split into commands, draws, vertices and textures |
 | once only | pipelines and textures made: not for every frame to do |
-| waits | for the title to send more, for the held flip, for the GPU, copying back |
+| waits | for the title to send more, for the held flip, for the GPU, copying back (with the wait for the GPU to have drawn what is copied, not counted again under the GPU) |
 | gpu | the card busy, by its own clock, not a part of the above |
 
 Work, once only and waits add up to the frame, to the clock's precision: they
@@ -861,7 +861,7 @@ title that spins, waiting, is not told from one that works.
 ### The panel
 
 `nv2a_vk_panel.cpp`: the same numbers over the picture in the [Vulkan
-window](#the-window). F10 goes from off to a line, the frame graph, and all four
+window](#the-window). F10 goes from off to a line, the first graph, and all three
 graphs; `RECOMP_NV2A_VK_PANEL` starts in one. The log does not need it, nor it the log.
 
 It is drawn with Dear ImGui, which the toolkit does not carry:
@@ -872,27 +872,36 @@ picture.
 
 | | |
 |---|---|
-| FRAME | CPU (work, once only, copying back) and GPU. They overlap in time, so their sum is not the frame's. The line is what most frames take, a tick a hitch |
-| WORK | its four parts |
-| FIRST USE | pipelines and textures made; the numbers are the worst frame of ten seconds |
-| WAITS | for the title, the held flip, the GPU, copying back |
+| FRAME TIME | a line, the time between pictures handed to the window: level when the pace is even, a peak for a late one, a dip for one too many. |
+| CPU / GPU TIME | the render thread (work, once only, copying back) and the GPU. They work at the same time: the one over the line is what makes the frame late. The numbers are the average of two seconds |
+| STALLS | what should be zero, or near it: pipelines made ("shader compile"), textures made ("texture load"), copying back ("GPU readback"). The numbers are the most on the graph |
 
-The rate, its range, the jitter, the hitches and the ticks are those of the
-pictures in the window (`nv2a_perf_shown`), which are more even than the flips;
-"+2" after the hitches is two frames never shown. The bars are the executor's
-frames, from one flip to the next. At the same time, RTSS and the panel agree:
+They share their time, a frame to a pixel (5.6 s at 60 fps): under a peak of the
+first is its cause. If neither of the others shows one, it is something not measured
+here, most likely the title's own code. A picture sent again or never shown moves the
+first by a pixel against the others.
+
+The rate is that of the title's pictures in the window (`nv2a_perf_shown`), which
+are more even than the flips; "dropped 2" is two frames never shown.
+The line, the jitter and the hitches are those of every picture handed
+over (`nv2a_perf_sent`), an old one sent again too: it takes a refresh from the
+title's next. With the menu's extra pictures of before b6e5f829 put back, the
+times between the title's own hardly showed it (jitter 0.4 ms, then 0.65), those
+between all did (0.4, then 6). It is the time of handing over, not of being on the
+screen. The other graphs are of the executor's frames, from one flip to the next.
+At the same time, RTSS and the panel agree:
 15.8 - 17.5 ms (1st - 99th percentile) against 15.2 - 18.1 (least and most).
 
 "limit" is what keeps frames from coming faster: pacing if flips are held over
-5% of the time, else the GPU if it is waited for over 10%, else the title, else
-the renderer.
+5% of the time, else GPU readback if it takes over 10%, else the GPU if it is waited
+for that long, else the game if it is waited for that long, else the render thread.
 
 ### Tested
 
 `tests/nv2a_perf`: with a clock set by hand. `tests/nv2a_vk`: that the GPU's time
 reaches the right frame, all submissions of it, and what is made, copied and
 waited for; and, in its window, that each picture shown is told, and the panel's
-bars and ticks.
+lines and bars.
 
 ## Measured
 

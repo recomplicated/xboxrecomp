@@ -25,8 +25,9 @@ typedef enum {
     NV2A_PERF_WORK,
     NV2A_PERF_PIPELINES,        /* work to be done once and not in a frame: */
     NV2A_PERF_NEW_TEXTURES,     /* making a pipeline, making a texture */
-    NV2A_PERF_GPU,              /* waiting for it */
-    NV2A_PERF_BACK,             /* copying pictures to guest memory */
+    NV2A_PERF_GPU,              /* waiting for it, but for a copy back */
+    NV2A_PERF_BACK,             /* copying pictures to guest memory, and waiting for
+                                 * the GPU to have drawn them */
     NV2A_PERF_PHASES
 } Nv2aPerfPhase;
 
@@ -77,6 +78,10 @@ void nv2a_perf_gpu(uint32_t frame, double ms);
  * if none. For presenters that know; one thread. */
 void nv2a_perf_shown(uint32_t frame);
 
+/* A picture was handed to the window: the title's, or an old one again, which
+ * takes a refresh from the title's next. For presenters that know; one thread. */
+void nv2a_perf_sent(void);
+
 /* On or off, from the next flip; the log keeps it on. Any thread. */
 void nv2a_perf_set(int on);
 
@@ -107,6 +112,15 @@ typedef struct {
     double avg, lo, hi, jitter, target;         /* as below */
     uint32_t hitches;
 } Nv2aPerfPace;
+
+/* Times between all the pictures handed over, the last one last: at most `room`
+ * and NV2A_PERF_KEPT of them. Returns how many. Any thread. */
+uint32_t nv2a_perf_sent_times(float *out, uint32_t room);
+
+/* The pace of the latest of these that took `ms` together. `target` is the
+ * title's: pictures sent again are no part of it. Any thread. */
+void nv2a_perf_sent_pace(const float *t, uint32_t n, double ms, double target,
+                         Nv2aPerfPace *out);
 
 typedef struct {
     uint32_t frames;            /* 0: none yet, and nothing below is set */

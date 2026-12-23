@@ -1136,13 +1136,13 @@ static void test_perf(void)
     CHECK(sum > s.avg * 0.999 && sum < s.avg * 1.001);
     CHECK(s.phase[NV2A_PERF_WORK] > 0.0);
     CHECK(s.phase[NV2A_PERF_HOLD] == 0.0 && s.phase[NV2A_PERF_TITLE] == 0.0);
-    CHECK(s.phase[NV2A_PERF_GPU] > 0.0);
     if (!s_touch) {
         CHECK(s.phase[NV2A_PERF_PIPELINES] > 0.0 && s.phase[NV2A_PERF_NEW_TEXTURES] > 0.0);
         CHECK(s.phase[NV2A_PERF_BACK] > 0.0);
+        CHECK(s.phase[NV2A_PERF_GPU] == 0.0);   /* all the waits are the copies' */
     } else {
         CHECK(s.phase[NV2A_PERF_PIPELINES] == 0.0);  /* the first time made it */
-        CHECK(s.phase[NV2A_PERF_BACK] == 0.0);
+        CHECK(s.phase[NV2A_PERF_BACK] == 0.0 && s.phase[NV2A_PERF_GPU] > 0.0);
     }
     CHECK(nv2a_perf_phase_is == NV2A_PERF_WORK && nv2a_perf_part_is == NV2A_PERF_COMMANDS);
     nv2a_perf_set(0);
@@ -6063,16 +6063,24 @@ static unsigned tallest(uint32_t color, unsigned *columns, uint32_t y0, uint32_t
     return best;
 }
 
-/* Pixels of them, in a part of the graph with no text. */
-static unsigned ticks(uint32_t x0, uint32_t x1, uint32_t y0, uint32_t y1)
+/* The rows a graph's line reaches here, the highest and the lowest. */
+enum { AQUA, BLUE, ORANGE };
+static void line_rows(int color, uint32_t x0, uint32_t x1, uint32_t y0, uint32_t y1,
+                      uint32_t *top, uint32_t *low)
 {
-    unsigned n = 0;
     uint32_t x, y;
 
+    *top = GH, *low = 0;
     for (y = y0; y < y1; y++)
-        for (x = x0; x < x1; x++)
-            n += at(x, y) == 0xF0F0F0u;
-    return n;
+        for (x = x0; x < x1; x++) {
+            uint32_t c = at(x, y), r = c >> 16 & 255, g = c >> 8 & 255, b = c & 255;
+
+            /* most of the pixel */
+            if (color == AQUA ? g > r + 50 : color == BLUE ? b > r + 80 : r > b + 80) {
+                *top = y < *top ? y : *top;
+                *low = y > *low ? y : *low;
+            }
+        }
 }
 
 static void panel_box(uint32_t *x0, uint32_t *y0, uint32_t *x1, uint32_t *y1)
@@ -6127,18 +6135,11 @@ static void frame(double title, double hold, double work, double gpu_wait, doubl
     nv2a_perf_frame();
 }
 
-/* A flip late or early, its picture on time. */
-static void even_frame(double ms)
+/* A picture handed over, so long after the one before. */
+static void sent(double ms)
 {
-    static uint64_t shown;
-    uint32_t id = nv2a_perf_frame_open();
-    uint64_t now;
-
-    frame(0, 0, ms, 0, 0, 0);
-    now = s_clock;
-    s_clock = shown += 16666667u;
-    nv2a_perf_shown(id);
-    s_clock = now;
+    s_clock += (uint64_t)(ms * 1e6);
+    nv2a_perf_sent();
 }
 
 /* With the numbers of now, which are kept half a second. */
@@ -6159,8 +6160,9 @@ static void panel_settled(void)
 static void test_panel_graphs(void)
 {
     static const uint32_t blue = 0x3987E5u, orange = 0xD95926u, aqua = 0x199E70u;
-    static const uint32_t yellow = 0xC98500u, violet = 0x9085E9u, magenta = 0xD55181u;
+    static const uint32_t yellow = 0xC98500u, magenta = 0xD55181u;
     uint32_t x0, y0, x1, y1, bx0, by0, bx1, by1;
+    uint32_t level, top, low, blue_at;
     unsigned n, columns;
     int i;
 
@@ -6193,44 +6195,64 @@ static void test_panel_graphs(void)
     panel_settled();
     panel_box(&bx0, &by0, &bx1, &by1);
     CHECK(by1 - by0 > 100 && by1 - by0 < 220);
-    n = tallest(blue, &columns, 0, by1 - 26);
-    CHECK(n == 15 && columns == 336);           /* 63 * 8 / 33.33 */
-    n = tallest(orange, &columns, 0, by1 - 26);
-    CHECK(n >= 9 && n <= 10 && columns == 336);         /* 63 * 5 / 33.33, to a pixel */
-    CHECK(count_of(aqua) == 0 && count_of(magenta) == 0);
+    n = count_of(blue);                         /* the names' squares only */
+    CHECK(n > 20 && n < 100 && count_of(orange) == n && count_of(magenta) == 0);
 
-    /* Everything: the work on a scale of one frame, waits on two. */
+    /* Everything, on the scale of two frames: the renderer's 8.6 ms and the GPU's 5
+     * as lines, what should be zero as bars. */
     nv2a_vk_panel_set(NV2A_VK_PANEL_FULL);
     for (i = 0; i < 400; i++)
-        frame(3, 4, 8, 1.0667, 0.2, 5);
+        frame(3, 4, 8, 1.6667, 0, 5);
     panel_settled();
     panel_box(&x0, &y0, &x1, &y1);
-    CHECK(x0 == bx0 && y0 == by0 && x1 == bx1 && y1 > by1 + 260 && y1 < GH);
-    n = tallest(violet, &columns, y0 + 149, y0 + 245);
-    CHECK(n >= 3 && n <= 5 && columns > 320);   /* vertices: 63 * 1 / 16.67 */
-    n = tallest(aqua, &columns, y0 + 149, y0 + 245);
-    CHECK(n >= 15 && n <= 16);                  /* commands: 4 of 8 ms */
-    n = tallest(violet, &columns, y1 - 112, y1 - 47);
-    CHECK(n >= 7 && n <= 8 && columns == 336);  /* the hold: 4 of 33.33 */
-    CHECK(count_of(yellow) > 1000 && count_of(magenta) > 336);
+    CHECK(x0 == bx0 && y0 == by0 && x1 == bx1 && y1 > by1 + 180 && y1 < GH);
+    line_rows(BLUE, x1 - 250, x1 - 60, y0 + 134, y0 + 204, &top, &low);
+    CHECK(low >= top && low - top <= 2);
+    blue_at = (top + low) / 2;
+    line_rows(ORANGE, x1 - 250, x1 - 60, y0 + 134, y0 + 204, &top, &low);
+    CHECK(low >= top && low - top <= 2);
+    CHECK((top + low) / 2 - blue_at >= 4 && (top + low) / 2 - blue_at <= 7);    /* 63 * 3 / 33.33 */
+    CHECK(tallest(yellow, &columns, y0 + 240, y0 + 312) == 0);
+    CHECK(tallest(magenta, &columns, y0 + 240, y0 + 312) == 0);
+    CHECK(tallest(aqua, &columns, y0 + 240, y0 + 312) == 0);
 
-    /* A frame higher than the scale fills it, and is marked; one is all. */
+    /* One frame that made things, and one that copied: a bar each, and the renderer
+     * over the line. The names keep the number. */
+    for (i = 0; i < 100; i++) {
+        if (i == 35)
+            in_phase(NV2A_PERF_BACK, 16);
+        frame(3, 4, 8, 1.6667, i == 20 ? 4 : 0, 5);
+    }
+    panel_settled();
+    n = tallest(yellow, &columns, y0 + 240, y0 + 312);
+    CHECK(n >= 14 && n <= 16 && columns == 1);  /* 63 * 8 / 33.33 */
+    n = tallest(magenta, &columns, y0 + 240, y0 + 312);
+    CHECK(n >= 7 && n <= 8 && columns == 1);
+    n = tallest(aqua, &columns, y0 + 240, y0 + 312);
+    CHECK(n >= 29 && n <= 31 && columns == 1);  /* 63 * 16 / 33.33 */
+    line_rows(BLUE, x1 - 250, x1 - 60, y0 + 134, y0 + 204, &top, &low);
+    CHECK(blue_at - top >= 29 && blue_at - top <= 32);  /* 63 * 16 / 33.33, no higher */
+
+    /* The line of the pictures handed over: level at half the height while they come
+     * evenly, to the top for one later than the scale, down for one sent again. The
+     * presenter's own, of the pictures looked at here, are the last few columns. */
     nv2a_vk_panel_set(NV2A_VK_PANEL_GRAPH);
-    frame(0, 0, 70, 0, 0, 0);
-    panel_settled();
-    n = tallest(blue, &columns, 0, GH);
-    CHECK(at(x1 - 8, y0 + 88) == blue);         /* at the right */
-    CHECK(n >= 57 && n <= 59 && columns == 1);  /* 63, less the tick's 4 and the line */
-
-    /* Hitches are those of the pictures shown, where that is known. */
     for (i = 0; i < 400; i++)
-        frame(0, 0, i % 3 ? 5 : 40, 0, 0, 0);
+        sent(16.6667);
     panel_settled();
-    CHECK(ticks(x1 - 150, x1, y0 + 61, y0 + 88) > 300);
-    for (i = 0; i < 1200; i++)
-        even_frame(i % 3 ? 5 : 30);
+    line_rows(AQUA, x1 - 250, x1 - 60, y0 + 46, y0 + 114, &top, &low);
+    CHECK(low >= top && low - top <= 2);
+    level = (top + low) / 2;
+    for (i = 0; i < 400; i++)
+        sent(i == 300 ? 70.0 : 16.6667);
     panel_settled();
-    CHECK(ticks(x1 - 150, x1, y0 + 61, y0 + 88) == 0);
+    line_rows(AQUA, x1 - 250, x1 - 60, y0 + 46, y0 + 114, &top, &low);
+    CHECK(level - top >= 29 && level - top <= 33 && low <= level + 1);
+    for (i = 0; i < 400; i++)
+        sent(i == 300 ? 1.0 : i == 301 ? 15.6667 : 16.6667);
+    panel_settled();
+    line_rows(AQUA, x1 - 250, x1 - 60, y0 + 46, y0 + 114, &top, &low);
+    CHECK(low - level >= 27 && low - level <= 32 && top + 1 >= level);
 
     nv2a_vk_panel_set(NV2A_VK_PANEL_OFF);
     flip();

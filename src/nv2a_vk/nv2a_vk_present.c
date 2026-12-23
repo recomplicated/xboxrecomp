@@ -1279,6 +1279,8 @@ static int show(Picture *pic, int panel, int overlay, int watched)
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR && r != VK_ERROR_OUT_OF_DATE_KHR
         && failed(r) < 0)
         return -1;
+    if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)
+        nv2a_perf_sent();
     ++p.blit;
     if (pic)
         pic->blit = p.blit;

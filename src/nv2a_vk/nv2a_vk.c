@@ -654,11 +654,18 @@ static int answers_start(void)
     return 1;
 }
 
+/* The phase of a wait for the GPU: a copy back's own is part of what it costs. */
+static int waits_for_gpu(void)
+{
+    return nv2a_perf_phase(nv2a_perf_phase_is == NV2A_PERF_BACK ? NV2A_PERF_BACK
+                                                                : NV2A_PERF_GPU);
+}
+
 /* Until `left` are unanswered. What they need has been submitted. */
 static void answers_wait(uint32_t left)
 {
     while (!g.lost && (uint32_t)(s_answer_head - s_answer_tail) > left) {
-        int phase = nv2a_perf_phase(NV2A_PERF_GPU);
+        int phase = waits_for_gpu();
 
         WaitForSingleObject(s_answer_done, 100);
         nv2a_perf_phase(phase);
@@ -883,7 +890,7 @@ static void frame_wait(Frame *f)
 
     if (f->submitted) {
         double from = now_ms();
-        int phase = nv2a_perf_phase(NV2A_PERF_GPU);
+        int phase = waits_for_gpu();
 
         if (vkWaitForFences(g.dev, 1, &f->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
             say_once(1, "the device is lost", 0);

@@ -1,12 +1,12 @@
 // The performance panel (nv2a_vk_panel.h). A panel at the top right, each graph a
-// frame to a pixel, the newest at the right:
-//   frame       the renderer's CPU work and the GPU's, which overlap in time;
-//               the line is the time most pictures take, a tick at the top a
-//               hitch: of the pictures in the window, where those are timed,
-//               else of the renderer's frames
-//   work        the CPU's, by what it was for
-//   first use   what should happen once and not in a frame
-//   waits       what the renderer waited for
+// frame to a pixel, the newest at the right, one above the other: under a peak of the
+// first is what caused it.
+//   frame time      between pictures handed to the window, old ones sent again too:
+//                   level when the pace is even, a peak for a late one, a dip for
+//                   one too many; a picture to a pixel
+//   CPU / GPU time  the render thread and the GPU, which work at the same time:
+//                   whichever is over the line keeps the frame from being on time
+//   stalls          what a frame should not have to do: empty is good
 #include "nv2a_vk_panel.h"
 #include "nv2a_vk_font.h"
 #include "nv2a_vk_menu.h"
@@ -30,7 +30,7 @@ namespace {
 // for a surface as dark as kGround.
 const ImU32 kBlue = IM_COL32(0x39, 0x87, 0xe5, 255), kOrange = IM_COL32(0xd9, 0x59, 0x26, 255);
 const ImU32 kAqua = IM_COL32(0x19, 0x9e, 0x70, 255), kYellow = IM_COL32(0xc9, 0x85, 0x00, 255);
-const ImU32 kViolet = IM_COL32(0x90, 0x85, 0xe9, 255), kMagenta = IM_COL32(0xd5, 0x51, 0x81, 255);
+const ImU32 kMagenta = IM_COL32(0xd5, 0x51, 0x81, 255);
 const ImU32 kGround = IM_COL32(0x14, 0x14, 0x14, 225), kInk = IM_COL32(0xf0, 0xf0, 0xf0, 255);
 const ImU32 kDim = IM_COL32(0xa0, 0xa0, 0xa0, 255), kLine = IM_COL32(255, 255, 255, 80);
 
@@ -39,8 +39,10 @@ std::atomic<bool> s_fresh;          // the numbers are another mode's
 ImGuiContext *s_ctx;
 Nv2aPerfFrame s_f[NV2A_PERF_KEPT];
 uint32_t s_n;
-Nv2aPerfStats s_now, s_ten;         // over two seconds and ten, for twice a second
-Nv2aPerfFrame s_worst;              // the most first-use work of the ten
+Nv2aPerfStats s_now;                // over two seconds, for twice a second
+float s_sent[NV2A_PERF_KEPT];       // between all the pictures handed over
+uint32_t s_sent_n;
+Nv2aPerfPace s_sent_now;            // over two seconds
 ULONGLONG s_summed;
 LARGE_INTEGER s_last;
 
@@ -51,14 +53,10 @@ void set_mode(int mode)
     nv2a_perf_set(mode != NV2A_VK_PANEL_OFF);
 }
 
-float once(const Nv2aPerfFrame &f)
-{
-    return f.phase[NV2A_PERF_PIPELINES] + f.phase[NV2A_PERF_NEW_TEXTURES];
-}
-
 float cpu(const Nv2aPerfFrame &f)
 {
-    return f.phase[NV2A_PERF_WORK] + once(f) + f.phase[NV2A_PERF_BACK];
+    return f.phase[NV2A_PERF_WORK] + f.phase[NV2A_PERF_PIPELINES]
+         + f.phase[NV2A_PERF_NEW_TEXTURES] + f.phase[NV2A_PERF_BACK];
 }
 
 double cpu(const Nv2aPerfStats &s)
@@ -67,27 +65,7 @@ double cpu(const Nv2aPerfStats &s)
          + s.phase[NV2A_PERF_NEW_TEXTURES] + s.phase[NV2A_PERF_BACK];
 }
 
-void read()
-{
-    ULONGLONG now = GetTickCount64();
-
-    if (s_fresh.exchange(false))
-        s_summed = 0;
-    s_n = nv2a_perf_frames(s_f, NV2A_PERF_KEPT);
-    if (s_summed && now - s_summed < nv2a_vk_panel_ms())
-        return;
-    nv2a_perf_sum(s_f, s_n, 2000.0, &s_now);
-    nv2a_perf_sum(s_f, s_n, 10000.0, &s_ten);
-    if (!s_now.frames)
-        return;
-    s_summed = now;
-    s_worst = Nv2aPerfFrame();
-    for (uint32_t i = s_n - s_ten.frames; i < s_n; i++)
-        if (once(s_f[i]) > once(s_worst))
-            s_worst = s_f[i];
-}
-
-// Between pictures: those in the window, if the presenter says.
+// Between the title's pictures: those in the window, if the presenter says.
 Nv2aPerfPace pace()
 {
     const Nv2aPerfStats &s = s_now;
@@ -98,6 +76,23 @@ Nv2aPerfPace pace()
     return p;
 }
 
+void read()
+{
+    ULONGLONG now = GetTickCount64();
+
+    if (s_fresh.exchange(false))
+        s_summed = 0;
+    s_n = nv2a_perf_frames(s_f, NV2A_PERF_KEPT);
+    s_sent_n = nv2a_perf_sent_times(s_sent, NV2A_PERF_KEPT);
+    if (s_summed && now - s_summed < nv2a_vk_panel_ms())
+        return;
+    nv2a_perf_sum(s_f, s_n, 2000.0, &s_now);
+    if (!s_now.frames)
+        return;
+    nv2a_perf_sent_pace(s_sent, s_sent_n, 2000.0, pace().target, &s_sent_now);
+    s_summed = now;
+}
+
 // What keeps frames from coming faster. A frame that waits in FLIP_STALL
 // has time to spare.
 const char *limit()
@@ -105,9 +100,10 @@ const char *limit()
     const double *p = s_now.phase;
 
     if (p[NV2A_PERF_HOLD] > s_now.avg * 0.05)  return "pacing";
+    if (p[NV2A_PERF_BACK] > s_now.avg * 0.1)   return "GPU readback";
     if (p[NV2A_PERF_GPU] > s_now.avg * 0.1)    return "GPU";
-    if (p[NV2A_PERF_TITLE] > s_now.avg * 0.1)  return "title";
-    return "renderer";
+    if (p[NV2A_PERF_TITLE] > s_now.avg * 0.1)  return "game";
+    return "render thread";
 }
 
 struct Series {
@@ -140,7 +136,7 @@ struct Panel {
             float top = std::round(y + (em - square) / 2.0f);
             char t[40];
 
-            snprintf(t, sizeof t, "%s %.2f", s[k].name, s[k].ms);
+            snprintf(t, sizeof t, "%s %.1f ms", s[k].name, s[k].ms);
             dl->AddRectFilled(ImVec2(left, top), ImVec2(left + square, top + square), s[k].color);
             text(left + square + em * 0.3f, kInk, t);
             if ((k & 1) || k == n - 1)
@@ -149,28 +145,79 @@ struct Panel {
         y += em * 0.3f;
     }
 
-    // Up to `top` ms high; a bar that is higher fills it.
-    void graph(const char *name, const char *note, const Series *s, int n, Values values,
-               double top, double target)
+    // A graph's name and ground; returns its top.
+    float ground(const char *name, const char *note, float h)
     {
-        char t[16];
-        float h = std::round(em * 4.5f), x0 = std::round(x), y0, left;
-        uint32_t bars = uint32_t(w), count;
+        float x0 = std::round(x), y0;
 
         text(x, kInk, name);
         right(kDim, note);
         y += em * 1.25f;
         y0 = std::round(y);
-        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + float(bars), y0 + h), IM_COL32(0, 0, 0, 120));
-        count = s_n < bars ? s_n : bars;
+        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + std::floor(w), y0 + h),
+                          IM_COL32(0, 0, 0, 120));
+        return y0;
+    }
+
+    void top_ms(double top, float y0) const
+    {
+        char t[16];
+
+        snprintf(t, sizeof t, "%.0f ms", top);
+        dl->AddText(ImVec2(std::round(x) + em * 0.3f, y0 + em * 0.1f), kDim, t);
+    }
+
+    void target(double ms, double top, float y0, float h) const
+    {
+        float x0 = std::round(x), level = std::round(y0 + h - float(ms / top) * h);
+
+        if (ms < top)
+            dl->AddRectFilled(ImVec2(x0, level), ImVec2(x0 + std::floor(w), level + 1.0f), kLine);
+    }
+
+    // The times as a line, up to `top` ms high; one that is higher reaches it, one
+    // below 0 is not known and left out. Each column goes from the time before to its
+    // own, so a peak of one frame is as high as it was.
+    void curve(const float *ms, uint32_t n, ImU32 color, double top, float y0, float h) const
+    {
+        uint32_t wide = uint32_t(w), count = n < wide ? n : wide;
+        float left = std::round(x) + float(wide - count), was = -1.0f;
+
+        for (uint32_t i = 0; i < count; i++) {
+            float v = ms[n - count + i], at = left + float(i), y1;
+
+            if (v < 0.0f)
+                continue;
+            y1 = std::round(y0 + h - (v < top ? v / float(top) : 1.0f) * h);
+            y1 = y1 < y0 + 1.0f ? y0 + 1.0f : y1 > y0 + h - 1.0f ? y0 + h - 1.0f : y1;
+            if (was < 0.0f)
+                was = y1;
+            dl->AddRectFilled(ImVec2(at, (y1 < was ? y1 : was) - 1.0f),
+                              ImVec2(at + 1.0f, (y1 > was ? y1 : was) + 1.0f), color);
+            was = y1;
+        }
+    }
+
+    float height() const { return std::round(em * 4.5f); }
+
+    // Up to `top` ms high; a bar that is higher fills it.
+    // The names' numbers are the most there is in it.
+    void graph(const char *name, const char *note, Series *s, int n, Values values,
+               double top)
+    {
+        float h = height(), x0 = std::round(x), y0 = ground(name, note, h), left;
+        uint32_t bars = uint32_t(w), count = s_n < bars ? s_n : bars;
+
         left = x0 + float(bars - count);
         for (uint32_t i = 0; i < count; i++) {
             const Nv2aPerfFrame &f = s_f[s_n - count + i];
             float v[4] = {}, sum = 0.0f, base = y0 + h, high = 0.0f, scale, at = left + float(i);
 
             values(f, v);
-            for (int k = 0; k < n; k++)
+            for (int k = 0; k < n; k++) {
                 sum += v[k];
+                s[k].ms = v[k] > s[k].ms ? v[k] : s[k].ms;
+            }
             scale = h / float(sum > top ? sum : top);
             for (int k = 0; k < n; k++) {
                 float from = base - std::round(high * scale), to;
@@ -180,101 +227,73 @@ struct Panel {
                 if (to < from)
                     dl->AddRectFilled(ImVec2(at, to), ImVec2(at + 1.0f, from), s[k].color);
             }
-            if (target > 0.0 && (s_now.shown.n ? f.shown : f.ms) >= target * 1.5)
-                dl->AddRectFilled(ImVec2(at - 1.0f, y0), ImVec2(at + 1.0f, y0 + 4.0f), kInk);
         }
-        if (target > 0.0 && target < top) {
-            float line = std::round(y0 + h - float(target / top) * h);
-
-            dl->AddRectFilled(ImVec2(x0, line), ImVec2(x0 + float(bars), line + 1.0f), kLine);
-        }
-        snprintf(t, sizeof t, "%.0f ms", top);
-        dl->AddText(ImVec2(x0 + em * 0.3f, y0 + em * 0.1f), kDim, t);
+        top_ms(top, y0);
         y += h + em * 0.35f;
         key(s, n);
     }
 };
 
-void frame_values(const Nv2aPerfFrame &f, float out[4])
-{
-    out[0] = cpu(f);
-    out[1] = f.gpu > 0.0f ? f.gpu : 0.0f;
-}
-
-void work_values(const Nv2aPerfFrame &f, float out[4])
-{
-    float all = 0.0f;
-
-    for (int k = 0; k < NV2A_PERF_PARTS; k++)
-        all += float(f.part[k]);
-    for (int k = 0; k < NV2A_PERF_PARTS; k++)
-        out[k] = all > 0.0f ? f.phase[NV2A_PERF_WORK] * float(f.part[k]) / all : 0.0f;
-    if (!(all > 0.0f))                  // too short to be seen
-        out[NV2A_PERF_COMMANDS] = f.phase[NV2A_PERF_WORK];
-}
-
-void once_values(const Nv2aPerfFrame &f, float out[4])
+void zero_values(const Nv2aPerfFrame &f, float out[4])
 {
     out[0] = f.phase[NV2A_PERF_PIPELINES];
     out[1] = f.phase[NV2A_PERF_NEW_TEXTURES];
-}
-
-void wait_values(const Nv2aPerfFrame &f, float out[4])
-{
-    out[0] = f.phase[NV2A_PERF_TITLE];
-    out[1] = f.phase[NV2A_PERF_HOLD];
-    out[2] = f.phase[NV2A_PERF_GPU];
-    out[3] = f.phase[NV2A_PERF_BACK];
+    out[2] = f.phase[NV2A_PERF_BACK];
 }
 
 void graphs(Panel &p, int mode)
 {
+    static float renderer[NV2A_PERF_KEPT], gpu[NV2A_PERF_KEPT];
     const Nv2aPerfStats &s = s_now;
     const Nv2aPerfPace at = pace();
+    const Nv2aPerfPace &sent = s_sent_now;
     const double vblank = nv2a_perf_vblank_ms();
-    const double frame = at.target > vblank ? at.target : vblank;
+    const double top = 2.0 * (at.target > vblank ? at.target : vblank);
+    const float h = p.height();
+    const Series slow[2] = { { "render thread", kBlue, cpu(s) }, { "GPU", kOrange, s.gpu } };
+    Series zero[3] = { { "shader compile", kYellow, 0.0 }, { "texture load", kMagenta, 0.0 },
+                       { "GPU readback", kAqua, 0.0 } };
     char t[96];
-    Series a[2] = { { "CPU", kBlue, cpu(s) }, { "GPU", kOrange, s.gpu } };
+    float y0;
 
     snprintf(t, sizeof t, "%.1f fps  %.2f ms", 1000.0 / at.avg, at.avg);
     p.text(p.x, kInk, t);
     snprintf(t, sizeof t, "limit: %s", limit());
     p.right(kInk, t);
-    p.y += p.em * 1.25f;
-    snprintf(t, sizeof t, "%.1f to %.1f ms  jitter %.1f", at.lo, at.hi, at.jitter);
-    p.text(p.x, kDim, t);
-    if (s.skipped)
-        snprintf(t, sizeof t, "hitches %u +%u", at.hitches, s.skipped);
-    else
-        snprintf(t, sizeof t, "hitches %u", at.hitches);
-    p.right(at.hitches || s.skipped ? kInk : kDim, t);
     p.y += p.em * 1.7f;
 
-    p.graph("FRAME", s.gpu_frames ? "" : "no GPU time", a, 2, frame_values, frame * 2.0, at.target);
-    if (mode < NV2A_VK_PANEL_FULL)
-        return;
-
-    Series work[4] = { { "commands", kAqua, s.part[NV2A_PERF_COMMANDS] },
-                       { "draws", kYellow, s.part[NV2A_PERF_DRAWS] },
-                       { "vertices", kViolet, s.part[NV2A_PERF_VERTICES] },
-                       { "textures", kMagenta, s.part[NV2A_PERF_TEXTURES] } };
-    snprintf(t, sizeof t, "%.2f ms", s.phase[NV2A_PERF_WORK]);
-    p.graph("WORK", t, work, 4, work_values, frame, 0.0);
-
-    Series first[2] = { { "pipelines", kYellow, s_worst.phase[NV2A_PERF_PIPELINES] },
-                        { "textures", kMagenta, s_worst.phase[NV2A_PERF_NEW_TEXTURES] } };
-    if (s_ten.once_frames)
-        snprintf(t, sizeof t, "worst of 10 s, %u over 1 ms", s_ten.once_frames);
+    if (s.skipped)
+        snprintf(t, sizeof t, "jitter %.1f  hitches %u  dropped %u", sent.jitter, sent.hitches,
+                 s.skipped);
     else
-        snprintf(t, sizeof t, "worst of 10 s");
-    p.graph("FIRST USE", t, first, 2, once_values, frame, 0.0);
+        snprintf(t, sizeof t, "jitter %.1f  hitches %u", sent.jitter, sent.hitches);
+    y0 = p.ground("FRAME TIME", t, h);
+    p.target(at.target, top, y0, h);
+    p.curve(s_sent, s_sent_n, kAqua, top, y0, h);
+    p.top_ms(top, y0);
+    p.y += h + p.em * 0.7f;
+    if (mode < NV2A_VK_PANEL_FULL) {
+        p.key(slow, 2);
+        return;
+    }
 
-    Series wait[4] = { { "title", kYellow, s.phase[NV2A_PERF_TITLE] },
-                       { "hold", kViolet, s.phase[NV2A_PERF_HOLD] },
-                       { "GPU", kOrange, s.phase[NV2A_PERF_GPU] },
-                       { "copy", kAqua, s.phase[NV2A_PERF_BACK] } };
-    snprintf(t, sizeof t, "%.2f ms", wait[0].ms + wait[1].ms + wait[2].ms + wait[3].ms);
-    p.graph("WAITS", t, wait, 4, wait_values, frame * 2.0, 0.0);
+    for (uint32_t i = 0; i < s_n; i++) {
+        renderer[i] = cpu(s_f[i]);
+        gpu[i] = s_f[i].gpu;
+    }
+    if (s.gpu_frames)
+        snprintf(t, sizeof t, "target %.1f ms", at.target);
+    else
+        snprintf(t, sizeof t, "no GPU time");
+    y0 = p.ground("CPU / GPU TIME", t, h);
+    p.target(at.target, top, y0, h);
+    p.curve(renderer, s_n, kBlue, top, y0, h);
+    p.curve(gpu, s_n, kOrange, top, y0, h);
+    p.top_ms(top, y0);
+    p.y += h + p.em * 0.35f;
+    p.key(slow, 2);
+
+    p.graph("STALLS", "peak", zero, 3, zero_values, top);
 }
 
 void panel(float w, int mode)
@@ -293,8 +312,8 @@ void panel(float w, int mode)
     } else if (mode == NV2A_VK_PANEL_LINE) {
         const Nv2aPerfPace at = pace();
 
-        snprintf(t, sizeof t, "%.1f fps  %.2f ms  CPU %.2f  GPU %.2f  jitter %.1f  limit: %s",
-                 1000.0 / at.avg, at.avg, cpu(s_now), s_now.gpu, at.jitter, limit());
+        snprintf(t, sizeof t, "%.1f fps  %.2f ms  render thread %.2f  GPU %.2f  jitter %.1f  limit: %s",
+                 1000.0 / at.avg, at.avg, cpu(s_now), s_now.gpu, s_sent_now.jitter, limit());
     } else {
         t[0] = 0;
     }
