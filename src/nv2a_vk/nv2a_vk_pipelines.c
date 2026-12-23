@@ -860,9 +860,10 @@ VkPipeline nv2a_vk_pipeline_for(uint64_t k, const GpuDraw *d, Nv2aVkPipeline **i
     last.how = how;
     last.d = *d;
     own = how ? find_own(k, d) : NULL;
-    if (own && how == NV2A_VK_COMPILE_SYNC)
+    if (own && how == NV2A_VK_COMPILE_SYNC) {
+        threads_start();                /* the first saves the cache */
         at_once(own);
-    else if (own && on_its_way(own))
+    } else if (own && on_its_way(own))
         queue(own, FOR_A_DRAW);
     last.own = own && own->state == READY;
     if (last.own) {
