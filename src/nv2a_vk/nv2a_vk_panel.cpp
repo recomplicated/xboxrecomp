@@ -8,6 +8,7 @@
 //   first use   what should happen once and not in a frame
 //   waits       what the renderer waited for
 #include "nv2a_vk_panel.h"
+#include "nv2a_vk_font.h"
 #include "nv2a_vk_menu.h"
 #include "nv2a_vk_audio.h"
 #include "nv2a_vk.h"
@@ -276,19 +277,6 @@ void graphs(Panel &p, int mode)
     p.graph("WAITS", t, wait, 4, wait_values, frame * 2.0, 0.0);
 }
 
-// Windows' own, else ImGui's.
-void font()
-{
-    char path[MAX_PATH + 24];
-    UINT n = GetWindowsDirectoryA(path, MAX_PATH);
-
-    if (!n || n >= MAX_PATH)
-        return;
-    strcpy(path + n, "/Fonts/segoeui.ttf");
-    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES)
-        ImGui::GetIO().Fonts->AddFontFromFileTTF(path);
-}
-
 void panel(float w, int mode)
 {
     char t[128];
@@ -458,7 +446,8 @@ void nv2a_vk_panel_draw(const Nv2aVkPanel *p, VkCommandBuffer cmd, uint32_t w, u
         ImGui::SetCurrentContext(s_ctx);
         ImGui::GetIO().IniFilename = nullptr;
         ImGui::GetIO().LogFilename = nullptr;
-        font();
+        ImGui::GetIO().Fonts->AddFontFromMemoryCompressedTTF(DroidSans_compressed_data,
+                                                             DroidSans_compressed_size);
         if (!start(*p)) {
             fprintf(stderr, "  [PERF] the panel cannot be drawn\n");
             ImGui::DestroyContext(s_ctx);

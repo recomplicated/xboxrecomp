@@ -74,6 +74,18 @@ MIT and BSD — edge smoothing shaders
   src/nv2a_vk/nv2a_vk_present_spirv.h.
 
 
+Apache-2.0 — the settings menu's font
+-------------------------------------
+
+  src/nv2a_vk/nv2a_vk_font.h
+                        Droid Sans, by Steve Matteson, as in
+                        https://github.com/ocornut/imgui v1.93.0,
+                        changed as the file says
+                        Digitized data (c) 2007 Google Corporation
+
+  The full text is in LICENSES/Apache-2.0.txt.
+
+
 Derived algorithms — credited, independently implemented
 --------------------------------------------------------
 
