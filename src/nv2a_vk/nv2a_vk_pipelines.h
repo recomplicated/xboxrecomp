@@ -110,6 +110,10 @@ typedef struct {
     VkShaderModule x_each_frag, x_each_depth_frag;  /* with the exact depth */
 } Nv2aVkShaders;
 
+/* The state fixed.vert branches on, in the order of its constants with OWN_STATE (the first
+ * of them is TWO_SIDED). */
+#define NV2A_VK_FIXED_WORDS 10u
+
 /* What a fragment shader's module was made from. */
 typedef struct { VkShaderModule module; const uint32_t *words; size_t n; } Nv2aVkCode;
 
@@ -120,6 +124,7 @@ typedef struct {
     VkFormat formats[CLASSES];
     Nv2aVkShaders sh;
     Nv2aVkCode code[10];        /* of the fragment shaders in sh */
+    Nv2aVkCode own_fixed, w_own_fixed, x_own_fixed; /* fixed.vert with OWN_STATE: no modules */
     int quick;                  /* the general ones are compiled without optimising */
     int shrinks;                /* a state's own are made smaller first (nv2a_vk_shrink.h) */
     int has_parts;              /* pipelines can be made of them */
@@ -136,9 +141,11 @@ void nv2a_vk_shader_compile_named(const char *e);   /* RECOMP_NV2A_VK_SHADER_COM
 
 typedef struct Nv2aVkPipeline Nv2aVkPipeline;
 
-/* To draw with now; 0: none can be made. *instead: the state's own, while it is still to
+/* `fixed`: with KEY_FIXED, its NV2A_VK_FIXED_WORDS; else NULL.
+ * To draw with now; 0: none can be made. *instead: the state's own, while it is still to
  * come; else NULL. Waits only where the general one is not there either. */
-VkPipeline nv2a_vk_pipeline_for(uint64_t key, const GpuDraw *d, Nv2aVkPipeline **instead);
+VkPipeline nv2a_vk_pipeline_for(uint64_t key, const GpuDraw *d, const uint32_t *fixed,
+                                Nv2aVkPipeline **instead);
 
 /* For each frame, what it shaded with general pipelines, and instead of which: the most
  * pixels are compiled first. 0: in the order they came (RECOMP_NV2A_VK_COMPILE_ORDER=arrival). */
@@ -160,6 +167,6 @@ int nv2a_vk_pipelines_ahead(const Nv2aVkQuality *q);
  * quality draws it. */
 void nv2a_vk_quality_follow(const Nv2aVkQuality *want, Nv2aVkQuality *drawn);
 const Nv2aVkQuality *nv2a_vk_quality_next(void);
-void nv2a_vk_quality_look(uint64_t key, const GpuDraw *d);
+void nv2a_vk_quality_look(uint64_t key, const GpuDraw *d, const uint32_t *fixed);
 
 #endif

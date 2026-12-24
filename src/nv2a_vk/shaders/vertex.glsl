@@ -21,8 +21,10 @@ layout(location = 15) out float o_zlo;
 // and the GPU's depth, from the clipped triangle, is taken.
 layout(location = 16) out float o_near;
 
+#ifndef OWN_STATE
 double g_exact_z = 0.0;     // set by program.vert
 bool g_has_exact_z = false;
+#endif
 #endif
 
 invariant gl_Position;
@@ -125,8 +127,13 @@ void emit(vec4 pos, vec4 d0, vec4 d1, vec4 b0, vec4 b1, float size, float fog, v
 #else
     float z = pos.z * s.z * ((draws[push.index].flags & 1024u) != 0u ? exp2(-64.0) : 1.0) * pos.w;
 #ifdef EXACT_DEPTH
+#ifdef OWN_STATE
+    o_z = pos.z;
+    o_zlo = 0.0;
+#else
     o_z = g_has_exact_z ? float(g_exact_z) : pos.z;
     o_zlo = g_has_exact_z ? float(g_exact_z - double(o_z)) : 0.0;
+#endif
     o_zscale = (draws[push.index].flags & 256u) != 0u ? 0.0
              : s.z * ((draws[push.index].flags & 1024u) != 0u ? exp2(-64.0) : 1.0);
     o_near = pos.w > 0.0 && abs(p.x * s.x - 1.0) <= 4.0 && abs(p.y * s.y - 1.0) <= 4.0

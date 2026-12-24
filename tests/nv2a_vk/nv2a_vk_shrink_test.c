@@ -1,6 +1,6 @@
-/* Every fragment shader is cut down to a state, whatever the state is: to a function of
- * one piece with no constants left to set. That it draws the same is nv2a-vk-shrunk.*. With
- * a folder: writes them there, for spirv-val. */
+/* Every fragment shader, and fixed.vert, is cut down to a state, whatever the state is: to a
+ * function of one piece with no constants left to set. That it draws the same is
+ * nv2a-vk-shrunk.*. With a folder: writes them there, for spirv-val. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,13 +45,35 @@ static void state(uint32_t *c)
     }
 }
 
+/* fixed.vert's. */
+static void fixed_state(uint32_t *c)
+{
+    uint32_t a, i;
+
+    memset(c, 0, 11 * sizeof *c);
+    c[0] = any() & 1;
+    c[1] = any() & 0x3FFF;
+    c[2] = any() & 0xFFFF;
+    c[3] = any() & any() & 0xFFFF;
+    c[4] = any() & 0xFFFF;
+    c[5] = any() % 16 | any() % 16 << 8 | (any() & 1) << 16;
+    c[6] = any() & any() & 0xFFFFFF;
+    for (a = 0; a < 16; a++) {
+        static const uint8_t types[] = { 0, 1, 2, 4, 5, 6 };
+
+        i = types[any() % sizeof types] | (1 + any() % 4) << 3 | (any() & 64);
+        c[7 + a / 4] |= i << a % 4 * 8;
+    }
+}
+
 int main(int argc, char **argv)
 {
 #define SHADER(name) { #name, nv2a_vk_##name##_spv, sizeof nv2a_vk_##name##_spv / 4 }
     static const struct { const char *name; const uint32_t *words; size_t n; } shaders[] = {
         SHADER(frag), SHADER(depth_frag), SHADER(cutout_frag), SHADER(each_frag),
         SHADER(each_depth_frag), SHADER(x_frag), SHADER(x_depth_frag), SHADER(x_cutout_frag),
-        SHADER(x_each_frag), SHADER(x_each_depth_frag) };
+        SHADER(x_each_frag), SHADER(x_each_depth_frag), SHADER(own_fixed),
+        SHADER(w_own_fixed), SHADER(x_own_fixed) };
     uint32_t constants[52], i, j, failed = 0;
 
     for (i = 0; i < sizeof shaders / sizeof *shaders; i++) {
@@ -60,9 +82,13 @@ int main(int argc, char **argv)
         for (j = 0; j < 100; j++) {
             size_t n = 0, at;
             uint32_t *made, functions = 0, set = 0;
+            int vertex = strstr(shaders[i].name, "fixed") != NULL;
 
-            state(constants);
-            made = nv2a_vk_shrink(shaders[i].words, shaders[i].n, constants, 52, &n);
+            if (vertex)
+                fixed_state(constants);
+            else
+                state(constants);
+            made = nv2a_vk_shrink(shaders[i].words, shaders[i].n, constants, vertex ? 11 : 52, &n);
             for (at = 5; made && at < n; at += made[at] >> 16) {
                 uint32_t op = made[at] & 0xFFFF;
 

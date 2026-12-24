@@ -129,6 +129,13 @@ the driver): it runs through the fragment shader's SPIR-V once with the state kn
 every pipeline compiled anew (`sync`), then takes 4.2 s on an RX 480, not 34.8, and 4.1 on an RTX
 3080, not 12.8 (2026-12-23). The picture has the same bytes and draws as fast.
 
+`fixed.vert`, the fixed function, is cut down too, for the lights, matrices, coordinates and
+vertex formats in use (`fixed_words()`): whole, a pipeline with it took an RX 480 up to 770 ms,
+and now no longer than one without. The first pass above went from 4.4 to 3.1 s with exact
+depth and from 3.2 to 1.9 without, and draws as fast. A colour may differ by a level in a byte: with exact
+depth in 4 of 60 captured frames, 449 bytes at most. `program.vert`, for the title's own programs,
+stays whole.
+
 - `nv2a_vk_pipelines.c` has all of it: one table of both kinds, one queue, one group of
   threads. What is drawn now and lacks its own goes first, then the general ones a setting
   needs, then what the scene will need once that setting is drawn. This and the numbers

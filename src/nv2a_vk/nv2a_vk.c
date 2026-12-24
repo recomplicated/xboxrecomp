@@ -4811,6 +4811,54 @@ static void dyn_output(uint64_t key)
     vkCmdSetColorWriteMaskEXT(g.cmd, 0, 1, &mask);
 }
 
+/* The state fixed.vert branches on, for the draw at hand, in its constants' order. What
+ * nothing reads is 0, so that fewer states differ. */
+static uint32_t s_fixed[NV2A_VK_FIXED_WORDS];
+static void fixed_words(const Nv2aRawBatch *b, const Nv2aVkVertices *v, uint32_t *w)
+{
+    const uint32_t *r = b->regs;
+    uint32_t skin = r[0x0328 / 4] <= 6 ? r[0x0328 / 4] : 0, fog = r[0x02A0 / 4], misc = v->header[6];
+    uint32_t read, i;
+    int lit = r[0x0314 / 4] != 0;
+
+    memset(w, 0, NV2A_VK_FIXED_WORDS * sizeof *w);
+    w[0] = skin | (uint32_t)lit << 3;
+    read = 1u | 7u << 10 | 1u << (misc & 0xFF) | 1u << (misc >> 8 & 0xFF);
+    if (r[0x02A4 / 4]) {
+        w[0] |= 32u | (fog < 8 ? fog << 6 : 0);
+        read |= fog == 6 ? 1u << 5 : 1u << 4;
+    }
+    if (lit) {
+        w[0] |= (uint32_t)(r[0x17C4 / 4] != 0) << 9;
+        w[1] = r[0x0298 / 4] & 0xFFFF;
+        w[2] = r[0x03BC / 4] & 0xFFFF;
+        read |= 1u << 4;
+    }
+    for (i = 0; i < 4; i++)
+        w[0] |= (uint32_t)(r[0x0420 / 4 + i] != 0) << (10 + i);
+    for (i = 0; i < 12; i++) {
+        uint32_t from = r[0x03C0 / 4 + i / 3 * 4 + i % 3];
+
+        w[5] |= (from == 0x2402 && i % 3 != 2 ? 1u : from == 0x8511 ? 2u : from == 0x8512 ? 3u
+                 : 0u) << 2 * i;
+    }
+    if (w[5])
+        w[0] |= (uint32_t)(r[0x03A4 / 4] != 0) << 4;
+    if (skin)
+        read |= 1u << 1;
+    if (skin || lit || w[5])
+        read |= 1u << 2;
+    w[3] = v->header[3] & read;
+    w[4] = misc;
+    for (i = 0; i < 16; i++) {
+        const uint32_t *h = &v->header[8 + 4 * i];
+
+        if (w[3] >> i & 1u)
+            w[6 + i / 4] |= ((h[2] & 7u) | (h[2] >> 8 & 7u) << 3
+                             | (((h[0] | h[1]) & 3u) == 0) << 6) << i % 4 * 8;
+    }
+}
+
 /* `scissor` in the title's pixels. */
 static int submit(const GpuDraw *d, uint32_t verts, uint32_t vertex, uint32_t indices,
                   uint64_t key, const VkRect2D *scissor)
@@ -4819,7 +4867,7 @@ static int submit(const GpuDraw *d, uint32_t verts, uint32_t vertex, uint32_t in
     VkDeviceSize vbytes = (VkDeviceSize)verts * sizeof(Nv2aVshOutput);
     VkDeviceSize ibytes = (VkDeviceSize)indices * 4, at, vat, iat, dat;
     Nv2aVkPipeline *instead;
-    VkPipeline pipe = nv2a_vk_pipeline_for(key, d, &instead);
+    VkPipeline pipe = nv2a_vk_pipeline_for(key, d, key & KEY_FIXED ? s_fixed : NULL, &instead);
     uint32_t push[2];
     uint8_t *map;
     int count;
@@ -5509,6 +5557,7 @@ static void next_draw(const Nv2aVkQuality *q, const Nv2aRawBatch *b, int gpu, ui
                       const VkRect2D *scissor, GpuDraw d)
 {
     DrawnAs as = { *q, 0, g.zeta, 1 };
+    const uint32_t *fixed;
     uint64_t key;
 
     if (g.zeta && as.q.samples > 1 && !g.zeta->alone
@@ -5519,9 +5568,10 @@ static void next_draw(const Nv2aVkQuality *q, const Nv2aRawBatch *b, int gpu, ui
     }
     flag_samples(&d, as.many ? as.q.samples : 1);       /* not those it is drawn with now */
     key = draw_key(b, gpu, topo, fill, scissor, &as, &d);
-    nv2a_vk_quality_look(key | (uint64_t)fill[0] << KEY_FILL, &d);
+    fixed = key & KEY_FIXED ? s_fixed : NULL;
+    nv2a_vk_quality_look(key | (uint64_t)fill[0] << KEY_FILL, &d, fixed);
     if (fill[1] != fill[0])
-        nv2a_vk_quality_look(key | (uint64_t)fill[1] << KEY_FILL, &d);
+        nv2a_vk_quality_look(key | (uint64_t)fill[1] << KEY_FILL, &d, fixed);
 }
 
 static int draw(const Nv2aRawBatch *b)
@@ -5555,6 +5605,8 @@ static int draw(const Nv2aRawBatch *b)
         return 1;
     zeta_for_batch(b);
     fill_draw(&d, b);
+    if (gpu == 2)
+        fixed_words(b, &plan, s_fixed);
     if (nv2a_vk_quality_next())
         next_draw(nv2a_vk_quality_next(), b, gpu, topo, fill, &scissor, d);
     as.q = s_now;
@@ -5659,7 +5711,7 @@ static int clear_drawn(const Nv2aTarget *t, const VkRect2D *rect, uint32_t mask,
         GpuDraw next = d;
 
         flag_samples(&next, samples);
-        nv2a_vk_quality_look(key | (uint64_t)log2_of(samples) << KEY_SAMPLES, &next);
+        nv2a_vk_quality_look(key | (uint64_t)log2_of(samples) << KEY_SAMPLES, &next, NULL);
     }
     if (g.many)
         key |= (uint64_t)log2_of(g.samples) << KEY_SAMPLES;
@@ -7164,6 +7216,11 @@ static void pipelines_start(void)
             CODE(x_each_frag), CODE(x_each_depth_frag) };
 #undef CODE
         memcpy(card.code, code, sizeof code);
+#define CODE(name) { VK_NULL_HANDLE, nv2a_vk_##name##_spv, sizeof nv2a_vk_##name##_spv / 4 }
+        card.own_fixed = (Nv2aVkCode)CODE(own_fixed);
+        card.w_own_fixed = (Nv2aVkCode)CODE(w_own_fixed);
+        card.x_own_fixed = (Nv2aVkCode)CODE(x_own_fixed);
+#undef CODE
     }
     card.has_parts = g.has_parts;
     card.has_exact_depth = g.has_exact_depth;

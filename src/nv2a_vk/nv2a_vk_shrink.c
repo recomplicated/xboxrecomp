@@ -29,7 +29,8 @@ enum { OP_UNDEF = 1, OP_NAME = 5, OP_MEMBER_NAME = 6, OP_LINE = 8, OP_EXT_INST_I
        OP_S_LESS = 177, OP_U_LESS_EQUAL = 178, OP_S_LESS_EQUAL = 179, OP_F_EQUAL = 180,
        OP_F_UNORD_NOT_EQUAL = 183, OP_F_LESS = 184, OP_F_GREATER = 186, OP_F_LESS_EQUAL = 188,
        OP_F_GREATER_EQUAL = 190, OP_SHIFT_RIGHT = 194, OP_SHIFT_RIGHT_SIGNED = 195,
-       OP_SHIFT_LEFT = 196, OP_OR = 197, OP_XOR = 198, OP_AND = 199, OP_NOT = 200, OP_DPDX = 207,
+       OP_SHIFT_LEFT = 196, OP_OR = 197, OP_XOR = 198, OP_AND = 199, OP_NOT = 200,
+       OP_BIT_FIELD_U = 203, OP_DPDX = 207,
        OP_FWIDTH_COARSE = 215, OP_PHI = 245, OP_LOOP_MERGE = 246, OP_SELECTION_MERGE = 247,
        OP_LABEL = 248, OP_BRANCH = 249, OP_BRANCH_CONDITIONAL = 250, OP_SWITCH = 251,
        OP_RETURN = 253, OP_RETURN_VALUE = 254, OP_UNREACHABLE = 255, OP_COPY_LOGICAL = 400,
@@ -416,7 +417,7 @@ static uint32_t id_of(S *s, const Value *v)
     if (v->kind == UNSET || all_known(v))
         return constant_id(s, v);
     if (v->kind == POINTER) {
-        if (s->place[v->bits])
+        if (s->place[v->bits] && def(s, v->bits)[3] != CLASS_OUTPUT)
             fail(s);                    /* there will be no such variable */
         if (!v->count)
             return v->bits;
@@ -700,6 +701,19 @@ static const Value *compute(S *s, uint32_t op, uint32_t inst, uint32_t type,
 
 /* ---- memory --------------------------------------------------------------- */
 
+/* For the steps to a part. */
+static uint32_t integer_type(S *s)
+{
+    uint32_t id;
+
+    for (id = 0; id < s->bound; id++)
+        if (s->def[id] && op_of(s->def[id]) == OP_TYPE_INT && s->def[id][2] == 32
+            && s->def[id][3] == 1)
+            return id;
+    fail(s);
+    return 0;
+}
+
 static const Value *load(S *s, const Value *p, uint32_t type)
 {
     const uint32_t *t = def(s, type);
@@ -720,14 +734,8 @@ static const Value *load(S *s, const Value *p, uint32_t type)
     }
     if (op_of(t) == OP_TYPE_STRUCT || op_of(t) == OP_TYPE_ARRAY) {
         Value *v = value(s, PARTS, type, 0, n = parts_of(s, type));
-        uint32_t whole = 0, id;
+        uint32_t whole = integer_type(s);
 
-        for (id = 0; id < s->bound && !whole; id++)     /* any integer type for the steps */
-            if (s->def[id] && op_of(s->def[id]) == OP_TYPE_INT && s->def[id][2] == 32
-                && s->def[id][3] == 1)
-                whole = id;
-        if (!whole)
-            fail(s);
         for (i = 0; i < n; i++) {
             Value *q = value(s, POINTER, part_type(s, type, i), p->bits, p->count + 1u);
 
@@ -1033,7 +1041,7 @@ static const Value *one(S *s, const uint32_t *w)
         break;
     }
     if (!(op == OP_EXT_INST || (op >= OP_F_TO_U && op <= OP_DOT && op != 116 && op != 117)
-          || (op >= 154 && op <= OP_NOT) || (op >= OP_DPDX && op <= OP_FWIDTH_COARSE))
+          || (op >= 154 && op <= OP_BIT_FIELD_U) || (op >= OP_DPDX && op <= OP_FWIDTH_COARSE))
         || n - first > 8 || (op == OP_EXT_INST && w[3] != s->glsl))
         fail(s);
     for (i = first; i < n; i++)
@@ -1474,6 +1482,25 @@ static uint32_t *write_out(S *s, size_t *words)
     return made;
 }
 
+/* Those that main() set. */
+static void store_members(S *s, uint32_t variable, const Value *v)
+{
+    uint32_t i, whole = integer_type(s);
+
+    for (i = 0; i < v->count; i++) {
+        Value *to = value(s, POINTER, v->of[i]->type, variable, 1);
+        Out *o;
+
+        if (v->of[i]->kind == UNSET)
+            continue;
+        to->of[0] = known(s, whole, i);
+        o = out(s, OP_STORE, 3);
+        o->w[1] = id_of(s, to);
+        o->w[2] = id_of(s, v->of[i]);
+        put_in(s->block, o);
+    }
+}
+
 /* What main() left in the shader's outputs. */
 static void store_outputs(S *s)
 {
@@ -1487,6 +1514,10 @@ static void store_outputs(S *s)
         if (!d || op_of(d) != OP_VARIABLE || d[3] != CLASS_OUTPUT)
             continue;
         v = s->held[s->place[id]];
+        if (op_of(def(s, v->type)) == OP_TYPE_STRUCT && v->kind == PARTS) { /* gl_PerVertex */
+            store_members(s, id, v);
+            continue;
+        }
         if (v->kind == UNSET)
             continue;
         o = out(s, OP_STORE, 3);

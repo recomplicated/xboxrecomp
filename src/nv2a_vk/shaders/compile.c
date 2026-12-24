@@ -134,6 +134,13 @@ int main(int argc, char **argv)
     one(out, argv[1], "fixed.vert", "nv2a_vk_fixed_spv", GLSLANG_STAGE_VERTEX, "");
     one(out, argv[1], "fixed.vert", "nv2a_vk_w_fixed_spv", GLSLANG_STAGE_VERTEX,
         "#define RECIPROCAL\n");
+    /* For nv2a_vk_shrink() only. */
+    one(out, argv[1], "fixed.vert", "nv2a_vk_own_fixed_spv", GLSLANG_STAGE_VERTEX,
+        "#define OWN_STATE\n");
+    one(out, argv[1], "fixed.vert", "nv2a_vk_w_own_fixed_spv", GLSLANG_STAGE_VERTEX,
+        "#define OWN_STATE\n#define RECIPROCAL\n");
+    one(out, argv[1], "fixed.vert", "nv2a_vk_x_own_fixed_spv", GLSLANG_STAGE_VERTEX,
+        "#define OWN_STATE\n#define EXACT_DEPTH\n");
     one(out, argv[1], "batch.frag", "nv2a_vk_frag_spv", GLSLANG_STAGE_FRAGMENT, "");
     one(out, argv[1], "batch.frag", "nv2a_vk_depth_frag_spv", GLSLANG_STAGE_FRAGMENT,
         "#define DEPTH_REPLACE\n");

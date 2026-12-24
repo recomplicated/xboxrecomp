@@ -4890,6 +4890,148 @@ static void test_equal_depths(void)
     setup();
 }
 
+/* ---- the fixed function -------------------------------------------------- */
+
+#define ARRAYS_AT 0x52000u
+#define ARRAY_BYTES 0x100u
+
+/* A state, its vertices and what of them is shown: as the title may set them. */
+static void random_fixed_state(void)
+{
+    static const uint32_t shown[] = { 4, 4, 4, 3, 8, 9, 10, 11 };
+    static const uint32_t from[] = { 0, 0, 0x2402, 0x8511, 0x8512 };
+    static const uint32_t types[] = { 0, 1, 2, 2, 4, 5, 6 };
+    static const uint32_t fogs[] = { 0, 1, 2, 3, 6 };
+    static const float corner[4][2] = { { 0, 0 }, { 40, 0 }, { 40, 24 }, { 0, 24 } };
+    uint32_t a, i, j, skin = rnd() & 1 ? rnd() % 7 : 0;
+
+    for (i = 0; i < 4; i++)                     /* the views, and their inverses */
+        for (j = 0; j < 16; j++) {
+            method_float(0x0480 + 64 * i + 4 * j, (j % 5 == 0) + small_float() * 0.02f);
+            method_float(0x0580 + 64 * i + 4 * j, (j % 5 == 0) + small_float() * 0.2f);
+            method_float(0x06C0 + 64 * i + 4 * j, small_float() * 0.4f);
+        }
+    for (j = 0; j < 16; j++)
+        method_float(0x0680 + 4 * j, j % 5 == 0 ? 1.0f : 0.0f);
+    constant(57, small_float() * 0.01f, small_float() * 0.01f, 0.1f, 0.2f);
+    constant(59, 0, 0, 0, 0);
+    method(0x0328, skin);
+    method(0x0314, rnd() % 4 != 0);
+    method(0x0298, rnd() & 0xFFFF);
+    method(0x03BC, rnd() & rnd() & 0xFFFF);
+    method(0x03A4, rnd() & 1);
+    method(0x17C4, rnd() & 1);
+    method(0x02A4, 1);
+    method(0x02A0, fogs[rnd() % 5]);
+    for (i = 0; i < 3; i++) {
+        method_float(0x0A10 + 4 * i, 0.1f);
+        method_float(0x17A0 + 4 * i, 0.2f);
+        method_float(0x03A8 + 4 * i, 0.3f);
+        method_float(0x17B0 + 4 * i, 0.25f);
+    }
+    method_float(0x03B4, 0.75f);
+    method_float(0x17AC, 0.5f);
+    for (i = 0; i < 8; i++) {
+        for (j = 0; j < 9; j++) {
+            method_float(0x1000 + 0x80 * i + 4 * j, fabsf(small_float()) * 0.3f);
+            method_float(0x0C00 + 0x40 * i + 4 * j, fabsf(small_float()) * 0.3f);
+        }
+        method_float(0x1024 + 0x80 * i, rnd() & 1 ? 25.0f : 1e10f);    /* its range */
+        for (j = 0; j < 3; j++) {
+            method_float(0x1034 + 0x80 * i + 4 * j, small_float() * 0.5f);
+            method_float(0x105C + 0x80 * i + 4 * j, 20.0f + 10.0f * small_float());
+            method_float(0x1068 + 0x80 * i + 4 * j, j ? 0.01f : 0.5f);
+        }
+    }
+    for (i = 0; i < 4; i++) {
+        method(0x0420 + 4 * i, rnd() & 1);
+        for (j = 0; j < 3; j++)
+            method(0x03C0 + 16 * i + 4 * j, from[rnd() % 5]);
+    }
+    for (a = 0; a < 16; a++) {
+        uint32_t at = ARRAYS_AT + ARRAY_BYTES * a, type = types[rnd() % 7], size = 1 + rnd() % 4;
+
+        current(a, small_float(), small_float(), small_float(), small_float());
+        if (a == 0) {
+            type = 2;
+            size = 4;
+        } else if (rnd() % 4 == 0) {
+            type = size = 0;                    /* no array */
+        } else if (type == 0) {
+            size = 4;
+        } else if (type == 6) {
+            size = 1;
+        } else if (type != 2) {
+            at += rnd() % 4;
+        }
+        for (i = 0; i < 16; i++)
+            if (a == 0)
+                put_float(at + 4 * i, i % 4 < 2 ? corner[i / 4][i % 4] : i % 4 == 2 ? 1000.0f : 1.0f);
+            else if (type == 2)
+                put_float(at + 4 * i, a == 1 ? 0.25f : small_float());
+            else
+                memcpy(s_mem + at + 4 * i, &(uint32_t){ rnd() }, 4);
+        method(0x1720 + 4 * a, at);
+        method(0x1760 + 4 * a, type | size << 4 | (size ? 16u << 8 : 0));
+    }
+    pass(shown[rnd() % 8]);
+}
+
+/* Each state is drawn by the shader for any, then by the one made of it. */
+static void fixed_states(void)
+{
+    static uint32_t one[W * H];
+    uint32_t round, i, bad = 0, drawn = 0;
+
+    method(0x1E70, 4u | 4u << 5 | 4u << 10 | 4u << 15);  /* coordinates as colours */
+    method(0x029C, 0x2601);
+    method_float(0x09C0, 1.5f);
+    method_float(0x09C4, -0.02f);
+    method_float(0x09C8, 0);
+    method(0x0308, 0);
+    method(0x1E94, 4);
+    for (round = 0; round < 100; round++) {
+        uint32_t pass_, wrong = 0;
+
+        random_fixed_state();
+        for (pass_ = 0; pass_ < 2; pass_++) {
+            nv2a_vk_shader_compile(pass_ ? NV2A_VK_COMPILE_SYNC : NV2A_VK_COMPILE_OFF);
+            clear(0x00112233u);
+            method(0x17FC, 8);
+            method(0x1810, 3u << 24);
+            method(0x17FC, 0);
+            flip();
+            for (i = 0; i < W * H; i++)
+                if (pass_)
+                    wrong += !close_to(pixel(i % W, i / W), one[i], 2);
+                else
+                    drawn += (one[i] = pixel(i % W, i / W)) != 0x00112233u;
+        }
+        if (wrong > 4 && bad++ < 8)
+            fprintf(stderr, "fixed state %u: %u pixels differ\n", round, wrong);
+    }
+    printf("fixed states: %u differ, %u pixels drawn\n", bad, drawn);
+    CHECK(bad == 0 && drawn > 100 * 200);
+    nv2a_vk_shader_compile(NV2A_VK_COMPILE_ASYNC);
+    for (i = 1; i < 16; i++)
+        method(0x1760 + 4 * i, 0);
+    method(0x02A4, 0);
+    method(0x0314, 0);
+    method(0x0328, 0);
+    method(0x17C4, 0);
+    setup();
+}
+
+static void test_fixed_states(void)
+{
+    fixed_states();
+    if (nv2a_vk_exact_depth_can()) {
+        nv2a_vk_exact_depth(1);
+        fixed_states();
+        nv2a_vk_exact_depth(0);
+    }
+}
+
 /* Several samples of a pixel: in a surface with a depth buffer as large as a
  * picture, where depths decide. */
 static uint32_t many_pixel(uint32_t x, uint32_t y) { return word(MANY_AT + (y * MANY_W + x) * 4); }
@@ -5651,6 +5793,7 @@ static void test_all(void)
     RUN(test_title_over_depth);
     RUN(test_w_buffer);
     RUN(test_vertex_formats);
+    RUN(test_fixed_states);
     RUN(test_fog);
     RUN(test_exact_depth_offset);
     RUN(test_vertex_sources);
