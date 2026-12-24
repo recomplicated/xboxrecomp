@@ -581,11 +581,13 @@ were broken in the code one by one, and the tests failed each time but one: a
 linear filter on a sampler of depths, which only a validation layer would see.
 None has been run here yet.
 
-**Larger pictures** (`RECOMP_NV2A_VK_SCALE`, 1 to 4, or `nv2a_vk_scale()` at any
+**Larger pictures** (`RECOMP_NV2A_VK_SCALE`, 1 to 5, or `nv2a_vk_scale()` at any
 time; `fit` for as many as fill the picture in the window, once
 that has kept its size for 30 flips): every image the GPU draws into is so many
 times as wide and high, and everything else keeps the title's sizes. Copies to and from
-guest memory pass through an image of the title's size. Three things need more
+guest memory pass through an image of the title's size. An image larger than the card
+can have (`maxImageDimension2D`: 4096 title pixels at 5 are 20480, an RX 480 has 16384)
+is not made; from the next flip on the scale is the largest it has room for. Three things need more
 than a factor:
 
 - A vertex of a flat picture (w = 1) on the centre of a pixel of the title's
@@ -597,7 +599,7 @@ than a factor:
 
 The rest differs as it must: a thin line or an ordered dither is a smaller one,
 averaged where the title's CPU reads it back. `tests/nv2a_vk` draws, samples,
-counts and copies at 2, 3 and 4, and repeats the textures drawn by the GPU at
+counts and copies at 2 to 5, and repeats the textures drawn by the GPU at
 2 and 3.
 
 **Antialiasing** (`RECOMP_NV2A_VK_AA`, `nv2a_vk_samples()`, off, 2, 4 or 8). A

@@ -248,6 +248,8 @@ static struct {
     } dyn;
 } g = { .scale = 1, .samples = 1, .copyback = NV2A_VK_COPYBACK_NEVER };
 static volatile LONG s_scale = 1;       /* as asked for */
+static uint32_t s_image_most;           /* nv2a_vk_image_most */
+static uint32_t s_scale_most = NV2A_VK_SCALES;  /* what the images so far have room for */
 static volatile LONG s_aniso = 1;       /* likewise */
 static volatile LONG s_samples = 1, s_shade_samples;
 static volatile LONG s_alpha_test_aa = NV2A_VK_ALPHA_TEST_AA_SHARP;
@@ -485,6 +487,22 @@ static VkComponentMapping components(const char *swizzle)
     return m;
 }
 
+/* 0: larger than the card can have; drawn smaller from the next flip on. */
+static int image_fits(uint32_t w, uint32_t h)
+{
+    uint32_t most = s_image_most ? s_image_most : g.props.limits.maxImageDimension2D;
+    uint32_t side = w > h ? w : h, scale;
+
+    if (side <= most)
+        return 1;
+    scale = (uint32_t)((uint64_t)most * g.scale / side);
+    if (scale && scale < s_scale_most) {
+        s_scale_most = scale;
+        say_once(17, "an image larger than the card can have: internal resolution now", scale);
+    }
+    return 0;
+}
+
 static int image_make(Image *out, VkFormat format, VkImageUsageFlags usage,
                       VkImageAspectFlags aspect, uint32_t w, uint32_t h,
                       uint32_t d, uint32_t layers, uint32_t levels, uint32_t samples,
@@ -495,6 +513,8 @@ static int image_make(Image *out, VkFormat format, VkImageUsageFlags usage,
     VkMemoryRequirements req;
 
     memset(out, 0, sizeof *out);
+    if (!image_fits(w, h))
+        return 0;
     ci.flags = flags;
     ci.imageType = d > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
     ci.format = format;
@@ -6055,6 +6075,12 @@ void nv2a_vk_scale(int scale)
         InterlockedExchange(&s_scale, scale);
 }
 
+void nv2a_vk_image_most(uint32_t most)
+{
+    s_image_most = most;
+    s_scale_most = NV2A_VK_SCALES;
+}
+
 /* Once a flip. Another scale draws everything anew: not while a window is being
  * dragged to its size. */
 #define SETTLED 30u
@@ -6064,8 +6090,10 @@ static uint32_t scale_wanted(void)
     uint32_t scale = (uint32_t)s_scale;
 
     if (scale != NV2A_VK_SCALE_FIT)
-        return scale;
+        return scale < s_scale_most ? scale : s_scale_most;
     scale = (uint32_t)nv2a_vk_present_scale();
+    if (scale > s_scale_most)
+        scale = s_scale_most;
     flips = scale == seen ? flips + 1 : 0;
     seen = scale;
     return flips >= SETTLED ? scale : g.scale;

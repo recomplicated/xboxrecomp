@@ -104,9 +104,9 @@ static void capture_every_set(int v)
 /* Each setting's words, as settings.ini and its environment variable take them, and the
  * same values as a player reads them (none: the words). */
 static const char *const kScale[] = {
-    "fit", "1", "2", "3", "4", NULL };
+    "fit", "1", "2", "3", "4", "5", NULL };
 static const char *const kScaleSays[] = {
-    "Fit the window", "1x", "2x", "3x", "4x", NULL };
+    "Fit the window", "1x", "2x", "3x", "4x", "5x", NULL };
 static const char *const kAa[] = {
     "off", "msaa2", "msaa4", "msaa8", "ssaa2", "ssaa4", "ssaa8", NULL };
 static const char *const kAaSays[] = {

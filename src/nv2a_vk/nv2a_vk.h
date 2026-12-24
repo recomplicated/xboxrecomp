@@ -46,11 +46,15 @@ void nv2a_vk_capture_copyback(int on);
 /* How many pixels wide and high the GPU draws one of the title's, 1 to
  * NV2A_VK_SCALES, or NV2A_VK_SCALE_FIT: the fewest that fill the picture in the
  * window, once that has kept its size for a while (RECOMP_NV2A_VK_SCALE, a
- * number or `fit`). Any thread, any time: from the next flip on. */
-#define NV2A_VK_SCALES 4
+ * number or `fit`). Any thread, any time: from the next flip on. Fewer once the
+ * title draws into an image that would be larger than the card can have. */
+#define NV2A_VK_SCALES 5
 #define NV2A_VK_SCALE_FIT 0
 void nv2a_vk_scale(int scale);
 int nv2a_vk_scale_is(void);
+
+/* For tests: the widest and highest image the card can have, 0 for what it says. */
+void nv2a_vk_image_most(uint32_t most);
 
 /* The least anisotropy, 2 to 16, of textures with mip levels that the title
  * filters; 1 is the title's own (RECOMP_NV2A_VK_ANISO=title|2|4|8|16). Any

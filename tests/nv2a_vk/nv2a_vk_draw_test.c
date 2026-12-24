@@ -4697,7 +4697,7 @@ static int memory_init(void)
 #endif
 }
 
-/* Two to four pixels drawn for one of the title's (test_all at a scale says
+/* Two to five pixels drawn for one of the title's (test_all at a scale says
  * the rest, less what is a pixel's own: lines, points, halves of one). */
 static void test_scale(void)
 {
@@ -4824,6 +4824,33 @@ static void test_scale(void)
     flip();
     CHECK(nv2a_vk_scale_is() == NV2A_VK_SCALE_FIT && pixel(0, 3) == white);
     nv2a_vk_scale(1);
+}
+
+/* Draws and clears a test drops on purpose, which main's count allows. */
+static unsigned s_refusals;
+
+/* A card with no room for the picture at the scale asked for: a frame is not
+ * drawn, the next at the largest it has room for. The setting stays. */
+static void test_scale_most(void)
+{
+    uint32_t white = 0xFFFFFFFFu;
+
+    setup();
+    clear(0xFF000000u);
+    nv2a_vk_image_most(4 * W + 1);
+    nv2a_vk_scale(NV2A_VK_SCALES);
+    flip();
+    rect(0, 0, 8, 8, white);
+    s_refusals++;
+    flip();
+    rect(0, 0, 8, 8, white);
+    rect(10.5625f, 0, 18, 8, white);             /* half a pixel at 4; at 1, 3 and 5 none */
+    flip();
+    CHECK(nv2a_vk_scale_is() == NV2A_VK_SCALES && pixel(5, 5) == white);
+    CHECK((pixel(10, 5) & 0xFF) > 0x70 && (pixel(10, 5) & 0xFF) < 0x90);
+    nv2a_vk_image_most(0);
+    nv2a_vk_scale(1);
+    flip();
 }
 
 #define MANY_AT  0x100000u
@@ -5736,8 +5763,6 @@ static void test_part_clear(void)
 
 /* `nv2a-vk-draw-test test_name`: only that test, from a fresh start (ctest runs
  * each so, side by side). */
-/* Draws and clears this test drops on purpose, which main's count allows. */
-static unsigned s_refusals;
 
 /* A target the card cannot draw (swizzled, 8192 pixels wide): its draws and
  * its clear are not drawn, they are counted, and the renderer says so once. */
@@ -5858,6 +5883,7 @@ static void test_all(void)
     RUN(test_program_corners);
     RUN(test_programs);
     RUN(test_scale);
+    RUN(test_scale_most);
     RUN(test_many);
     RUN(test_part_clear);
 }
@@ -5956,7 +5982,7 @@ static void test_aspects(void)
     CHECK(nv2a_vk_present_fill(0, 0) == 1 && nv2a_vk_present_fill(640, 480) == 1);
     CHECK(nv2a_vk_present_fill(641, 480) == 2 && nv2a_vk_present_fill(640, 481) == 2);
     CHECK(nv2a_vk_present_fill(1920, 1080) == 3 && nv2a_vk_present_fill(1440, 1080) == 3);
-    CHECK(nv2a_vk_present_fill(1280, 960) == 2 && nv2a_vk_present_fill(3840, 2160) == 4);
+    CHECK(nv2a_vk_present_fill(1280, 960) == 2 && nv2a_vk_present_fill(3840, 2160) == 5);
 }
 
 static const char *s_ini = "nv2a-vk-draw-test.ini";
@@ -6740,7 +6766,8 @@ static void test_menu(void)
         press_pad(PAD_DOWN);
     press_pad(PAD_A);
     CHECK(nv2a_vk_scale_is() == 3);
-    scale_row();                                /* and A goes round, past 4 to 1 */
+    scale_row();                                /* and A goes round, past 5 to 1 */
+    press_pad(PAD_A);
     press_pad(PAD_A);
     press_pad(PAD_A);
     click_apply();
@@ -6748,13 +6775,13 @@ static void test_menu(void)
 
     /* Left and right on the row, on a pad and on the keyboard, to its ends. */
     scale_row();
-    for (i = 0; i < 4; i++)
+    for (i = 0; i < NV2A_VK_SCALES; i++)
         press_pad(PAD_RIGHT);
     CHECK(nv2a_vk_scale_is() == 1);
     click_apply();
-    CHECK(nv2a_vk_scale_is() == 4);
+    CHECK(nv2a_vk_scale_is() == NV2A_VK_SCALES);
     scale_row();
-    for (i = 0; i < 4; i++)
+    for (i = 0; i < NV2A_VK_SCALES; i++)
         press(VK_LEFT);
     press(VK_RIGHT);
     click_apply();
