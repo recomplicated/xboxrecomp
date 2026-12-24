@@ -7763,8 +7763,10 @@ int main(int argc, char **argv)
         printf("checked %u passes, %u not as through guest memory\n", st.checked,
                st.check_differ);
     CHECK(st.check_differ == 0);
-    if (getenv("RECOMP_NV2A_VK_SHRINK"))                    /* =1: every state's own */
-        CHECK(st.shrunk > 0 && st.shrunk == st.specialized_pipelines);
+    if (getenv("RECOMP_NV2A_VK_SHRINK"))                    /* 1: every state's own, 0: none */
+        CHECK(st.specialized_pipelines > 0
+              && st.shrunk == (*getenv("RECOMP_NV2A_VK_SHRINK") == '0' ? 0
+                                                                      : st.specialized_pipelines));
     nv2a_vk_pipeline_cache_flush();
     if (!s_fail)
         puts("NV2A Vulkan draws: ok");

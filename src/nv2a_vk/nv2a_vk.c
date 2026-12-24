@@ -7153,7 +7153,7 @@ static void pipelines_start(void)
     for (i = 0; i < CLASSES; i++)
         card.formats[i] = s_classes[i].format;
     card.sh = g.sh;
-    card.shrinks = e && *e && strcmp(e, "0") != 0;
+    card.shrinks = !e || strcmp(e, "0") != 0;
     {
 #define CODE(name) { g.sh.name, nv2a_vk_##name##_spv, sizeof nv2a_vk_##name##_spv / 4 }
         const Nv2aVkCode code[] = {

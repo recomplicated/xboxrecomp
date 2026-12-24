@@ -58,7 +58,7 @@ if(XBOXRECOMP_NV2A_VK)
         set_tests_properties(nv2a-vk-shader-compile.${t} PROPERTIES ENVIRONMENT
             "RECOMP_NV2A_VK_SHADER_COMPILE=sync;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/shader-compile.${t}.cache")
     endforeach()
-    # Fragment shaders cut down to the state (RECOMP_NV2A_VK_SHRINK).
+    # Fragment shaders cut down to the state: each one is. And whole, to compare.
     foreach(t test_alpha test_dither test_fade test_texture test_border test_combiners
               test_color_sum test_two_sided test_stages test_depth_textures test_depth_kinds
               test_w_buffer test_fog test_exact_depth_offset test_lines_and_points test_many
@@ -67,6 +67,9 @@ if(XBOXRECOMP_NV2A_VK)
         set_tests_properties(nv2a-vk-shrunk.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
             FAIL_REGULAR_EXPRESSION "could not be made smaller" ENVIRONMENT
             "RECOMP_NV2A_VK_SHRINK=1;RECOMP_NV2A_VK_SHADER_COMPILE=sync;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/shrunk.${t}.cache")
+        add_test(NAME nv2a-vk-whole.${t} COMMAND nv2a-vk-draw-test ${t})
+        set_tests_properties(nv2a-vk-whole.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit} ENVIRONMENT
+            "RECOMP_NV2A_VK_SHRINK=0;RECOMP_NV2A_VK_SHADER_COMPILE=sync;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/whole.${t}.cache")
     endforeach()
     foreach(order pixels arrival)
         add_test(NAME nv2a-vk-prepare.${order} COMMAND nv2a-vk-draw-test prepare)
