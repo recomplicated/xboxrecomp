@@ -68,15 +68,11 @@ void xbox_SetTotalRam(size_t bytes)
  * arena). */
 static HANDLE g_mapping_handle = NULL;
 
-/* POSIX: RAM and the guest range above it, up to XBOX_HELD_TOP, reserved as
- * one span. The arena and the RECOMP_EXT_VMA tracker are carved out of ground
- * we hold, rather than placed at addresses the loader may already own. */
+/* POSIX: the whole 4 GB guest window, reserved as one span. RAM, the arena and
+ * the device windows are carved out of ground we hold, rather than placed at
+ * addresses the loader may already own. */
 static void *g_span_base = NULL;
 static size_t g_span_size = 0;
-/* POSIX, RECOMP_EXT_VMA only: the span holds the whole 4 GB guest window, and
- * every fixed-address window is carved out of it (layout_map_view,
- * layout_commit_at). See the span reservation in xbox_MemoryLayoutInit. */
-static int g_span_whole_window = 0;
 /* POSIX without a span: the hold from the arena's top to XBOX_HELD_TOP
  * (xbox_MemoryLayoutInit), in 64 MB pieces. */
 #if !defined(_WIN32)
@@ -86,22 +82,17 @@ static void *g_held_above[HELD_PIECES_MAX];
 static int g_held_count;
 #endif
 
-/* POSIX: hand back the part of our span reservation a fixed-address window is
- * about to take. Only when the span holds the whole window; the stock span
- * is released piece by piece where the layout maps into it. Not
- * atomic: the slice is unmapped, then mapped again with MAP_FIXED_NOREPLACE,
- * and another thread's mmap could land in between. The window's map then fails
- * and says so, as it did before the span held it. */
-static void span_release_for(void *addr, size_t size)
-{
+/* POSIX: is this piece of the guest window ours, in the span? Then the window's
+ * own mapping replaces it in one call, and nothing else in the process can land
+ * there in between. */
 #if !defined(_WIN32)
+static int in_span(const void *addr, size_t size)
+{
     uintptr_t a = (uintptr_t)addr, lo = (uintptr_t)g_span_base;
-    if (g_span_whole_window && a >= lo && a + size <= lo + g_span_size)
-        VirtualFree(addr, size, MEM_RELEASE);
-#else
-    (void)addr; (void)size;
-#endif
+
+    return g_span_base && a >= lo && a + size <= lo + g_span_size;
 }
+#endif
 static void *g_tiled_view = NULL;
 
 /* Contiguous / physical memory window (see MemoryLayoutInit).
@@ -277,7 +268,8 @@ static void *layout_map_view(HANDLE mapping, size_t size, void *addr)
     return s_MapViewOfFile3(mapping, GetCurrentProcess(), addr, 0, size,
                             MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, NULL, 0);
 #else
-    span_release_for(addr, size);
+    if (in_span(addr, size))
+        return w32_map_view_over(mapping, size, addr);
     return MapViewOfFileEx(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size, addr);
 #endif
 }
@@ -296,7 +288,8 @@ static void *layout_commit_at(void *addr, size_t size)
         return NULL;
     return VirtualAlloc(addr, size, MEM_COMMIT, PAGE_READWRITE);
 #else
-    span_release_for(addr, size);
+    if (in_span(addr, size))
+        return w32_alloc_over(addr, size, PAGE_READWRITE);
     return VirtualAlloc(addr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 #endif
 }
@@ -2738,41 +2731,20 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
             0,                      /* sentinel - let OS choose */
         };
 
-        /* Reserve RAM and the range above it as one span, and map RAM at
-         * its head.
-         * VirtualFree releases just the slice about to be used, so each view
-         * replaces our own reservation rather than racing for free space.
-         *
-         * POSIX only. Win32 VirtualFree cannot release part of a reservation:
-         * MEM_RELEASE with a nonzero size is ERROR_INVALID_PARAMETER. That
-         * takes the placeholders win_reserve_guest_window uses. */
-        g_span_size = XBOX_HELD_TOP;
-        /* RECOMP_EXT_VMA: hold the whole 4 GB guest window, as Windows does
-         * with its placeholder. Linux places mappings top-down, so the host
-         * range just above a fresh span is usually already taken: guest_vmem's
-         * fixed reservation there failed (ENOMEM), and a span grown only to
-         * GUEST_VMEM_TOP pushed the contiguous window onto the neighbour
-         * instead. Each fixed window is carved out of the span as it is
-         * mapped, and guest_vmem's range is handed over just before
-         * guest_vmem_init. Off by default; the stock span is unchanged. */
-        if (getenv("RECOMP_EXT_VMA")) {
-            g_span_size = (size_t)1 << 32;
-            g_span_whole_window = 1;
-        }
+        /* Hold the whole 4 GB guest window, as Windows does with its
+         * placeholder, and map RAM at its head. Every other window replaces
+         * its piece of the span (in_span); guest_vmem's range is handed over
+         * just before guest_vmem_init. */
+        g_span_size = (size_t)1 << 32;
         g_span_base = VirtualAlloc(NULL, g_span_size, MEM_RESERVE, PAGE_NOACCESS);
         if (g_span_base) {
-            VirtualFree(g_span_base, g_xbox_total_ram, MEM_RELEASE);
-            g_memory_base = MapViewOfFileEx(g_mapping_handle,
-                                            FILE_MAP_ALL_ACCESS, 0, 0,
-                                            g_xbox_total_ram, g_span_base);
+            g_memory_base = w32_map_view_over(g_mapping_handle,
+                                              g_xbox_total_ram, g_span_base);
             if (!g_memory_base) {
                 VirtualFree(g_span_base, g_span_size, MEM_RELEASE);
                 g_span_base = NULL;
                 g_span_size = 0;
-                g_span_whole_window = 0;
             }
-        } else {
-            g_span_whole_window = 0;
         }
 
         /* No span: the fixed bases, then wherever the OS puts it. Iterate the
@@ -3771,7 +3743,6 @@ void xbox_MemoryLayoutShutdown(void)
         VirtualFree(g_span_base, g_span_size, MEM_RELEASE);
         g_span_base = NULL;
         g_span_size = 0;
-        g_span_whole_window = 0;
     }
 #if defined(_WIN32)
     /* The rest of the Windows guest window: the leftover placeholders and

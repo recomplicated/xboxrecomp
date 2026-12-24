@@ -547,6 +547,10 @@ LPVOID MapViewOfFileEx(HANDLE mapping, DWORD access,
 #else
 #define YieldProcessor() ((void)0)
 #endif
+/* Not Win32: a view of a section, or zeroed memory, mapped in one call over
+ * address space the caller already holds. */
+LPVOID w32_map_view_over(HANDLE mapping, SIZE_T size, LPVOID addr);
+LPVOID w32_alloc_over(LPVOID addr, SIZE_T size, DWORD protect);
 BOOL   UnmapViewOfFile(LPCVOID baseAddr);
 #define CreateFileMapping CreateFileMappingA
 

@@ -1602,7 +1602,12 @@ LPVOID VirtualAlloc(LPVOID address, SIZE_T size, DWORD allocationType, DWORD pro
         p = mach_map_fixed(address, size, prot ? prot : PROT_READ | PROT_WRITE);
     } else
 #endif
-    p = mmap(address, size, prot ? prot : PROT_READ | PROT_WRITE, flags, -1, 0);
+    /* Address space held for later: nothing may be read there, and it costs no
+     * memory. */
+    if (protect == PAGE_NOACCESS && !(allocationType & MEM_COMMIT))
+        p = mmap(address, size, PROT_NONE, flags | MAP_NORESERVE, -1, 0);
+    else
+        p = mmap(address, size, prot ? prot : PROT_READ | PROT_WRITE, flags, -1, 0);
     if (p == MAP_FAILED) {
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return NULL;
@@ -2163,6 +2168,45 @@ LPVOID MapViewOfFileEx(HANDLE mapping, DWORD access, DWORD offHigh, DWORD offLow
         return NULL;
     }
     view_register(p, len);
+    return p;
+}
+
+LPVOID w32_map_view_over(HANDLE mapping, SIZE_T size, LPVOID addr)
+{
+    w32_object *o = obj_from_handle(mapping);
+    void *p;
+
+    /* Past the end of the section mmap still succeeds, and the first touch
+     * there raises SIGBUS. */
+    if (!o || o->kind != K_FILEMAP || !addr || !size || size > o->map_size) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    p = mmap(addr, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, o->fd, 0);
+    if (p == MAP_FAILED) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    view_take(p);       /* the reservation's length, when it starts here */
+    view_register(p, size);
+    return p;
+}
+
+LPVOID w32_alloc_over(LPVOID addr, SIZE_T size, DWORD protect)
+{
+    void *p;
+
+    if (!addr || !size) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    p = mmap(addr, size, prot_from_page(protect), MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (p == MAP_FAILED) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    view_take(p);
+    view_register(p, size);
     return p;
 }
 
