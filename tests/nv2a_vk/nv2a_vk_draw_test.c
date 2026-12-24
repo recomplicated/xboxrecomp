@@ -6570,19 +6570,20 @@ static void click(int x, int y)
  * (R_SCALE), Sharp 2D; antialiasing, edge smoothing (no cut-out edges here);
  * anisotropic filtering and, on a card that can do it, exact depth. Then a line
  * and three below them. Advanced's (ADV()) are aspect, overscan crop, scaling to the
- * window, frame rate, a gap, the performance panel, frame capture, then Defaults. */
+ * window, a gap, the performance panel, then Defaults. */
 #define ROWS    (8 + (nv2a_vk_exact_depth_can() ? 1 : 0))
 #define ROW(n)  (122 + 31 * (n))
 #define AT(n)   (ROW(n) + 15 * (((n) >= 3) + ((n) >= 5) + ((n) >= 7)))
-#define ADV(n)  (ROW(n) + 15 * ((n) >= 4))
+#define ADV(n)  (ROW(n) + 15 * ((n) >= 3))
 #define R_FULLSCREEN 0
 #define R_VSYNC  2
 #define R_SCALE  3
 #define R_SMOOTH 6
 #define A_ASPECT 0
 #define A_OVERSCAN 1
-#define A_PANEL  4
-#define A_DEFAULTS 6                    /* with frame capture off */
+#define A_PANEL  3
+#define A_DEFAULTS 4
+#define F1_FRAMES 215                   /* the developer options' last tab */
 #define APPLY   (AT(ROWS) + 6)
 #define CANCEL  (AT(ROWS + 1) + 6)
 #define DEFAULTS (AT(ROWS + 2) + 6)
@@ -6871,6 +6872,17 @@ static void test_menu(void)
     menu_pictures();
     CHECK(!s_on_input(WM_KEYDOWN, 'W', 0) && !s_on_input(WM_KEYUP, 'W', 0));  /* the title's */
     CHECK(s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(790, 470)));
+    /* Its Frames tab: the frame rate override and frame capture, changed at once. */
+    CHECK(nv2a_pb_flip_interval() == 0 && !nv2a_capture_on());
+    click(F1_FRAMES, 91);
+    click(570, ROW(0));
+    CHECK(nv2a_pb_flip_interval() == 1);
+    click(250, ROW(0));
+    CHECK(nv2a_pb_flip_interval() == 0);
+    click(570, ROW(1) + 15);
+    CHECK(nv2a_capture_on());
+    click(250, ROW(1) + 15);
+    CHECK(!nv2a_capture_on());
     CHECK(s_on_key(VK_F1) && !nv2a_vk_menu_open() && s_input_overlay == 0);
     CHECK(s_on_key(VK_F1) && s_on_key(VK_ESCAPE) && !nv2a_vk_menu_open());
     CHECK(s_on_key(VK_ESCAPE) && nv2a_vk_menu_open() == NV2A_VK_MENU_SETTINGS);

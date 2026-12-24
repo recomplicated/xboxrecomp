@@ -735,8 +735,8 @@ for one run.
   the renderer starts (`nv2a_vk_exact_depth()`); the file and the variable win.
 - **The menus** (`nv2a_vk_menu.cpp`, in a build with `XBOXRECOMP_IMGUI`): the
   settings, Basic and Advanced, with Esc or a pad's Back held for
-  `RECOMP_PAD_MENU_MS`; and the developer options, Glitches, DSP and Rumble, with
-  F1. Esc shuts either, F1 its own. One is open at a time,
+  `RECOMP_PAD_MENU_MS`; and the developer options, Glitches, DSP, Rumble and Frames (the
+  frame rate override and frame capture), with F1. Esc shuts either, F1 its own. One is open at a time,
   drawn in the panel's Dear ImGui context, by the thread that presents. The
   window's thread hands it the messages (`xbox_FramebufferWindowOnInput()`); the
   title sees no key, mouse or pad while the settings are open, and no mouse with the

@@ -415,32 +415,48 @@ void basic(float left)
         ImGui::Text("Compiling shaders, %d of %d: the change follows", done, count);
 }
 
-// Changed at once: the picture's shape, crop, fit and rate; then the panel and frame
-// capture.
+// Changed at once: the picture's shape, crop and fit; then the panel.
 void advanced(float left)
 {
     float wrap = ImGui::GetContentRegionAvail().x, high = 0.0f;
 
     s_help = {};
     for (int which : nv2a_vk_advanced_rows) {
-        bool capture = which == NV2A_VK_SET_CAPTURE_FRAMES || which == NV2A_VK_SET_CAPTURE_EVERY;
-
         if (which == NV2A_VK_SET_PANEL)
             gap();
-        if (which == NV2A_VK_SET_CAPTURE_FRAMES)
-            high = ImMax(high, capture_switch(left, wrap));
-        if (!capture || nv2a_capture_on())
-            setting(which, left, false);
+        setting(which, left, false);
         if (which == nv2a_vk_advanced_rows[0])
             ImGui::SetItemDefaultFocus();       // for the keyboard
         high = ImMax(high, ImGui::CalcTextSize(tip(which), nullptr, false, wrap).y);
     }
-    capture_status();
     ImGui::Separator();
     if (action("Defaults", "This tab's settings as they are with no settings.ini; an environment "
-                           "variable still wins. Frame capture stays."))
+                           "variable still wins."))
         for (int which : nv2a_vk_advanced_rows)
             nv2a_vk_setting_default(which);
+    ImGui::Separator();
+    help_area(high);
+}
+
+// The developer options' Frames tab, changed at once: the frame rate override, which a
+// player could take for a game's own 60 fps mod, and frame capture.
+void frames_tab(float left)
+{
+    const int rows[] = { NV2A_VK_SET_FLIP_INTERVAL, NV2A_VK_SET_CAPTURE_FRAMES,
+                         NV2A_VK_SET_CAPTURE_EVERY };
+    float wrap = ImGui::GetContentRegionAvail().x, high = 0.0f;
+
+    s_help = {};
+    for (int which : rows) {
+        if (which == NV2A_VK_SET_CAPTURE_FRAMES) {
+            gap();
+            high = ImMax(high, capture_switch(left, wrap));
+        }
+        if (which == NV2A_VK_SET_FLIP_INTERVAL || nv2a_capture_on())
+            setting(which, left, false);
+        high = ImMax(high, ImGui::CalcTextSize(tip(which), nullptr, false, wrap).y);
+    }
+    capture_status();
     ImGui::Separator();
     help_area(high);
 }
@@ -576,7 +592,8 @@ void mods_tab(float left)
 
 // The tabs, in the order they are drawn: the settings', then the other menu's. The
 // bumpers go round the settings'; Mods is there only when a mod is on.
-enum { TAB_BASIC, TAB_ADVANCED, TAB_MODS, TAB_GLITCHES, TAB_DSP, TAB_RUMBLE, TABS };
+enum { TAB_BASIC, TAB_ADVANCED, TAB_MODS, TAB_GLITCHES, TAB_DSP, TAB_RUMBLE,
+       TAB_FRAMES, TABS };
 int s_tab;              // the open one
 bool s_back;            // B: shut the menu after this picture
 int s_tab_to = -1;      // a bumper's, until it is open
@@ -662,6 +679,10 @@ void window(int which)
             }
             if (tab("Rumble", TAB_RUMBLE)) {
                 nv2a_vk_rumble_tab();
+                ImGui::EndTabItem();
+            }
+            if (tab("Frames", TAB_FRAMES)) {
+                frames_tab(left);
                 ImGui::EndTabItem();
             }
             ImGui::EndTabBar();

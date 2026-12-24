@@ -241,7 +241,7 @@ static const struct {
       "at 30 fps. Each one after a gap starts with the state again." },
     { "flip_interval", "RECOMP_FLIP_INTERVAL", ENV_RUNTIME, kInterval, kIntervalSays,
       interval_is, interval_set, 0, 0, 0,
-      "Frame rate",
+      "Frame rate override",
       "Each frame is shown for this many screen refreshes, whatever the game asks the "
       "console for: 60 fps runs a game that asks for 30 at up to 60, 30 fps one that asks "
       "for 60 at up to 30. A game that times itself by counting frames then runs fast or "
@@ -311,8 +311,7 @@ const int nv2a_vk_basic_rows[NV2A_VK_BASIC_ROWS] = {
     NV2A_VK_SET_ANISO, NV2A_VK_SET_EXACT_DEPTH };
 
 const int nv2a_vk_advanced_rows[NV2A_VK_ADVANCED_ROWS] = {
-    NV2A_VK_SET_ASPECT, NV2A_VK_SET_OVERSCAN, NV2A_VK_SET_FILTER, NV2A_VK_SET_FLIP_INTERVAL,
-    NV2A_VK_SET_PANEL, NV2A_VK_SET_CAPTURE_FRAMES, NV2A_VK_SET_CAPTURE_EVERY };
+    NV2A_VK_SET_ASPECT, NV2A_VK_SET_OVERSCAN, NV2A_VK_SET_FILTER, NV2A_VK_SET_PANEL };
 
 int nv2a_vk_basic_group_starts(int which) { return valid(which) && k[which].group; }
 

@@ -1,7 +1,7 @@
 /*
  * The settings (nv2a_vk_settings.h) as a menu over the picture: Esc, or Back held
  * on a pad (../input/pad_hold.h). F1 opens the other one, the developer options
- * (the Glitches, DSP and Rumble tabs). While the
+ * (the Glitches, DSP, Rumble and Frames tabs). While the
  * settings are open the keyboard, the mouse and the pads are theirs; the other has
  * the mouse only, so that the game can be played beside it. Built
  * with XBOXRECOMP_IMGUI, and drawn where the performance panel is.
