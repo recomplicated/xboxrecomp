@@ -2,7 +2,8 @@
  * What a player can choose, kept in settings.ini's [video] (platform/xr_settings.h:
  * RECOMP_SETTINGS=<path>, or 0 for none). A setting's environment variable wins
  * over the file; what is chosen while the title runs wins over both, and is
- * saved. Any thread.
+ * saved, but for the developer options (F1): the flip interval and what a frame
+ * capture covers. Any thread.
  */
 #ifndef NV2A_VK_SETTINGS_H
 #define NV2A_VK_SETTINGS_H

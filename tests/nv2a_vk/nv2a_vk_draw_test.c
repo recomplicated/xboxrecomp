@@ -6098,6 +6098,22 @@ static void test_settings(void)
                  "scale=fit\nantialiasing=msaa4\nalpha_test_aa=soft\nanisotropy=16\n"
                  "aspect=16:9\nwidescreen=off\nfilter=point\nvsync=fifo\nfullscreen=off\n"));
 
+    /* The developer options are not kept; what an older version wrote is not read,
+     * and goes with the next setting that is saved. */
+    ini_write("scale=3\ncapture_frames=30\ncapture_every=10\nflip_interval=1\n");
+    nv2a_vk_settings_load_from(s_ini);
+    CHECK(nv2a_pb_flip_interval() == 0 && nv2a_capture_frames() == 1 && nv2a_capture_every() == 1);
+    nv2a_vk_setting_choose(NV2A_VK_SET_FLIP_INTERVAL, 1);
+    nv2a_vk_setting_choose(NV2A_VK_SET_CAPTURE_FRAMES, 1);
+    nv2a_vk_setting_choose(NV2A_VK_SET_CAPTURE_EVERY, 1);
+    CHECK(nv2a_pb_flip_interval() == 1 && nv2a_capture_frames() == 10 && nv2a_capture_every() == 2);
+    nv2a_vk_setting_choose(NV2A_VK_SET_SCALE, 2);
+    CHECK(ini_is("scale=2\n"));
+    nv2a_vk_setting_default(NV2A_VK_SET_FLIP_INTERVAL);
+    nv2a_vk_setting_default(NV2A_VK_SET_CAPTURE_FRAMES);
+    nv2a_vk_setting_default(NV2A_VK_SET_CAPTURE_EVERY);
+    CHECK(nv2a_pb_flip_interval() == 0 && nv2a_capture_frames() == 1 && nv2a_capture_every() == 1);
+
     /* The environment wins, and is not written. */
 #if defined(_WIN32)
     _putenv_s("RECOMP_NV2A_VK_SCALE", "2");

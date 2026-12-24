@@ -245,7 +245,7 @@ static const struct {
       "Each frame is shown for this many screen refreshes, whatever the game asks the "
       "console for: 60 fps runs a game that asks for 30 at up to 60, 30 fps one that asks "
       "for 60 at up to 30. A game that times itself by counting frames then runs fast or "
-      "slow." },
+      "slow.\nNot kept for the next start." },
     { "exact_depth", "RECOMP_NV2A_VK_EXACT_DEPTH", ENV_HERE, kOff, kOffSays, exact_depth_is,
       exact_depth_set, 0, 0, 0,
       "Exact depth",
@@ -285,6 +285,14 @@ static int s_started;
 
 /* As s_saved; 0: what is built in. */
 static int player(int which) { return k[which].player; }
+
+/* A developer option (F1) lasts until the title ends: it is not written, and one an
+ * older version wrote is not read, and goes at the next change that is saved. */
+static int kept(int which)
+{
+    return which != NV2A_VK_SET_FLIP_INTERVAL && which != NV2A_VK_SET_CAPTURE_FRAMES
+        && which != NV2A_VK_SET_CAPTURE_EVERY;
+}
 
 static int valid(int which) { return which >= 0 && which < NV2A_VK_SETTINGS; }
 
@@ -389,6 +397,8 @@ static void save(void)
 
 static void keep(int which, int value)
 {
+    if (!kept(which))
+        return;
     AcquireSRWLockExclusive(&s_lock);
     if (s_saved[which] != value + 1) {
         s_saved[which] = value + 1;
@@ -436,13 +446,15 @@ int nv2a_vk_setting_default_is(int which)
 static void apply(void)
 {
     char value[64];
-    int i, v, kept = nv2a_vk_settings_kept(), has = xr_settings_has(SECTION);
+    int i, v, file = nv2a_vk_settings_kept(), has = xr_settings_has(SECTION);
 
     AcquireSRWLockExclusive(&s_lock);
     memset(s_saved, 0, sizeof s_saved);
     s_wide = 1;                         /* widescreen unless chosen off */
-    for (i = 0; kept && i < NV2A_VK_SETTINGS; i++)
-        if (!has)
+    for (i = 0; file && i < NV2A_VK_SETTINGS; i++)
+        if (!kept(i))
+            continue;
+        else if (!has)
             s_saved[i] = player(i);
         else if (xr_setting_get(SECTION, k[i].name, value, sizeof value))
             for (v = 0; k[i].values[v]; v++)
