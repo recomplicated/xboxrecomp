@@ -66,6 +66,7 @@ extern "C" {
 #define PAGE_EXECUTE           0x10u
 #define PAGE_EXECUTE_READ      0x20u
 #define PAGE_EXECUTE_READWRITE 0x40u
+#define PAGE_GUARD             0x100u
 
 /* Code-page ids accepted by MultiByteToWideChar (only UTF8/ACP are honoured) */
 #define CP_ACP    0u
@@ -92,6 +93,7 @@ LONG InterlockedExchangeAdd(volatile LONG *Addend, LONG Value);
 LONG InterlockedAnd(volatile LONG *Destination, LONG Value);
 LONG InterlockedOr(volatile LONG *Destination, LONG Value);
 LONG InterlockedCompareExchange(volatile LONG *Dest, LONG Exchange, LONG Comparand);
+LONGLONG InterlockedExchange64(volatile LONGLONG *Target, LONGLONG Value);
 LONGLONG InterlockedCompareExchange64(volatile LONGLONG *Dest, LONGLONG Exchange, LONGLONG Comparand);
 PVOID InterlockedCompareExchangePointer(PVOID volatile *Dest, PVOID Exchange, PVOID Comparand);
 
@@ -155,6 +157,7 @@ LONG   w32_MutantCount(HANDLE h);   /* NT's mutant count; no Win32 call has it *
 /* ---- Waiting ---------------------------------------------------------- */
 DWORD WaitForSingleObject(HANDLE h, DWORD ms);
 DWORD WaitForSingleObjectEx(HANDLE h, DWORD ms, BOOL alertable);
+DWORD SignalObjectAndWait(HANDLE toSignal, HANDLE toWait, DWORD ms, BOOL alertable);
 DWORD WaitForMultipleObjects(DWORD count, const HANDLE *handles, BOOL waitAll, DWORD ms);
 DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
                                DWORD ms, BOOL alertable);
@@ -338,6 +341,7 @@ int   MessageBoxA(HWND hwnd, LPCSTR text, LPCSTR caption, UINT type);
 #define VK_F3        0x72
 #define VK_F4        0x73
 #define VK_F5        0x74
+#define VK_F8        0x77
 #define VK_F12       0x7B
 #define VK_OEM_PLUS  0xBB
 #define VK_OEM_COMMA 0xBC
@@ -535,6 +539,14 @@ LPVOID MapViewOfFile(HANDLE mapping, DWORD access,
                      DWORD offHigh, DWORD offLow, SIZE_T count);
 LPVOID MapViewOfFileEx(HANDLE mapping, DWORD access,
                        DWORD offHigh, DWORD offLow, SIZE_T count, LPVOID baseAddr);
+/* A spinning thread tells its core so. */
+#if defined(__aarch64__)
+#define YieldProcessor() __asm__ __volatile__("isb")   /* `yield` is a no-op on most cores */
+#elif defined(__x86_64__) || defined(__i386__)
+#define YieldProcessor() __builtin_ia32_pause()
+#else
+#define YieldProcessor() ((void)0)
+#endif
 BOOL   UnmapViewOfFile(LPCVOID baseAddr);
 #define CreateFileMapping CreateFileMappingA
 

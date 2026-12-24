@@ -74,6 +74,11 @@ LONGLONG InterlockedCompareExchange64(volatile LONGLONG *p, LONGLONG xchg, LONGL
     return cmp;
 }
 
+LONGLONG InterlockedExchange64(volatile LONGLONG *p, LONGLONG v)
+{
+    return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST);
+}
+
 PVOID InterlockedCompareExchangePointer(PVOID volatile *p, PVOID xchg, PVOID cmp)
 {
     __atomic_compare_exchange_n(p, &cmp, xchg, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
@@ -1018,6 +1023,23 @@ BOOL ReleaseMutex(HANDLE h)
     }
     pthread_mutex_unlock(&o->lock);
     return TRUE;
+}
+
+/* The signal, then the wait: in Windows no other thread comes between them. */
+DWORD SignalObjectAndWait(HANDLE toSignal, HANDLE toWait, DWORD ms, BOOL alertable)
+{
+    w32_object *o = obj_from_handle(toSignal);
+    BOOL ok = FALSE;
+
+    if (o && o->kind == K_EVENT)
+        ok = SetEvent(toSignal);
+    else if (o && o->kind == K_SEM)
+        ok = ReleaseSemaphore(toSignal, 1, NULL);
+    else if (o && o->kind == K_MUTEX)
+        ok = ReleaseMutex(toSignal);
+    else
+        SetLastError(ERROR_INVALID_HANDLE);
+    return ok ? WaitForSingleObjectEx(toWait, ms, alertable) : WAIT_FAILED;
 }
 
 /* ===================================================================== */
