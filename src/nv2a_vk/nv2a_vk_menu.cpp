@@ -187,6 +187,30 @@ int stepper(const char *name, bool marked, float left, const char *value, bool l
     return by;
 }
 
+// Why a setting can do nothing here, or null.
+const char *unsupported(int which)
+{
+    if (which == NV2A_VK_SET_EXACT_DEPTH && !nv2a_vk_exact_depth_can())
+        return "Not supported by this graphics card or its driver.";
+    return nullptr;
+}
+
+// Its row, gray: it can be gone to, for why, and not changed.
+void setting_unsupported(int which, float left)
+{
+    bool round;
+
+    ImGui::PushID(which);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    const ImGuiCol bars[] = { ImGuiCol_Header, ImGuiCol_HeaderHovered, ImGuiCol_HeaderActive };
+    for (ImGuiCol c : bars)
+        ImGui::PushStyleColor(c, ImVec4(0.25f, 0.25f, 0.25f, 1.0f));     // selected: readable
+    stepper(nv2a_vk_setting_label(which), false, left, "Not supported", false, false, &round);
+    ImGui::PopStyleColor(4);
+    help_is(unsupported(which), nullptr);
+    ImGui::PopID();
+}
+
 // A setting's row. On Basic (drafted) a change waits for Apply, elsewhere it is made
 // at once.
 void setting(int which, float left, bool drafted = true)
@@ -356,11 +380,15 @@ void basic(float left)
 
     s_help = {};
     for (int which : kDrafted) {
-        if ((which == NV2A_VK_SET_ALPHA_TEST_AA && !alpha_test_aa_used())
-            || (which == NV2A_VK_SET_EXACT_DEPTH && !nv2a_vk_exact_depth_can()))
+        if (which == NV2A_VK_SET_ALPHA_TEST_AA && !alpha_test_aa_used())
             continue;
         if (which != kDrafted[0] && nv2a_vk_basic_group_starts(which))
             gap();
+        if (const char *why = unsupported(which)) {
+            setting_unsupported(which, left);
+            high = ImMax(high, ImGui::CalcTextSize(why, nullptr, false, wrap).y);
+            continue;
+        }
         setting(which, left);
         if (which == kDrafted[0])
             ImGui::SetItemDefaultFocus();       // for the keyboard

@@ -719,10 +719,12 @@ for one run.
 - **Anisotropy** is the title's, or at least the chosen one for a texture with
   mip levels, linear in and between texels, whose levels the title does not
   clamp to the first. What is nearest (text, pixel art, depths) stays so.
-- **Exact depth** (`exact_depth`, on by default where the card can) draws triangles with their own
+- **Exact depth** (`exact_depth`, on by default where the card can, and gray in the
+  menu where not) draws triangles with their own
   shaders: the vertex program in double, its depth passed to the fragment shader as
   two floats per corner and interpolated there from the corners' differences
-  (fragment shader barycentrics, float-float sums), written as `gl_FragDepth`.
+  (fragment shader barycentrics, or on an AMD driver without them, as Mesa's on an RX 480,
+  `VK_AMD_shader_explicit_vertex_parameter`; float-float sums), written as `gl_FragDepth`.
   Surfaces one to four steps of a 24-bit depth buffer apart otherwise swap where
   the GPU interpolates in float. A polygon offset is added there as a console
   adds it (measured on one): the factor times the larger of the depth's slopes
