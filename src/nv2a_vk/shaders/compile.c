@@ -167,6 +167,17 @@ int main(int argc, char **argv)
         "#define EXACT_DEPTH\n#define EACH\n");
     one(out, argv[1], "batch.frag", "nv2a_vk_x_each_depth_frag_spv", GLSLANG_STAGE_FRAGMENT,
         "#define EXACT_DEPTH\n#define EACH\n#define DEPTH_REPLACE\n");
+    /* With AMD's own way to the corners, for its drivers without the standard one. */
+    one(out, argv[1], "batch.frag", "nv2a_vk_amd_x_frag_spv", GLSLANG_STAGE_FRAGMENT,
+        "#define EXACT_DEPTH\n#define AMD_CORNERS\n");
+    one(out, argv[1], "batch.frag", "nv2a_vk_amd_x_depth_frag_spv", GLSLANG_STAGE_FRAGMENT,
+        "#define EXACT_DEPTH\n#define AMD_CORNERS\n#define DEPTH_REPLACE\n");
+    one(out, argv[1], "batch.frag", "nv2a_vk_amd_x_cutout_frag_spv", GLSLANG_STAGE_FRAGMENT,
+        "#define EXACT_DEPTH\n#define AMD_CORNERS\n#define CUTOUT\n");
+    one(out, argv[1], "batch.frag", "nv2a_vk_amd_x_each_frag_spv", GLSLANG_STAGE_FRAGMENT,
+        "#define EXACT_DEPTH\n#define AMD_CORNERS\n#define EACH\n");
+    one(out, argv[1], "batch.frag", "nv2a_vk_amd_x_each_depth_frag_spv", GLSLANG_STAGE_FRAGMENT,
+        "#define EXACT_DEPTH\n#define AMD_CORNERS\n#define EACH\n#define DEPTH_REPLACE\n");
     one(out, argv[1], "rearrange.vert", "nv2a_vk_rearrange_vert_spv", GLSLANG_STAGE_VERTEX, "");
     one(out, argv[1], "place.frag", "nv2a_vk_place_frag_spv", GLSLANG_STAGE_FRAGMENT, "");
     one(out, argv[1], "depths.frag", "nv2a_vk_depths_frag_spv", GLSLANG_STAGE_FRAGMENT, "");

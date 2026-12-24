@@ -2265,6 +2265,62 @@ static int offset_wins(float behind, float factor, float units)
     return pixel(20, 4) == green && pixel(40, 4) == green;
 }
 
+/* Each corner's own depth goes to that corner: a slope both ways, no two corners
+ * alike, against a flat plane that cuts it, and then one or two steps from itself. */
+static void test_exact_depth_corners(void)
+{
+    static const float x[4] = { 0, W, W, 0 }, y[4] = { 0, 0, 8, 8 };
+    const uint32_t red = 0xFFFF0000u, green = 0xFF00FF00u;
+    unsigned px, py, i, steps, wrong = 0, seen[2] = { 0, 0 };
+
+    if (!nv2a_vk_exact_depth_can()) {
+        printf("no exact depth on this card\n");
+        return;
+    }
+    nv2a_vk_exact_depth(1);
+    method(0x030C, 1);
+    method(0x035C, 1);
+    clear(0xFF000000u);
+    method(0x0354, 0x203);                       /* less or equal */
+    diffuse(red);
+    for (i = 0; i < 4; i++) {
+        corner(i, x[i], y[i]);
+        put_float(POS_AT + 16 * i + 8, 5000.0f);
+    }
+    drawn_as(8, 4);
+    diffuse(green);
+    for (i = 0; i < 4; i++) {
+        corner(i, x[i], y[i]);
+        put_float(POS_AT + 16 * i + 8, 1003.0f + 100.0f * x[i] + 300.0f * y[i]);
+    }
+    drawn_as(8, 4);
+    flip();
+    for (py = 0; py < 8; py++)
+        for (px = 0; px < W; px++) {
+            int nearer = 1003.0f + 100.0f * (px + 0.5f) + 300.0f * (py + 0.5f) < 5000.0f;
+
+            seen[nearer]++;
+            wrong += pixel(px, py) != (nearer ? green : red);
+        }
+    CHECK(seen[0] > 20 && seen[1] > 20);
+    CHECK(wrong == 0);
+    for (steps = 1; steps <= 2; steps++) {       /* the farther one last: nothing of it shows */
+        clear(0xFF000000u);
+        method(0x0354, 0x203);
+        depth_plane(8000000.0f, red);
+        depth_plane(8000000.0f + (float)steps, green);
+        flip();
+        for (wrong = 0, py = 0; py < 8; py++)
+            for (px = 0; px < W; px++)
+                wrong += pixel(px, py) != red;
+        CHECK(wrong == 0);
+    }
+    method(0x030C, 0);
+    method(0x035C, 0);
+    method(0x0354, 0x207);
+    nv2a_vk_exact_depth(0);
+}
+
 /* Exact depth adds a polygon offset as the console does: factor times the
  * depth's largest slope across a pixel, plus units, in steps of the depth. */
 static void test_exact_depth_offset(void)
@@ -5796,6 +5852,7 @@ static void test_all(void)
     RUN(test_fixed_states);
     RUN(test_fog);
     RUN(test_exact_depth_offset);
+    RUN(test_exact_depth_corners);
     RUN(test_vertex_sources);
     RUN(test_vertex_paths);
     RUN(test_program_corners);

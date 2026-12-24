@@ -16,7 +16,11 @@
 #extension GL_EXT_demote_to_helper_invocation : require
 #extension GL_EXT_samplerless_texture_functions : require
 #ifdef EXACT_DEPTH
+#ifdef AMD_CORNERS      // a driver without the other: Mesa's before RDNA 2
+#extension GL_AMD_shader_explicit_vertex_parameter : require
+#else
 #extension GL_EXT_fragment_shader_barycentric : require
+#endif
 #endif
 #include "draw.glsl"
 #include "state.glsl"
@@ -48,10 +52,25 @@ layout(location = 12) flat in vec4 flat_b1;
 #ifdef EXACT_DEPTH
 // Each corner's depth in the title's units as (hi, lo), and the scale to 0..1
 // (vertex.glsl); 0: the GPU's depth.
+#ifdef AMD_CORNERS
+layout(location = 13) __explicitInterpAMD in float i_zv;
+layout(location = 14) flat in float zscale;
+layout(location = 15) __explicitInterpAMD in float i_zlo;
+layout(location = 16) __explicitInterpAMD in float i_znear;
+#define CORNERS(of) float[3](interpolateAtVertexAMD(of, 0u), interpolateAtVertexAMD(of, 1u), \
+                             interpolateAtVertexAMD(of, 2u))
+#ifdef EACH         // the first corner's share is not used
+#define SHARES vec3(0.0, gl_BaryCoordNoPerspSampleAMD)
+#else
+#define SHARES vec3(0.0, gl_BaryCoordNoPerspAMD)
+#endif
+#else
+#define SHARES gl_BaryCoordNoPerspEXT
 layout(location = 13) pervertexEXT in float zv[3];
 layout(location = 14) flat in float zscale;
 layout(location = 15) pervertexEXT in float zlo[3];
 layout(location = 16) pervertexEXT in float znear[3];   // all 1: the exact depth
+#endif
 #endif
 
 layout(location = 0) out vec4 color;
@@ -659,9 +678,12 @@ void main()
     // From the corners' own depths, only the differences interpolated, rounded
     // once at the end. Only where every corner is near the screen (vertex.glsl).
     // The barycentrics' slopes outside the branch, where every pixel has them.
-    vec4 slopes = vec4(dFdx(gl_BaryCoordNoPerspEXT.yz), dFdy(gl_BaryCoordNoPerspEXT.yz));
+#ifdef AMD_CORNERS
+    float zv[3] = CORNERS(i_zv), zlo[3] = CORNERS(i_zlo), znear[3] = CORNERS(i_znear);
+#endif
+    vec4 slopes = vec4(dFdx(SHARES.yz), dFdy(SHARES.yz));
     if (zscale > 0.0 && znear[0] > 0.0 && znear[1] > 0.0 && znear[2] > 0.0) {
-        precise vec3 b = gl_BaryCoordNoPerspEXT;
+        precise vec3 b = SHARES;
         precise vec2 z0 = vec2(zv[0], zlo[0]), z1 = vec2(zv[1], zlo[1]), z2 = vec2(zv[2], zlo[2]);
         precise vec2 d1 = ff_add(z1, -z0), d2 = ff_add(z2, -z0);
         precise vec2 zz = ff_add(z0, ff_add(ff_mul(d1, b.y), ff_mul(d2, b.z)));

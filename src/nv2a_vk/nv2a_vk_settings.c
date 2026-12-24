@@ -251,7 +251,8 @@ static const struct {
       "Exact depth",
       "Works out depth in double precision, for surfaces so close together that the "
       "graphics card's own precision makes them flicker through each other. Costs GPU time."
-      "\nOnly on cards with double precision and fragment shader barycentrics." },
+      "\nOnly on cards, and drivers, with double precision and fragment shader barycentrics."
+      " Without them this changes nothing." },
     { "sharp_2d", "RECOMP_NV2A_VK_SHARP_2D", ENV_HERE, kOff, kOffSays, sharp_2d_is, sharp_2d_set,
       0, 0, 0,
       "Sharp 2D",

@@ -73,7 +73,8 @@ int main(int argc, char **argv)
         SHADER(frag), SHADER(depth_frag), SHADER(cutout_frag), SHADER(each_frag),
         SHADER(each_depth_frag), SHADER(x_frag), SHADER(x_depth_frag), SHADER(x_cutout_frag),
         SHADER(x_each_frag), SHADER(x_each_depth_frag), SHADER(own_fixed),
-        SHADER(w_own_fixed), SHADER(x_own_fixed) };
+        SHADER(w_own_fixed), SHADER(x_own_fixed), SHADER(amd_x_frag), SHADER(amd_x_depth_frag),
+        SHADER(amd_x_cutout_frag), SHADER(amd_x_each_frag), SHADER(amd_x_each_depth_frag) };
     uint32_t constants[52], i, j, failed = 0;
 
     for (i = 0; i < sizeof shaders / sizeof *shaders; i++) {

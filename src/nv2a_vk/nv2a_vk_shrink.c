@@ -1007,6 +1007,20 @@ static const Value *of_image(S *s, const uint32_t *w, uint32_t literal)
     return given(s, w[1], o->w[2]);
 }
 
+/* An instruction of a set other than GLSL.std.450, as it is. */
+static const Value *other_set(S *s, const uint32_t *w)
+{
+    uint32_t n = w[0] >> 16, i;
+    Out *o = out(s, OP_EXT_INST, n);
+
+    o->w[1] = w[1];
+    o->w[3] = w[3];
+    o->w[4] = w[4];
+    for (i = 5; i < n; i++)
+        o->w[i] = id_of(s, of_id(s, w[i]));
+    return given(s, w[1], give(s, o, 0));
+}
+
 static const Value *one(S *s, const uint32_t *w)
 {
     uint32_t op = op_of(w), n = w[0] >> 16, i, first = op == OP_EXT_INST ? 5 : 3;
@@ -1037,12 +1051,16 @@ static const Value *one(S *s, const uint32_t *w)
         return of_image(s, w, 0);
     case OP_SAMPLE_IMPLICIT: case OP_SAMPLE_EXPLICIT: case OP_FETCH: return of_image(s, w, 5);
     case OP_GATHER: return of_image(s, w, 6);
+    case OP_EXT_INST:
+        if (w[3] != s->glsl)            /* AMD's, of an input's corner: no more known here */
+            return other_set(s, w);
+        break;
     default:
         break;
     }
     if (!(op == OP_EXT_INST || (op >= OP_F_TO_U && op <= OP_DOT && op != 116 && op != 117)
           || (op >= 154 && op <= OP_BIT_FIELD_U) || (op >= OP_DPDX && op <= OP_FWIDTH_COARSE))
-        || n - first > 8 || (op == OP_EXT_INST && w[3] != s->glsl))
+        || n - first > 8)
         fail(s);
     for (i = first; i < n; i++)
         a[i - first] = of_id(s, w[i]);
@@ -1162,8 +1180,11 @@ static void read_source(S *s, uint32_t *w, const uint32_t *constants, uint32_t c
             s->main = d[2];
         else if (op == OP_DECORATE && d[2] == DECORATION_NO_CONTRACTION && d[1] < s->bound)
             s->exact[d[1]] = 1;
-        else if (op == OP_EXT_INST_IMPORT)
-            s->glsl = id = d[1];
+        else if (op == OP_EXT_INST_IMPORT) {
+            id = d[1];
+            if (!strcmp((const char *)&d[2], "GLSL.std.450"))
+                s->glsl = id;
+        }
         else if (op >= OP_TYPE_VOID && op <= OP_TYPE_FUNCTION)
             id = d[1];
         else if (op == OP_LABEL)

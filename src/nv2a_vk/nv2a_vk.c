@@ -213,7 +213,8 @@ static struct {
     VkShaderModule rearrange_vert, place_frag, depths_frag;
     VkShaderModule zeta_frag;           /* with stencils, if has_stencil_export */
     int has_stencil_export;
-    int has_exact_depth;                /* the card can (double, barycentrics) */
+    int has_exact_depth;                /* the card can (double, the triangle's corners) */
+    int amd_corners;                    /* and AMD's extension is the way to those */
     int textures_via_ram;
     uint32_t scale;                     /* what is drawn is larger than the title's:
                                          * images by this, all other sizes not */
@@ -5325,7 +5326,7 @@ static uint64_t depth_key(const Nv2aRawBatch *b, uint32_t topo, const uint32_t f
     uint64_t key = z->replace ? KEY_DEPTH_REPLACE : 0;
 
     if (as->q.exact && !g.has_exact_depth)
-        say_once(21, "the card has no double or barycentrics: no exact depth", 0);
+        say_once(21, "the driver has no double or barycentrics: no exact depth", 0);
     if (z->reciprocal)
         return key | KEY_RECIPROCAL;
     /* Vulkan's depth bias is lost with the depth the fragment shader writes, so
@@ -6709,7 +6710,7 @@ typedef struct {
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT blend;
 } Features;
 
-typedef struct { int border, smooth_lines, parts, stencil_export, exact; } Extras;
+typedef struct { int border, smooth_lines, parts, stencil_export, exact, amd_corners; } Extras;
 
 static void features_chain(Features *x)
 {
@@ -6760,8 +6761,10 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
     have.blend.pNext = have.v13.pNext;
     have.v13.pNext = &have.blend;
     vkGetPhysicalDeviceFeatures2(phys, &have.f);
-    extra->exact = extra->exact && have.bary.fragmentShaderBarycentric
-                 && have.f.features.shaderFloat64;
+    extra->exact = extra->exact && have.bary.fragmentShaderBarycentric;
+    extra->amd_corners = !extra->exact
+        && has_extension(phys, VK_AMD_SHADER_EXPLICIT_VERTEX_PARAMETER_EXTENSION_NAME);
+    extra->exact = (extra->exact || extra->amd_corners) && have.f.features.shaderFloat64;
     extra->parts = extra->parts && have.parts.graphicsPipelineLibrary;
     extra->border = extra->border && have.border.customBorderColors
                   && have.border.customBorderColorWithoutFormat;
@@ -6812,8 +6815,9 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
         want->parts.pNext = want->v13.pNext;
         want->v13.pNext = &want->parts;
     }
-    if (extra->exact) {
+    if (extra->exact)
         want->f.features.shaderFloat64 = VK_TRUE;
+    if (extra->exact && !extra->amd_corners) {
         want->bary.fragmentShaderBarycentric = VK_TRUE;
         want->bary.pNext = want->v13.pNext;
         want->v13.pNext = &want->bary;
@@ -6887,7 +6891,8 @@ static int create_device(void)
     if (extra.stencil_export)
         ext[exts++] = VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME;
     if (extra.exact)
-        ext[exts++] = VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME;
+        ext[exts++] = extra.amd_corners ? VK_AMD_SHADER_EXPLICIT_VERTEX_PARAMETER_EXTENSION_NAME
+                                        : VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME;
     ext[exts++] = VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME;
     more =nv2a_vk_present_device_extensions(&n);
     for (i = 0; i < n; i++)
@@ -6917,6 +6922,7 @@ static int create_device(void)
     g.has_logic_ops = chosen.f.features.logicOp;
     g.has_sample_shading = chosen.f.features.sampleRateShading;
     g.has_exact_depth = extra.exact;
+    g.amd_corners = extra.amd_corners;
     g.has_wide_lines = chosen.f.features.wideLines != 0;
     g.has_fill_modes = chosen.f.features.fillModeNonSolid != 0;
     g.has_aniso = chosen.f.features.samplerAnisotropy != 0;
@@ -7051,6 +7057,20 @@ static int create_descriptors(void)
     return 1;
 }
 
+/* batch.frag with the exact depth, the way the driver gives it the corners. */
+static const Nv2aVkCode *exact_code(void)
+{
+#define CODE(name) { VK_NULL_HANDLE, nv2a_vk_##name##_spv, sizeof nv2a_vk_##name##_spv / 4 }
+    static const Nv2aVkCode standard[5] = { CODE(x_frag), CODE(x_depth_frag), CODE(x_cutout_frag),
+                                            CODE(x_each_frag), CODE(x_each_depth_frag) };
+    static const Nv2aVkCode amd[5] = { CODE(amd_x_frag), CODE(amd_x_depth_frag),
+                                       CODE(amd_x_cutout_frag), CODE(amd_x_each_frag),
+                                       CODE(amd_x_each_depth_frag) };
+#undef CODE
+
+    return g.amd_corners ? amd : standard;
+}
+
 static int create_shaders(void)
 {
     VkShaderModuleCreateInfo ci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
@@ -7102,24 +7122,26 @@ static int create_shaders(void)
             return 0;
     }
     if (g.has_exact_depth) {
-        static const struct { const uint32_t *code; size_t size; VkShaderModule *to; } x[] = {
-            { nv2a_vk_x_vert_spv, sizeof nv2a_vk_x_vert_spv, &g.sh.x_vert },
-            { nv2a_vk_x_prog_spv, sizeof nv2a_vk_x_prog_spv, &g.sh.x_prog },
-            { nv2a_vk_x_fixed_spv, sizeof nv2a_vk_x_fixed_spv, &g.sh.x_fixed },
-            { nv2a_vk_x_frag_spv, sizeof nv2a_vk_x_frag_spv, &g.sh.x_frag },
-            { nv2a_vk_x_depth_frag_spv, sizeof nv2a_vk_x_depth_frag_spv, &g.sh.x_depth_frag },
-            { nv2a_vk_x_cutout_frag_spv, sizeof nv2a_vk_x_cutout_frag_spv, &g.sh.x_cutout_frag },
-            { nv2a_vk_x_each_frag_spv, sizeof nv2a_vk_x_each_frag_spv, &g.sh.x_each_frag },
-            { nv2a_vk_x_each_depth_frag_spv, sizeof nv2a_vk_x_each_depth_frag_spv,
-              &g.sh.x_each_depth_frag } };
+        const Nv2aVkCode *x = exact_code();
+        VkShaderModule *to[] = { &g.sh.x_frag, &g.sh.x_depth_frag, &g.sh.x_cutout_frag,
+                                 &g.sh.x_each_frag, &g.sh.x_each_depth_frag };
+        static const struct { const uint32_t *code; size_t size; } v[] = {
+            { nv2a_vk_x_vert_spv, sizeof nv2a_vk_x_vert_spv },
+            { nv2a_vk_x_prog_spv, sizeof nv2a_vk_x_prog_spv },
+            { nv2a_vk_x_fixed_spv, sizeof nv2a_vk_x_fixed_spv } };
+        VkShaderModule *vto[] = { &g.sh.x_vert, &g.sh.x_prog, &g.sh.x_fixed };
         size_t j;
 
-        for (j = 0; j < sizeof x / sizeof *x; j++) {
-            if (x[j].to == &g.sh.x_each_frag && !g.has_sample_shading)
-                break;                          /* and the last */
-            ci.codeSize = x[j].size;
-            ci.pCode = x[j].code;
-            if (vkCreateShaderModule(g.dev, &ci, NULL, x[j].to) != VK_SUCCESS)
+        for (j = 0; j < 3; j++) {
+            ci.codeSize = v[j].size;
+            ci.pCode = v[j].code;
+            if (vkCreateShaderModule(g.dev, &ci, NULL, vto[j]) != VK_SUCCESS)
+                return 0;
+        }
+        for (j = 0; j < (g.has_sample_shading ? 5u : 3u); j++) {
+            ci.codeSize = x[j].n * sizeof *x[j].words;
+            ci.pCode = x[j].words;
+            if (vkCreateShaderModule(g.dev, &ci, NULL, to[j]) != VK_SUCCESS)
                 return 0;
         }
     }
@@ -7212,10 +7234,15 @@ static void pipelines_start(void)
 #define CODE(name) { g.sh.name, nv2a_vk_##name##_spv, sizeof nv2a_vk_##name##_spv / 4 }
         const Nv2aVkCode code[] = {
             CODE(frag), CODE(depth_frag), CODE(cutout_frag), CODE(each_frag),
-            CODE(each_depth_frag), CODE(x_frag), CODE(x_depth_frag), CODE(x_cutout_frag),
-            CODE(x_each_frag), CODE(x_each_depth_frag) };
+            CODE(each_depth_frag) };
+        const VkShaderModule exact[5] = { g.sh.x_frag, g.sh.x_depth_frag, g.sh.x_cutout_frag,
+                                          g.sh.x_each_frag, g.sh.x_each_depth_frag };
 #undef CODE
         memcpy(card.code, code, sizeof code);
+        for (i = 0; i < 5; i++) {
+            card.code[5 + i] = exact_code()[i];
+            card.code[5 + i].module = exact[i];
+        }
 #define CODE(name) { VK_NULL_HANDLE, nv2a_vk_##name##_spv, sizeof nv2a_vk_##name##_spv / 4 }
         card.own_fixed = (Nv2aVkCode)CODE(own_fixed);
         card.w_own_fixed = (Nv2aVkCode)CODE(w_own_fixed);
