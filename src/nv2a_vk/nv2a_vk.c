@@ -753,6 +753,71 @@ static void count_begin(void)
     g.counting = 1;
 }
 
+/* ---- the passes of a frame ----------------------------------------------- */
+
+/* RECOMP_NV2A_VK_PASSES=<n>: every nth frame, each pass's GPU time, what it drew
+ * into, its draws and the line that ended it. That frame waits for the GPU. */
+#define PASS_MARKS 1024
+static struct {
+    VkQueryPool pool;
+    int every, now;
+    uint32_t n;
+    struct { const char *what; uint32_t w, h, draws, va, zeta_va; int line; } m[PASS_MARKS];
+} s_passes;
+
+static void passes_begin(void)              /* a frame's first recording */
+{
+    static int asked;
+    const char *e = asked ? NULL : getenv("RECOMP_NV2A_VK_PASSES");
+    VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+
+    asked = 1;
+    if (e && atoi(e) > 0) {
+        qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        qi.queryCount = PASS_MARKS;
+        if (vkCreateQueryPool(g.dev, &qi, NULL, &s_passes.pool) == VK_SUCCESS)
+            s_passes.every = atoi(e);
+    }
+    s_passes.now = s_passes.every && g.frame % s_passes.every == s_passes.every - 1;
+    s_passes.n = 0;
+    if (s_passes.now)
+        vkCmdResetQueryPool(g.up, s_passes.pool, 0, PASS_MARKS);
+}
+
+/* From here on, `what`; what came before is done. */
+static void pass_mark(const char *what, uint32_t w, uint32_t h, uint32_t va, uint32_t zeta_va)
+{
+    if (!s_passes.now || s_passes.n == PASS_MARKS)
+        return;
+    memset(&s_passes.m[s_passes.n], 0, sizeof s_passes.m[0]);
+    s_passes.m[s_passes.n].what = what;
+    s_passes.m[s_passes.n].w = w;
+    s_passes.m[s_passes.n].h = h;
+    s_passes.m[s_passes.n].va = va;
+    s_passes.m[s_passes.n].zeta_va = zeta_va;
+    vkCmdWriteTimestamp2(g.cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, s_passes.pool,
+                         s_passes.n++);
+}
+
+static void passes_end(void)                /* the frame is with the GPU */
+{
+    static uint64_t t[PASS_MARKS];
+    uint32_t i, n = s_passes.n;
+
+    if (!s_passes.now)
+        return;
+    s_passes.now = 0;
+    vkDeviceWaitIdle(g.dev);
+    if (!n || vkGetQueryPoolResults(g.dev, s_passes.pool, 0, n, sizeof t, t, sizeof t[0],
+                                    VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+        return;
+    for (i = 0; i + 1 < n; i++)
+        fprintf(stderr, "[PASS] %llu %3u %7.3f ms %-8s %4ux%-4u %08X %08X %4u draws, ended at %d\n",
+                (unsigned long long)g.frame, i, (double)(t[i + 1] - t[i]) * g.props.limits.timestampPeriod / 1e6,
+                s_passes.m[i].what, s_passes.m[i].w, s_passes.m[i].h, s_passes.m[i].va,
+                s_passes.m[i].zeta_va, s_passes.m[i].draws, s_passes.m[i].line);
+}
+
 /* ---- recording ---------------------------------------------------------- */
 
 static void begin_recording(void)
@@ -783,16 +848,22 @@ static void begin_recording(void)
     g.dyn.known = 0;
     g.recorded_ns = xbox_HostNowNs();
     g.recorded_draws = 0;
-    if (!g.f->used)
+    if (!g.f->used) {
         g.rhythm_capped = 0;
+        passes_begin();
+    }
 }
 
-static void end_rendering(void)
+#define end_rendering() end_rendering_at(__LINE__)
+static void end_rendering_at(int line)
 {
     if (!g.rendering)
         return;
     count_end();
     vkCmdEndRendering(g.cmd);
+    if (s_passes.now && s_passes.n)
+        s_passes.m[s_passes.n - 1].line = line;
+    pass_mark("between", 0, 0, 0, 0);
     g.rendering = 0;
     g.bound_surf = NULL;
     g.bound_zeta = NULL;
@@ -836,6 +907,8 @@ static void submit_commands(int last)
         g.lost = 1;
         return;
     }
+    if (last)
+        passes_end();
     g.submits = number;
     g.f->open = !last;
     g.f->submitted = last;
@@ -2088,6 +2161,7 @@ static void picture_draw(VkImageView view, uint32_t w, uint32_t h, VkPipeline pi
     ri.layerCount = 1;
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments = &ca;
+    pass_mark(keep ? "picture+" : "picture", w, h, 0, 0);
     vkCmdBeginRendering(g.cmd, &ri);
     memset(&vp, 0, sizeof vp);
     vp.width = (float)w;
@@ -2104,6 +2178,7 @@ static void picture_draw(VkImageView view, uint32_t w, uint32_t h, VkPipeline pi
                        words * sizeof *push, push);
     vkCmdDraw(g.cmd, 3, 1, 0, 0);
     vkCmdEndRendering(g.cmd);
+    pass_mark("between", 0, 0, 0, 0);
 }
 
 /* `view`, so large without the scale, becomes what the push constants say. */
@@ -3959,6 +4034,8 @@ static void begin_rendering(void)
         za.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         ri.pDepthAttachment = ri.pStencilAttachment = &za;
     }
+    pass_mark("draw", ri.renderArea.extent.width, ri.renderArea.extent.height, g.surf->va,
+              zeta_used() ? g.zeta->va : 0);
     vkCmdBeginRendering(g.cmd, &ri);
     g.rendering = 1;
     g.bound_surf = g.surf;
@@ -4183,6 +4260,7 @@ static void zeta_from_colours(Zeta *z, const Nv2aVkDepth *d, const Nv2aTarget *t
     ri.renderArea.extent.height = (s->h < z->h ? s->h : z->h) * g.scale;
     ri.layerCount = 1;
     ri.pDepthAttachment = ri.pStencilAttachment = &za;
+    pass_mark("to depth", ri.renderArea.extent.width, ri.renderArea.extent.height, s->va, z->va);
     vkCmdBeginRendering(g.cmd, &ri);
     memset(&vp, 0, sizeof vp);
     vp.width = (float)ri.renderArea.extent.width;
@@ -4199,6 +4277,7 @@ static void zeta_from_colours(Zeta *z, const Nv2aVkDepth *d, const Nv2aTarget *t
                        sizeof push, push);
     vkCmdDraw(g.cmd, 3, 1, 0, 0);
     vkCmdEndRendering(g.cmd);
+    pass_mark("between", 0, 0, 0, 0);
     z->fresh = -1.0f;
     zeta_drawn(z, d, t);
     s_stats.card_copies++;
@@ -4788,6 +4867,8 @@ static int submit(const GpuDraw *d, uint32_t verts, uint32_t vertex, uint32_t in
         g.f->shaded_for[g.f->shaded_count] = instead;
         vkCmdBeginQuery(g.cmd, g.f->shaded, g.f->shaded_count, 0);
     }
+    if (s_passes.now && s_passes.n)
+        s_passes.m[s_passes.n - 1].draws++;
     vkCmdDrawIndexed(g.cmd, indices, 1, (uint32_t)(iat / 4),
                      verts ? (int32_t)(vat / sizeof(Nv2aVshOutput)) : 0, 0);
     if (count)
