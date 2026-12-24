@@ -10,6 +10,7 @@
 #include "nv2a_capture.h"
 #if defined(XBOXRECOMP_NV2A_VK)
 #include "nv2a_vk.h"
+#include "nv2a_vk_pipelines.h"
 #endif
 #include "nv2a_perf.h"
 #include "replay.h"
@@ -523,6 +524,7 @@ int main(int argc, char **argv)
         sum += now_ms() - from;
         vulkan_stats(o.repeat);
         nv2a_vk_store();                /* for picture_row() */
+        nv2a_vk_pipeline_cache_flush();
     }
 #endif
     printf("%s: best %.2f ms, ", o.mode, best);
