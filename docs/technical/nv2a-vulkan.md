@@ -166,20 +166,24 @@ every pipeline compiled anew (`sync`), then takes 4.2 s on an RX 480, not 34.8, 
   that RX 480 nothing more was compiled at a draw, 48 pictures of random blending were the
   same and a layer took as long to draw (2026-12-16). The list is 35 pipelines, not 498,
   in 25 s, not 53. So the extension is required: without it any list had gaps of 8 s.
-- They are always compiled optimised, as Dolphin does: before the title starts, for a
-  setting changed while it runs (the old one is drawn until they are there) and where a
-  draw lacks one. So the next start with that setting finds them in the cache's file. At
-  4x, until the states' own are there, the RX 480 took 26 ms a frame with them at one
-  spot, not 58, and 23 at another, not 41 (2026-12-16); the first start took 55 s, not 11.
+- They are always compiled without optimising: before the title starts, for a setting
+  changed while it runs (the old one is drawn until they are there) and where a draw lacks
+  one. So the next start with that setting finds them in the cache's file. Until 2026-12-23
+  they were optimised, as Dolphin's are: at 4x the RX 480 took 26 ms a frame with them at one
+  spot, not 58, and a state's own took it a second each. Cut down, most take 0.2 s, and the
+  general ones are soon out of the picture: in 8 minutes of play from empty caches many draws
+  waited for their own in 2 of 383 stretches of 1.3 s. The first start, 57 pipelines at 3x
+  with the exact depth, took 11 s, not 65; the next one 0.03. `RECOMP_NV2A_VK_GENERAL=optimized`
+  is as before.
 - A state drawn later whose program was compiled in the same run takes that card 10 ms.
   Where the program came from the cache's file it took 8 s, once: the title waits for it,
   as the file gives back whole pipelines and not their programs.
-  Unoptimised it was 1.2 s, but then the next start compiled the whole list again.
+  Unoptimised it was 1.2 s.
 - Those few programs are the same for any title, so a title's run compiles them
   before it starts, with a window that says so (`nv2a_vk_progress.c`): those the
   settings can draw with, each vertex shader with each fragment shader
   (`quality_list()`, checked by the `nv2a-vk-listed` tests). With the driver's cache
-  empty an RX 480 with an i7-4790 takes 27 s (2026-12-16). Closing the window ends the
+  empty an RX 480 with an i7-4790 took 27 s when they were optimised (2026-12-16). Closing the window ends the
   title and saves none: with 12 of 76 saved, its next start took as long as the first. `RECOMP_NV2A_VK_PREPARE=0`
   turns it off.
 - Where fragment shaders are not shared (no `VK_EXT_graphics_pipeline_library`) the list

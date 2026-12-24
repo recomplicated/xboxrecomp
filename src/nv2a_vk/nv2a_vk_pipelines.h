@@ -120,6 +120,7 @@ typedef struct {
     VkFormat formats[CLASSES];
     Nv2aVkShaders sh;
     Nv2aVkCode code[10];        /* of the fragment shaders in sh */
+    int quick;                  /* the general ones are compiled without optimising */
     int shrinks;                /* a state's own are made smaller first (nv2a_vk_shrink.h) */
     int has_parts;              /* pipelines can be made of them */
     int has_exact_depth;

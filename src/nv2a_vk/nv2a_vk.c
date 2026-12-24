@@ -7154,6 +7154,8 @@ static void pipelines_start(void)
         card.formats[i] = s_classes[i].format;
     card.sh = g.sh;
     card.shrinks = !e || strcmp(e, "0") != 0;
+    e = getenv("RECOMP_NV2A_VK_GENERAL");
+    card.quick = !e || strcmp(e, "optimized") != 0;
     {
 #define CODE(name) { g.sh.name, nv2a_vk_##name##_spv, sizeof nv2a_vk_##name##_spv / 4 }
         const Nv2aVkCode code[] = {

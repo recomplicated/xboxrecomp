@@ -373,6 +373,8 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part)
                     : VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT
                       | VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT;
     }
+    if (s_card.quick && !words)
+        ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
     from = now_ms();
     if (s_card.shrinks && words && part == PART_ALL)
         small = cut_down(st[1].module, constants, count);
