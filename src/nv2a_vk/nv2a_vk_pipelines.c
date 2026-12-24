@@ -10,6 +10,7 @@
 #include "platform/recomp_exit_hook.h"
 #include "nv2a_vk_pipelines.h"
 #include "nv2a_vk_progress.h"
+#include "nv2a_vk_shrink.h"
 
 #define OWN_WORDS 50u
 #define PIPELINES 8192u
@@ -53,7 +54,7 @@ static struct {
     uint32_t threads;           /* there are */
     uint32_t busy;              /* threads compiling, the executor's too */
     LONG allowed;               /* to compile now */
-    volatile LONG own_due, own_made;
+    volatile LONG own_due, own_made, shrunk;
     uint32_t batch;             /* the general ones compiled ahead last: */
     volatile LONG batch_count, batch_done;
     volatile LONG unsaved;      /* compiled since the cache's file was written */
@@ -212,6 +213,32 @@ static VkShaderModule shader_for(uint64_t k, int fragment)
 }
 
 
+/* The fragment shader `from` for one state, or null: as it is, with the constants. */
+static VkShaderModule cut_down(VkShaderModule from, const uint32_t *constants, uint32_t count)
+{
+    static volatile LONG said;
+    VkShaderModuleCreateInfo ci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+    VkShaderModule made = VK_NULL_HANDLE;
+    uint32_t *words = NULL, i;
+    size_t n = 0;
+
+    for (i = 0; i < sizeof s_card.code / sizeof *s_card.code; i++)
+        if (s_card.code[i].words && s_card.code[i].module == from)
+            words = nv2a_vk_shrink(s_card.code[i].words, s_card.code[i].n, constants, count, &n);
+    if (words) {
+        ci.codeSize = n * sizeof *words;
+        ci.pCode = words;
+        if (vkCreateShaderModule(s_card.dev, &ci, NULL, &made) != VK_SUCCESS)
+            made = VK_NULL_HANDLE;
+        else
+            InterlockedIncrement(&s.shrunk);
+        free(words);
+    }
+    if (!made && !InterlockedExchange(&said, 1))
+        fprintf(stderr, "[NV2A-VK] a shader could not be made smaller: compiled as it is\n");
+    return made;
+}
+
 /* With the state's words, or for any state: all of it (PART_ALL), or a library of
  * what makes the vertices, shades the fragments or puts them out. Any thread. */
 enum { PART_ALL = 0, PART_VERTICES, PART_FRAGMENT, PART_OUTPUT };
@@ -261,6 +288,7 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part)
         { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT };
     VkGraphicsPipelineCreateInfo ci = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
     VkPipeline out = VK_NULL_HANDLE;
+    VkShaderModule small = VK_NULL_HANDLE;
     uint32_t constants[2 + OWN_WORDS];
     VkSpecializationMapEntry entry[2 + OWN_WORDS];
     /* No more bytes than are set: drivers look a pipeline up by all of them. */
@@ -346,7 +374,15 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part)
                       | VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT;
     }
     from = now_ms();
+    if (s_card.shrinks && words && part == PART_ALL)
+        small = cut_down(st[1].module, constants, count);
+    if (small) {
+        st[1].module = small;
+        st[1].pSpecializationInfo = NULL;
+    }
     made = vkCreateGraphicsPipelines(s_card.dev, s_cache, 1, &ci, NULL, &out);
+    if (small)
+        vkDestroyShaderModule(s_card.dev, small, NULL);
     if (s_card.log_slow && now_ms() - from >= 100.0)
         fprintf(stderr, "[NV2A-VK] a slow pipeline: %012llX%s, part %d, %.0f ms\n",
                 (unsigned long long)k, words ? " of a state's own" : "", part, now_ms() - from);
@@ -1159,10 +1195,11 @@ void nv2a_vk_pipelines_start(const Nv2aVkPipelinesCard *card)
 
 VkPipelineCache nv2a_vk_pipelines_cache(void) { return s_cache; }
 
-void nv2a_vk_pipelines_stats(unsigned *made, unsigned *due)
+void nv2a_vk_pipelines_stats(unsigned *made, unsigned *due, unsigned *shrunk)
 {
     *made = (unsigned)s.own_made;
     *due = (unsigned)s.own_due;
+    *shrunk = (unsigned)s.shrunk;
 }
 
 int nv2a_vk_preparing(int *done, int *count)

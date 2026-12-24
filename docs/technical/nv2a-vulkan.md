@@ -123,6 +123,12 @@ compiles them, and the pipeline that reads the state draws until one is there: t
 picture, but for a level or two in a byte of a million. `RECOMP_NV2A_VK_SHADER_COMPILE=off` turns that off; with `sync`
 each is compiled before its first draw, to compare.
 
+With `RECOMP_NV2A_VK_SHRINK=1` the constants are folded here first (`nv2a_vk_shrink.c`): it
+runs through the fragment shader's SPIR-V once with the state known and writes what is left,
+2,100 words of 17,000 as a rule, in less than a millisecond. The first pass of a captured race
+frame, every pipeline compiled anew, then takes 0.7 s on an RTX 3080, not 2.0 (2026-12-23), and
+the picture has the same bytes. On a Mali-G68, 44 pipelines took 2 s, not 24.
+
 - `nv2a_vk_pipelines.c` has all of it: one table of both kinds, one queue, one group of
   threads. What is drawn now and lacks its own goes first, then the general ones a setting
   needs, then what the scene will need once that setting is drawn. This and the numbers

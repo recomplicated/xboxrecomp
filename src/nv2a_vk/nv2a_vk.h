@@ -239,6 +239,7 @@ typedef struct {
     unsigned specialized_draws; /* draws with a pipeline of their state's own */
     unsigned specialized_pipelines;     /* such pipelines, */
     unsigned specialized_due;   /* and those still to compile */
+    unsigned shrunk;            /* fragment shaders cut down to a state (nv2a_vk_shrink.h) */
     unsigned waits;             /* in a title's run: draws that waited for a general
                                  * pipeline to compile; from 10 ms each is logged */
     unsigned waits_unlike;      /* of those: none with its shaders was there */

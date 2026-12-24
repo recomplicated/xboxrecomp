@@ -7144,6 +7144,7 @@ static int create_commands(void)
 static void pipelines_start(void)
 {
     Nv2aVkPipelinesCard card = { 0 };
+    const char *e = getenv("RECOMP_NV2A_VK_SHRINK");
     uint32_t i;
 
     card.dev = g.dev;
@@ -7152,6 +7153,16 @@ static void pipelines_start(void)
     for (i = 0; i < CLASSES; i++)
         card.formats[i] = s_classes[i].format;
     card.sh = g.sh;
+    card.shrinks = e && *e && strcmp(e, "0") != 0;
+    {
+#define CODE(name) { g.sh.name, nv2a_vk_##name##_spv, sizeof nv2a_vk_##name##_spv / 4 }
+        const Nv2aVkCode code[] = {
+            CODE(frag), CODE(depth_frag), CODE(cutout_frag), CODE(each_frag),
+            CODE(each_depth_frag), CODE(x_frag), CODE(x_depth_frag), CODE(x_cutout_frag),
+            CODE(x_each_frag), CODE(x_each_depth_frag) };
+#undef CODE
+        memcpy(card.code, code, sizeof code);
+    }
     card.has_parts = g.has_parts;
     card.has_exact_depth = g.has_exact_depth;
     card.counts_pixels = g.f->shaded != VK_NULL_HANDLE;
@@ -7298,5 +7309,5 @@ int nv2a_vk_fade(int on)
 void nv2a_vk_stats(Nv2aVkStats *out)
 {
     *out = s_stats;
-    nv2a_vk_pipelines_stats(&out->specialized_pipelines, &out->specialized_due);
+    nv2a_vk_pipelines_stats(&out->specialized_pipelines, &out->specialized_due, &out->shrunk);
 }

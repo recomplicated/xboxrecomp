@@ -110,12 +110,17 @@ typedef struct {
     VkShaderModule x_each_frag, x_each_depth_frag;  /* with the exact depth */
 } Nv2aVkShaders;
 
+/* What a fragment shader's module was made from. */
+typedef struct { VkShaderModule module; const uint32_t *words; size_t n; } Nv2aVkCode;
+
 typedef struct {
     VkDevice dev;
     const VkPhysicalDeviceProperties *props;
     VkPipelineLayout layout;
     VkFormat formats[CLASSES];
     Nv2aVkShaders sh;
+    Nv2aVkCode code[10];        /* of the fragment shaders in sh */
+    int shrinks;                /* a state's own are made smaller first (nv2a_vk_shrink.h) */
     int has_parts;              /* pipelines can be made of them */
     int has_exact_depth;
     int counts_pixels;          /* _shaded() will be called */
@@ -140,7 +145,7 @@ int nv2a_vk_pipelines_by_pixels(void);
 void nv2a_vk_pipelines_shaded(Nv2aVkPipeline *const *instead, const uint64_t *pixels, uint32_t n);
 
 /* The states' own: compiled, and still to compile. Any thread. */
-void nv2a_vk_pipelines_stats(unsigned *made, unsigned *due);
+void nv2a_vk_pipelines_stats(unsigned *made, unsigned *due, unsigned *shrunk);
 
 /* ---- a title's run: compiled ahead ---------------------------------------- */
 

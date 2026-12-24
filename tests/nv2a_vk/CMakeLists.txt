@@ -10,6 +10,14 @@ add_executable(nv2a-vk-tex-test nv2a_vk_tex_test.c ${V}/nv2a_vk_tex.c)
 target_include_directories(nv2a-vk-tex-test PRIVATE ${K} ${V})
 add_test(NAME nv2a-vk-tex COMMAND nv2a-vk-tex-test)
 
+# The fragment shaders cut down to a state: no Vulkan needed.
+add_executable(nv2a-vk-shrink-test nv2a_vk_shrink_test.c ${V}/nv2a_vk_shrink.c)
+target_include_directories(nv2a-vk-shrink-test PRIVATE ${V})
+if(NOT WIN32)
+    target_link_libraries(nv2a-vk-shrink-test PRIVATE m)
+endif()
+add_test(NAME nv2a-vk-shrink COMMAND nv2a-vk-shrink-test)
+
 # Draws through the executor, read back (-DXBOXRECOMP_NV2A_VK=ON): 77, skipped,
 # where there is no Vulkan 1.3 device. The window output's test has the
 # performance panel with -DXBOXRECOMP_IMGUI=<Dear ImGui's folder>.
@@ -49,6 +57,16 @@ if(XBOXRECOMP_NV2A_VK)
             ENVIRONMENT RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/draw.${t}.cache)
         set_tests_properties(nv2a-vk-shader-compile.${t} PROPERTIES ENVIRONMENT
             "RECOMP_NV2A_VK_SHADER_COMPILE=sync;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/shader-compile.${t}.cache")
+    endforeach()
+    # Fragment shaders cut down to the state (RECOMP_NV2A_VK_SHRINK).
+    foreach(t test_alpha test_dither test_fade test_texture test_border test_combiners
+              test_color_sum test_two_sided test_stages test_depth_textures test_depth_kinds
+              test_w_buffer test_fog test_exact_depth_offset test_lines_and_points test_many
+              test_formats test_scale)
+        add_test(NAME nv2a-vk-shrunk.${t} COMMAND nv2a-vk-draw-test ${t})
+        set_tests_properties(nv2a-vk-shrunk.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
+            FAIL_REGULAR_EXPRESSION "could not be made smaller" ENVIRONMENT
+            "RECOMP_NV2A_VK_SHRINK=1;RECOMP_NV2A_VK_SHADER_COMPILE=sync;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/shrunk.${t}.cache")
     endforeach()
     foreach(order pixels arrival)
         add_test(NAME nv2a-vk-prepare.${order} COMMAND nv2a-vk-draw-test prepare)
