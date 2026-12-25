@@ -108,6 +108,7 @@ int nv2a_vk_present_smooth_is(void) { return s_smooth; }
 #include "nv2a_perf.h"
 #include "platform/host_time.h"
 #include "platform/recomp_exit_hook.h"
+#include "platform/win_dpi.h"
 #include "../video/host_window.h"
 #include "../nv2a/nv2a_mmio_hook.h"     /* the display palette */
 #include "nv2a_vk_present_spirv.h"
@@ -611,6 +612,11 @@ static void panel_record(VkCommandBuffer cmd, uint32_t i, VkImageLayout now, VkA
     panel.queue = p.queue;
     panel.format = p.format.format;
     panel.in_flight = SLOTS;
+#if defined(_WIN32)
+    panel.scale = (float)xr_dpi_window(p.window) / 96.0f;
+#else
+    panel.scale = 1.0f;
+#endif
     barrier(cmd, p.image[i], now, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, wrote, DRAWN);
     a.imageView = p.view[i];
     a.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;

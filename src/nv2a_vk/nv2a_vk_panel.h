@@ -39,6 +39,7 @@ typedef struct {
     VkQueue queue;                      /* a new glyph waits for it, locked */
     VkFormat format;
     uint32_t in_flight;                 /* draws the GPU is not past, at most */
+    float scale;                        /* the screen's scaling, 1 for 100% */
 } Nv2aVkPanel;
 
 /* Records it into a rendering of this size in pixels, and the menu. */

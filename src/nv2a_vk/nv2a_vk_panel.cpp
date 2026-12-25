@@ -488,8 +488,9 @@ void nv2a_vk_panel_draw(const Nv2aVkPanel *p, VkCommandBuffer cmd, uint32_t w, u
     if (!s_last.QuadPart || !(io.DeltaTime > 0.0f))
         io.DeltaTime = 1.0f / 60.0f;
     s_last = now;
-    size = std::round(float(h) / 100.0f);       // the same in a window and on a whole screen
-    ImGui::GetStyle().FontSizeBase = size < 14.0f ? 14.0f : size > 24.0f ? 24.0f : size;
+    size = float(h) / 100.0f / p->scale;        // the same in a window and on a whole screen
+    size = size < 14.0f ? 14.0f : size > 24.0f ? 24.0f : size;
+    ImGui::GetStyle().FontSizeBase = std::round(size * p->scale);
     ImGui_ImplVulkan_NewFrame();
     if (menu)
         nv2a_vk_menu_input();

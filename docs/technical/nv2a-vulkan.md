@@ -771,6 +771,9 @@ off the screen.
 Windows. A host or a card that cannot leaves the CPU rasteriser to draw; the
 tools and the tests draw without a window.
 
+- **Display scaling** (`src/platform/win_dpi.h`): the process says it handles it before
+  a window is made, so the swap chain has the screen's own pixels at any scaling.
+  Otherwise Windows gives a 4K screen at 200% as 1920x1080 and stretches the result.
 - **The flip** records a copy of the surface into one of six images on the card.
   A picture no surface holds is uploaded from guest memory. With `never` and
   `touch` the flip goes on ([6b](#step-6b-as-built)); with `always` it copies

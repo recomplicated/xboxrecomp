@@ -296,6 +296,67 @@ static int test_concurrent_frames(void)
     return ok;
 }
 
+/* The client area's height in the window for a work area, at a scaling. */
+static LONG client_height(LONG w, LONG h, int scale, UINT dpi)
+{
+    RECT work = { 100, 50, 100 + w, 50 + h }, r = fb_window_rect(&work, scale, dpi), edge = { 0 };
+
+    xr_dpi_adjust(&edge, WS_OVERLAPPEDWINDOW, dpi);
+    if (scale != 1 && (r.left < work.left || r.top < work.top || r.right > work.right
+                       || r.bottom > work.bottom))
+        return -1;
+    if (abs((int)((r.left + r.right) - (work.left + work.right))) > 1)
+        return -2;
+    return (r.bottom - r.top) - (edge.bottom - edge.top);
+}
+
+/* The window has the screen's own pixels, though something made a window before it
+ * said so, and takes the size Windows gives it for another scaling. */
+static int test_display_scaling(void)
+{
+    typedef HANDLE (WINAPI *Of)(HWND);
+    typedef BOOL (WINAPI *Equal)(HANDLE, HANDLE);
+    Of of = (Of)(void *)xr_dpi_find("GetWindowDpiAwarenessContext");
+    Equal equal = (Equal)(void *)xr_dpi_find("AreDpiAwarenessContextsEqual");
+    HWND before = CreateWindowExA(0, "STATIC", "", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, NULL,
+                                  NULL, GetModuleHandleA(NULL), NULL), h;
+    RECT to = { 20, 30, 720, 630 }, r;
+    WNDCLASSA wc;
+    int ok;
+
+    xr_dpi_aware();
+    xr_dpi_aware();
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = fb_wndproc;
+    wc.hInstance = GetModuleHandleA(NULL);
+    wc.lpszClassName = "FbDpiTest";
+    RegisterClassA(&wc);
+    h = CreateWindowExA(0, "FbDpiTest", "", WS_OVERLAPPEDWINDOW, 0, 0, 300, 300, NULL, NULL,
+                        wc.hInstance, NULL);
+    ok = before && h && xr_dpi_window(h) >= 96 && xr_dpi_screen() >= 96;
+    if (of && equal)
+        ok = ok && equal(of(h), (HANDLE)(LONG_PTR)-4);
+    SendMessageA(h, XR_WM_DPICHANGED, MAKEWPARAM(192, 192), (LPARAM)&to);
+    GetWindowRect(h, &r);
+    ok = ok && EqualRect(&r, &to);
+    InterlockedExchange(&s_full, 1);            /* fullscreen: it has the screen's */
+    OffsetRect(&to, 50, 50);
+    SendMessageA(h, XR_WM_DPICHANGED, MAKEWPARAM(192, 192), (LPARAM)&to);
+    GetWindowRect(h, &r);
+    ok = ok && !EqualRect(&r, &to);
+    InterlockedExchange(&s_full, 0);
+    SetWindowLongPtrA(h, GWLP_WNDPROC, (LONG_PTR)DefWindowProcA);   /* closing it ends the run */
+    DestroyWindow(h);
+    DestroyWindow(before);
+
+    return ok && client_height(2560, 1400, 0, 96) == 960            /* as it was at 100% */
+        && client_height(3840, 2064, 0, 192) == 1920                /* as large to the eye */
+        && client_height(3840, 2088, 0, 144) == 1440
+        && client_height(1920, 1032, 0, 144) == 960                 /* 3 does not fit */
+        && client_height(3840, 2064, 2, 192) == 960                 /* as asked for */
+        && client_height(600, 400, 1, 96) == 480;                   /* no smaller */
+}
+
 int main(void)
 {
     int ok;
@@ -315,6 +376,8 @@ int main(void)
         fprintf(stderr, "The host took a frame while a renderer owns the window\n");
     if (ok && !(ok = test_formats_and_gates()))
         fprintf(stderr, "Presentation format or gate regression\n");
+    if (ok && !(ok = test_display_scaling()))
+        fprintf(stderr, "The window is not in the screen's own pixels, or not its size\n");
     if (ok && !(ok = test_overlay()))
         fprintf(stderr, "The video overlay was not drawn, kept or ended\n");
     if (ok && !(ok = test_lock_excludes_writer()))

@@ -38,6 +38,7 @@
 #include "input_focus.h"        /* src/input */
 #include "keyboard.h"   /* src/input */
 #include "recomp_exit_hook.h"   /* src/platform */
+#include "../platform/win_dpi.h"
 #include <stdbool.h>
 #include "pvideo_scanout.h"
 #include "host_window.h"
@@ -410,6 +411,16 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     switch (m) {
+    /* Another screen's scaling, or this one's changed: the size Windows gives.
+     * Fullscreen already has the screen's. */
+    case XR_WM_DPICHANGED:
+        if (!s_full) {
+            const RECT *to = (const RECT *)l;
+            SetWindowPos(h, NULL, to->left, to->top, to->right - to->left,
+                         to->bottom - to->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        return 0;
+
     case WM_CLOSE:
     case WM_DESTROY:
         /* Closing the window ends the run. Only stopping this thread left
@@ -625,6 +636,29 @@ static void fb_ask_focus(HWND hwnd)
         fprintf(stderr, "  [FBWIN] opened without the focus: click it to play\n");
 }
 
+/* The window for a frame drawn `scale` times its size, 0 for 2 times on a screen at
+ * 100% and as large to the eye on another: made smaller until it fits the desktop's
+ * work area, and centred on it. */
+static RECT fb_window_rect(const RECT *work, int scale, UINT dpi)
+{
+    const LONG w = work->right - work->left, h = work->bottom - work->top;
+    RECT r;
+
+    if (!scale)
+        scale = MulDiv(2, (int)dpi, 96);
+    for (;; scale--) {
+        r.left = r.top = 0;
+        r.right = (LONG)s_fb_width * scale;
+        r.bottom = (LONG)s_fb_height * scale;
+        xr_dpi_adjust(&r, WS_OVERLAPPEDWINDOW, dpi);
+        OffsetRect(&r, -r.left, -r.top);
+        if (scale <= 1 || (r.right <= w && r.bottom <= h))
+            break;
+    }
+    OffsetRect(&r, work->left + (w - r.right) / 2, work->top + (h - r.bottom) / 2);
+    return r;
+}
+
 static DWORD WINAPI fb_thread(LPVOID unused)
 {
     HWND hwnd;
@@ -635,6 +669,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
 
     (void)unused;
 
+    xr_dpi_aware();
     {
         WNDCLASSA wc;
         memset(&wc, 0, sizeof(wc));
@@ -647,30 +682,19 @@ static DWORD WINAPI fb_thread(LPVOID unused)
         RegisterClassA(&wc);
     }
     {
-        /* RECOMP_WINDOW_SCALE (1-8, default 2, as in the SDL window): the
-         * client area is the frame times this, made smaller until the window
-         * fits the desktop work area, and centred on it. */
+        /* RECOMP_WINDOW_SCALE (1-8): the client area is the frame times this. */
         const char *e = getenv("RECOMP_WINDOW_SCALE");
-        int scale = e ? atoi(e) : 2;
+        int scale = e ? atoi(e) : 0;
         RECT work;
         if (scale < 1 || scale > 8)
-            scale = 2;
+            scale = 0;
         if (!SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0)) {
             work.left = work.top = 0; work.right = 1920; work.bottom = 1080;
         }
-        for (;; scale--) {
-            r.left = 0; r.top = 0;
-            r.right = (LONG)s_fb_width * scale; r.bottom = (LONG)s_fb_height * scale;
-            AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
-            if (scale <= 1 || (r.right - r.left <= work.right - work.left
-                               && r.bottom - r.top <= work.bottom - work.top))
-                break;
-        }
+        r = fb_window_rect(&work, scale, xr_dpi_screen());
         hwnd = CreateWindowExA(0, "XboxRecompFramebuffer", "Xbox Recomp - Framebuffer",
                                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                               work.left + ((work.right - work.left) - (r.right - r.left)) / 2,
-                               work.top + ((work.bottom - work.top) - (r.bottom - r.top)) / 2,
-                               r.right - r.left, r.bottom - r.top,
+                               r.left, r.top, r.right - r.left, r.bottom - r.top,
                                NULL, NULL, GetModuleHandleA(NULL), NULL);
     }
     if (!hwnd) {

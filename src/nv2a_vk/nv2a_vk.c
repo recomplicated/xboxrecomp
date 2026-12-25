@@ -33,6 +33,7 @@
 #include "nv2a_vk_settings.h"
 #include "nv2a_vk_tex.h"
 #include "nv2a_vk_vtx.h"
+#include "platform/win_dpi.h"
 #include "nv2a_vk_spirv.h"
 
 #define SLOTS_2D   8192u
@@ -7362,10 +7363,14 @@ int nv2a_vk_init(void)
 /* For who has no log open. Only with a window, so that a run by a script never waits. */
 static void say_unsupported(void)
 {
-    if (!g.dev && getenv("RECOMP_FB_WINDOW"))
-        MessageBoxA(NULL, "Your graphics card or driver does not support the Vulkan version"
-                    " this game needs.\n\nTry updating your graphics driver.",
-                    "Cannot start the game", MB_OK | MB_ICONERROR);
+    if (g.dev || !getenv("RECOMP_FB_WINDOW"))
+        return;
+#if defined(_WIN32)
+    xr_dpi_aware();
+#endif
+    MessageBoxA(NULL, "Your graphics card or driver does not support the Vulkan version"
+                " this game needs.\n\nTry updating your graphics driver.",
+                "Cannot start the game", MB_OK | MB_ICONERROR);
 }
 
 void nv2a_vk_init_from_env(void)
