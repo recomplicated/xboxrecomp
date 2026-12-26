@@ -27,6 +27,12 @@ if(NOT WIN32)
 endif()
 add_test(NAME texture-colours COMMAND texture-colours-test)
 
+# What the games' texture programs share: no Vulkan needed.
+add_executable(texture-files-test texture_files_test.c ${U}/files.c ${U}/inflate.c
+    ${V}/nv2a_vk_tex.c)
+target_include_directories(texture-files-test PRIVATE ${U} ${K} ${V})
+add_test(NAME texture-files COMMAND texture-files-test)
+
 # Draws through the executor, read back (-DXBOXRECOMP_NV2A_VK=ON): 77, skipped,
 # where there is no Vulkan 1.3 device. The window output's test has the
 # performance panel with -DXBOXRECOMP_IMGUI=<Dear ImGui's folder>.

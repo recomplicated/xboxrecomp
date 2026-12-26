@@ -1,0 +1,207 @@
+// The texture network over a whole sheet of textures (net.c). One file, six programs:
+//   FEED   the sheet's colours as the first features
+//   FIRST  the first convolution, 4 vec4 of its output
+//   INTO   the features as Winograd's coefficients, 6 x 6 for every 4 x 4 texels
+//   TIMES  one coefficient of all blocks through its 64 x 64 matrix
+//   OUTOF  the coefficients as features again, and what follows (bias, PReLU)
+//   DRAW   the last features on top of the texel they came from, twice as large
+// Features are half floats, 16 vec4 a texel, each vec4 a plane of its own: what is
+// read together lies together.
+#version 460
+#extension GL_EXT_control_flow_attributes : require
+
+layout(push_constant) uniform Push {
+    int side;           // of the sheet, a multiple of 4
+    int layer;
+    int part;           // FIRST: which 4 vec4. TIMES: which coefficient
+} push;
+
+layout(std430, set = 0, binding = 0) readonly buffer In { uvec2 x[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Out { uvec2 y[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Sheet { uint sheet[]; };   // RGBA8
+layout(std430, set = 0, binding = 3) writeonly buffer Larger { uint larger[]; };
+layout(std430, set = 0, binding = 4) readonly buffer After { vec4 after[]; };   // 16 biases, 16 slopes
+
+vec4 unpacked(uvec2 h) { return vec4(unpackHalf2x16(h.x), unpackHalf2x16(h.y)); }
+uvec2 packed(vec4 v) { return uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw)); }
+
+int feature(ivec2 p, int plane) { return (plane * push.side + p.y) * push.side + p.x; }
+
+int blocks() { return push.side / 4 * (push.side / 4); }
+int coefficient(int place, int plane, int block) { return (place * 16 + plane) * blocks() + block; }
+
+vec4 finished(vec4 v, int plane)
+{
+    v += after[push.layer * 32 + plane];
+    return max(v, 0.0) + after[push.layer * 32 + 16 + plane] * min(v, 0.0);
+}
+
+#ifdef FEED
+layout(local_size_x = 8, local_size_y = 8) in;
+
+void main()
+{
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+
+    y[feature(p, 0)] = packed(vec4(unpackUnorm4x8(sheet[p.y * push.side + p.x]).rgb, 0.0));
+}
+#endif
+
+#ifdef FIRST
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std140, set = 0, binding = 5) uniform Weights { mat4 w[9 * 4]; };
+
+void main()
+{
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    vec4 s[4] = vec4[4](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+
+    [[unroll]] for (int k = 0; k < 9; k++) {
+        ivec2 q = p + ivec2(k % 3 - 1, k / 3 - 1);
+
+        if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(push.side))))
+            continue;
+        vec4 v = unpacked(x[feature(q, 0)]);
+        [[unroll]] for (int o = 0; o < 4; o++)
+            s[o] += w[k * 4 + o] * v;
+    }
+    [[unroll]] for (int o = 0; o < 4; o++)
+        y[feature(p, push.part * 4 + o)] = packed(finished(s[o], push.part * 4 + o));
+}
+#endif
+
+#ifdef INTO
+layout(local_size_x = 4, local_size_y = 4) in;
+
+void six(inout vec4 v[6])
+{
+    vec4 a = v[4] - 4.0 * v[2], b = v[3] - 4.0 * v[1];
+    vec4 c = v[4] - v[2], d = 2.0 * (v[3] - v[1]);
+    vec4 first = 4.0 * v[0] - 5.0 * v[2] + v[4], last = 4.0 * v[1] - 5.0 * v[3] + v[5];
+
+    v = vec4[6](first, a + b, a - b, c + d, c - d, last);
+}
+
+void main()
+{
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    int plane = int(gl_GlobalInvocationID.z), block = g.y * (push.side / 4) + g.x;
+    vec4 t[36];
+
+    [[unroll]] for (int r = 0; r < 6; r++) {
+        vec4 v[6];
+
+        [[unroll]] for (int c = 0; c < 6; c++) {
+            ivec2 q = g * 4 + ivec2(c, r) - 1;
+
+            v[c] = any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(push.side)))
+                 ? vec4(0.0) : unpacked(x[feature(q, plane)]);
+        }
+        six(v);
+        [[unroll]] for (int c = 0; c < 6; c++)
+            t[r * 6 + c] = v[c];
+    }
+    [[unroll]] for (int c = 0; c < 6; c++) {
+        vec4 v[6];
+
+        [[unroll]] for (int r = 0; r < 6; r++)
+            v[r] = t[r * 6 + c];
+        six(v);
+        [[unroll]] for (int r = 0; r < 6; r++)
+            y[coefficient(r * 6 + c, plane, block)] = packed(v[r]);
+    }
+}
+#endif
+
+#ifdef TIMES
+layout(local_size_x = 64) in;
+layout(std140, set = 0, binding = 5) uniform Weights { mat4 w[16 * 16]; };
+
+void main()
+{
+    int block = int(gl_GlobalInvocationID.x);
+    vec4 s[16];
+
+    if (block >= blocks())
+        return;
+    [[unroll]] for (int o = 0; o < 16; o++)
+        s[o] = vec4(0.0);
+    [[unroll]] for (int i = 0; i < 16; i++) {
+        vec4 v = unpacked(x[coefficient(push.part, i, block)]);
+
+        [[unroll]] for (int o = 0; o < 16; o++)
+            s[o] += w[i * 16 + o] * v;
+    }
+    [[unroll]] for (int o = 0; o < 16; o++)
+        y[coefficient(push.part, o, block)] = packed(s[o]);
+}
+#endif
+
+#ifdef OUTOF
+layout(local_size_x = 4, local_size_y = 4) in;
+
+void four(vec4 v[6], out vec4 r[4])
+{
+    vec4 a = v[1] + v[2], b = v[1] - v[2], c = v[3] + v[4], d = v[3] - v[4];
+
+    r[0] = v[0] + a + c;
+    r[1] = b + 2.0 * d;
+    r[2] = a + 4.0 * c;
+    r[3] = b + 8.0 * d + v[5];
+}
+
+void main()
+{
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    int plane = int(gl_GlobalInvocationID.z), block = g.y * (push.side / 4) + g.x;
+    vec4 t[24], q[4];
+
+    [[unroll]] for (int r = 0; r < 6; r++) {
+        vec4 v[6];
+
+        [[unroll]] for (int c = 0; c < 6; c++)
+            v[c] = unpacked(x[coefficient(r * 6 + c, plane, block)]);
+        four(v, q);
+        [[unroll]] for (int c = 0; c < 4; c++)
+            t[r * 4 + c] = q[c];
+    }
+    [[unroll]] for (int c = 0; c < 4; c++) {
+        vec4 v[6];
+
+        [[unroll]] for (int r = 0; r < 6; r++)
+            v[r] = t[r * 4 + c];
+        four(v, q);
+        [[unroll]] for (int r = 0; r < 4; r++)
+            y[feature(g * 4 + ivec2(c, r), plane)] = packed(finished(q[r], plane));
+    }
+}
+#endif
+
+#ifdef DRAW
+layout(local_size_x = 8, local_size_y = 8) in;
+
+void main()
+{
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    vec3 from = unpackUnorm4x8(sheet[p.y * push.side + p.x]).rgb;
+    float f[48];                        // 16 places of 4 x 4, for each of red, green and blue
+
+    [[unroll]] for (int i = 0; i < 12; i++) {
+        vec4 v = unpacked(x[feature(p, i)]);
+
+        [[unroll]] for (int j = 0; j < 4; j++)
+            f[i * 4 + j] = v[j];
+    }
+    [[unroll]] for (int i = 0; i < 4; i++) {
+        ivec2 to = 2 * p + ivec2(i & 1, i >> 1);
+        vec3 sum = vec3(0.0);
+
+        [[unroll]] for (int j = 0; j < 4; j++) {
+            int n = (2 * (i >> 1) + (j >> 1)) * 4 + 2 * (i & 1) + (j & 1);
+
+            sum += vec3(f[n], f[16 + n], f[32 + n]);
+        }
+        larger[to.y * push.side * 2 + to.x] = packUnorm4x8(vec4(from + sum * 0.25, 1.0));
+    }
+}
+#endif

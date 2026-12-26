@@ -706,6 +706,56 @@ renderer only looks for their files. The files are the title's own pictures: nev
   file is left alone, and the title's own texture drawn.
 - `RECOMP_NV2A_VK_STATS=1` says how many were read, and how many are still to come.
 
+#### The program (`tools/texture_upscale`)
+
+The game's repository has its `main()`, which knows where the textures are in the game's files;
+all else is in the toolkit:
+
+| File | What it does |
+|---|---|
+| `prebuild.h`, `files.h` | what the game's part calls |
+| `prebuild.c` | the program: its arguments, and what is made already |
+| `find.c` | the game's files, and the textures in them, each once |
+| `make.c` | textures decoded, sent through the network, put together |
+| `net.c`, `net.comp` | the network, on the card |
+| `colours.c` | the colours and transparency put right afterwards |
+| `set.c` | the files written |
+| `weights.py` | makes `upscale.bin`, the network, which is not in this repository |
+
+The network is Real-ESRGAN's small one in its weak denoise version (realesr-general-wdn-x4v3),
+which keeps the grain of roads and walls. It makes a picture 4 times as large, averaged down
+to 2. Transparency goes through it as well, where it varies: enlarged without the network, it
+blurs lettering.
+
+It is 34 convolutions of 64 channels, done with 36 products for 16 texels, not 144
+(Winograd), over a sheet full of textures at a time. A picture has 36 texels around it there: its
+own edge's or, where it repeats, its other side's. The network reaches 34, so neighbours on a sheet
+do not show, but for the rounding of half floats: a file made again beside others can differ in a
+bit.
+
+#### The rules for a picture (`colours.c`)
+
+- **Colours**: the network shifts them by a few levels. What is off over a few texels is put
+  back. Correcting every texel brings the title's roughness back too, and looks like a sharpening
+  filter.
+- **Alpha** stays between the least and the most of the title's texel and the eight around it.
+  The network frays leaves otherwise, and leaves 1 or 2 where the title has 0. That passes an
+  alpha test against 0 and writes depth, and what is drawn behind it later is missing.
+- **Faint alpha**, 16 and less beside clear texels, goes to 0, as much of it as it takes to cover
+  no more than the title's texture does. A fence's wires are drawn thicker otherwise; soft
+  shadows keep their edges.
+- **Left alone**: a game's program can name textures to leave as they are. Those whose shades
+  mean something to the title (a meter's bars, each as bright as it is full), and soft light (light
+  maps, glows), where the network draws shapes that are not there.
+
+#### Which set is current
+
+A file names what made it, and one of another maker is made again. `set.txt` beside them says how
+many the game has: a launcher counts the files against it to see whether the set is whole. Its
+second line, written once all are there, is the version of what made them: the network, how its
+pictures are used, how textures are found, those left alone. The program says its own with
+`--version`, so a launcher can tell a set that is out of date.
+
 ### Not done
 
 Logged once when a title uses it: stage program 8 (BRDF), dot mappings 5 to 7

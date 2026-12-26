@@ -117,7 +117,7 @@ int main(int argc, char **argv)
 {
     FILE *out;
 
-    if (argc != 4)
+    if (argc != 6)
         return 2;
     glslang_initialize_process();
     out = fopen(argv[2], "wb");
@@ -198,5 +198,19 @@ int main(int argc, char **argv)
     one(out, argv[1], "smaa_weights.comp", "nv2a_vk_smaa_weights_comp_spv",
         GLSLANG_STAGE_COMPUTE, "");
     one(out, argv[1], "smaa_blend.comp", "nv2a_vk_smaa_blend_comp_spv", GLSLANG_STAGE_COMPUTE, "");
+    if (fclose(out) != 0)
+        return 1;
+    /* The network that makes textures larger (tools/texture_upscale). */
+    out = fopen(argv[5], "wb");
+    if (!out)
+        return 2;
+    fprintf(out, "/* Generated from net.comp by nv2a-vk-compile "
+                 "(src/nv2a_vk/shaders/CMakeLists.txt): do not edit. */\n");
+    one(out, argv[4], "net.comp", "net_feed_spv", GLSLANG_STAGE_COMPUTE, "#define FEED\n");
+    one(out, argv[4], "net.comp", "net_first_spv", GLSLANG_STAGE_COMPUTE, "#define FIRST\n");
+    one(out, argv[4], "net.comp", "net_into_spv", GLSLANG_STAGE_COMPUTE, "#define INTO\n");
+    one(out, argv[4], "net.comp", "net_times_spv", GLSLANG_STAGE_COMPUTE, "#define TIMES\n");
+    one(out, argv[4], "net.comp", "net_outof_spv", GLSLANG_STAGE_COMPUTE, "#define OUTOF\n");
+    one(out, argv[4], "net.comp", "net_draw_spv", GLSLANG_STAGE_COMPUTE, "#define DRAW\n");
     return fclose(out) != 0;
 }
