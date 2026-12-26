@@ -22,7 +22,7 @@ endif()
 # -DXBOXRECOMP_NV2A_VK=ON adds --mode vulkan.
 include(${CMAKE_CURRENT_SOURCE_DIR}/../../src/nv2a_vk/nv2a_vk.cmake)
 if(XBOXRECOMP_NV2A_VK)
-    target_sources(nv2a-replay PRIVATE ${NV2A_REPLAY_KERNEL}/guest_guard.c
+    target_sources(nv2a-replay PRIVATE textures.c ${NV2A_REPLAY_KERNEL}/guest_guard.c
         ${NV2A_REPLAY_KERNEL}/nv2a_capture.c       # the renderer's capture key and menu
         ${NV2A_REPLAY_KERNEL}/../platform/recomp_exit_hook.c)
     nv2a_vk_add_to(nv2a-replay)

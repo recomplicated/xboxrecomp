@@ -5,6 +5,7 @@
  *   play.c     one pass over the file; --skip; the walk and transform modes
  *   picture.c  the surface shown: its size, colour format and pictures
  *   watch.c    --watch: which draws made a region's pixels
+ *   textures.c --textures (vulkan)
  *   main.c     the options, and what is written after the passes
  */
 #ifndef NV2A_REPLAY_H
@@ -93,6 +94,15 @@ void picture_card_size(uint32_t *w, uint32_t *h, uint32_t *scale);
 int picture_said(const char *path, int got);
 /* --frames: the frame just shown as <prefix>NNNN.bmp; 0 if it could not be. */
 int picture_frame(const char *prefix, uint32_t frame, int full);
+
+/* ---- textures.c --------------------------------------------------------- */
+
+/* The folder of --textures; start: before the first pass; end: after the last, 0 if a
+ * file could not be written. */
+void textures_out(const char *folder);
+int textures_on(void);
+void textures_start(void);
+int textures_end(void);
 
 /* ---- watch.c ------------------------------------------------------------ */
 

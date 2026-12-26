@@ -138,6 +138,7 @@ typedef struct Texture {
     uint32_t kind, slot;
     VkImageLayout layout;       /* of the drawn ones */
     Part    *parts;
+    uint64_t id;                /* for s_hooks; 0: not shown to them */
     struct Larger *larger;      /* them made larger, if there is a file; this frame's */
 } Texture;
 
@@ -287,6 +288,7 @@ static Zeta    s_zetas[MAX_ZETAS];
 
 #define TEX_BUCKETS 4096u
 static Texture *s_tex[TEX_BUCKETS];
+static const Nv2aVkTextureHooks *s_hooks;
 static uint32_t *s_free_slots[4], s_free_count[4];
 
 static Sampler s_samplers[SAMPLERS];
@@ -2981,6 +2983,32 @@ static void part_copy(VkBufferImageCopy *c, const Nv2aVkTexInfo *i, uint32_t fac
     c->imageExtent.depth  = i->depth >> level ? i->depth >> level : 1;
 }
 
+/* To a tool that looks on, the title's own picture. */
+static void texture_show(Texture *t, uint32_t color, uint32_t pitch)
+{
+    const Nv2aVkTexInfo *i = &t->info;
+    Nv2aVkTitleTexture seen = { 0 };
+    uint8_t *texels;
+
+    t->id = 0;
+    if (!s_hooks || i->faces != 1 || i->depth != 1 || i->bordered || i->format > NV2A_VK_BC3
+        || !(texels = (uint8_t *)malloc(i->host_bytes)))
+        return;
+    nv2a_vk_tex_decode(guest(t->offset),
+                       t->palette ? (const uint32_t *)(void *)guest(t->palette) : NULL,
+                       color, pitch, t->filter, i, texels);
+    t->id = nv2a_vk_upscaled_id(t->hash, color, i->levels, i->width, i->height);
+    seen.id = t->id;
+    seen.width = i->width;
+    seen.height = i->height;
+    seen.levels = i->levels;
+    seen.block = i->format == NV2A_VK_BGRA8 ? 0 : (uint32_t)(i->format - NV2A_VK_BC1) + 1;
+    seen.texels = texels;
+    seen.bytes = i->host_bytes;
+    s_hooks->upload(&seen);
+    free(texels);
+}
+
 /* Into the upload command buffer, which runs before everything recorded since
  * the last flush: only for an image nothing recorded samples yet. */
 static int texture_upload(Texture *t, uint32_t color, uint32_t pitch)
@@ -2991,6 +3019,7 @@ static int texture_upload(Texture *t, uint32_t color, uint32_t pitch)
     uint8_t *map;
     uint32_t face, level, n = 0;
 
+    texture_show(t, color, pitch);
     begin_recording();
     map = stream(i->host_bytes, 16, &at);
     if (!map)
@@ -3560,6 +3589,7 @@ typedef struct {
     uint32_t kind, slot, width, height, levels;
     int linear, border;
     int reciprocal;                     /* depths, 1 over each */
+    uint64_t id;                        /* for s_hooks */
     uint32_t finer;                     /* of levels, above the title's: made larger */
     Texture *texture;
 } Sampled;
@@ -3572,6 +3602,7 @@ static void sampled_texture(Sampled *out, Texture *t)
     out->width = t->info.width;
     out->height = t->info.height;
     out->levels = t->info.levels;
+    out->id = t->id;
     out->linear = t->info.linear;
     out->border = t->info.border;
 }
@@ -5513,6 +5544,8 @@ static void fill_stage(GpuDraw *d, const Nv2aRawBatch *b, uint32_t st, uint32_t 
     }
     s->smp = sampler_for(reg[0x08 / 4], reg[0x0C / 4], filter, bt->border, bt->border_color,
                          t.levels, t.finer);
+    if (s_hooks && t.id)
+        s_hooks->sampled(t.id, reg[0x08 / 4], filter, b->regs[0x030C / 4] & 1);
     s->flags |= (reg[0x0C / 4] >> 2) & 1;           /* ALPHA_KILL_ENABLE */
     if (s_sharp_2d && t.kind == 1 && !(s->flags & 4) && ((filter >> 24) & 0xF) != 1)
         s->flags |= 32;                 /* batch.frag's sharp(): it tells which draws. Set at
@@ -7789,6 +7822,7 @@ void nv2a_vk_init_from_env(void)
 }
 
 void nv2a_vk_textures_via_ram(int on) { g.textures_via_ram = on; }
+void nv2a_vk_texture_hooks(const Nv2aVkTextureHooks *hooks) { s_hooks = hooks; }
 void nv2a_vk_textures_written(void) { InterlockedIncrement(&s_textures_written); }
 
 void nv2a_vk_copyback(Nv2aVkCopyback mode) { g.copyback = mode; }

@@ -239,6 +239,9 @@ static int take_repeat(Options *o, char **v)
 static int take_bmp(Options *o, char **v) { o->bmp = v[0]; return 1; }
 static int take_frames(Options *o, char **v) { (void)o; s_frames = v[0]; return 1; }
 static int take_full(Options *o, char **v) { (void)o; (void)v; s_full = 1; return 1; }
+#if defined(XBOXRECOMP_NV2A_VK)
+static int take_textures(Options *o, char **v) { (void)o; textures_out(v[0]); return 1; }
+#endif
 static int take_raw(Options *o, char **v) { o->raw = v[0]; return 1; }
 static int take_sample(Options *o, char **v) { o->sample = v[0]; return 1; }
 static int take_expect(Options *o, char **v) { o->expect = v[0]; return 1; }
@@ -332,6 +335,11 @@ static const struct {
       "--watch-frames; of the surface shown, or the one at\n"
       "VA (hex)" },
     { "--watch-frames", 1, take_watch_frames, "N,...", "the frames to --watch, 16 at most" },
+#if defined(XBOXRECOMP_NV2A_VK)
+    { "--textures", 1, take_textures, "D",
+      "the title's textures into the folder D, and how they\n"
+      "are sampled into D/textures.txt (vulkan)" },
+#endif
 };
 #define OPTIONS (sizeof kOptions / sizeof kOptions[0])
 
@@ -404,6 +412,12 @@ static int parse(int argc, char **argv, Options *o)
         fprintf(stderr, "--full needs --mode vulkan\n");
         return 0;
     }
+#if defined(XBOXRECOMP_NV2A_VK)
+    if (textures_on() && strcmp(o->mode, "vulkan")) {
+        fprintf(stderr, "--textures needs --mode vulkan\n");
+        return 0;
+    }
+#endif
     if (s_full && !o->bmp && !s_frames) {
         fprintf(stderr, "--full is for the pictures of --bmp and --frames\n");
         return 0;
@@ -489,6 +503,7 @@ int main(int argc, char **argv)
         if (!nv2a_vk_init())
             return 77;                  /* no Vulkan here: a skipped test */
         g_vulkan = 1;
+        textures_start();
 #else
         fprintf(stderr, "built without XBOXRECOMP_NV2A_VK\n");
         return 77;
@@ -525,6 +540,7 @@ int main(int argc, char **argv)
         vulkan_stats(o.repeat);
         nv2a_vk_store();                /* for picture_row() */
         nv2a_vk_pipeline_cache_flush();
+        status |= !textures_end();
     }
 #endif
     printf("%s: best %.2f ms, ", o.mode, best);

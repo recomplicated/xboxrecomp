@@ -28,6 +28,24 @@ void nv2a_vk_textures_via_ram(int on);
  * Any thread. */
 void nv2a_vk_textures_written(void);
 
+/* The title's 2D textures, for a tool that looks on (nv2a-replay's --textures). Not cubes,
+ * volumes, those with signed channels or a border, nor what the GPU drew. */
+typedef struct {
+    uint64_t id;                /* nv2a_vk_upscaled_id(): the same in every run */
+    uint32_t width, height, levels;
+    uint32_t block;             /* 0: 0xAARRGGBB dwords; else BC1, 2 or 3 */
+    const uint8_t *texels;      /* every level, the largest first, rows tightly packed */
+    uint32_t bytes;
+} Nv2aVkTitleTexture;
+typedef struct {
+    void (*upload)(const Nv2aVkTitleTexture *t);
+    /* A stage samples it: SET_TEXTURE_ADDRESS and _FILTER, and whether the draw tests
+     * depths. */
+    void (*sampled)(uint64_t id, uint32_t address, uint32_t filter, int depth_test);
+} Nv2aVkTextureHooks;
+/* On the executor's thread, before its first texture; NULL: none. */
+void nv2a_vk_texture_hooks(const Nv2aVkTextureHooks *hooks);
+
 /* When what the GPU drew reaches guest memory, for the title's CPU to see.
  * NEVER, the default: only where the toolkit itself needs it. For a title that
  * reads its own pictures, ALWAYS: at each flip, which waits for the GPU; or TOUCH:

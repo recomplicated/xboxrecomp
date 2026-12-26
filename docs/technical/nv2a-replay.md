@@ -54,6 +54,7 @@ cmake --build build-replay --target nv2a-replay
 | `--skip F:A[-B],...` | leaves out draws A to B of frame F (`*`: every frame), up to 64 ranges; may be given again |
 | `--watch X,Y,W,H[,VA]` with `--watch-frames N,...` | which draws made each pixel of the region, in up to 16 frames |
 | `--words` | the executed commands one by one, not the ring through the game's walk |
+| `--textures D` | the title's textures into the folder `D`, and how they are sampled into `D/textures.txt` (vulkan only; [below](#the-titles-textures)) |
 | `--sample F` | where the replay is, 4000 times a second over all passes, as lines of a count and an address relative to the exe, or a DLL's name and an address in it (x64 Windows): a profile without a profiler. Look the addresses up in the replay's `.pdb`; its sampling thread spins a core of its own |
 
 Frames count flips from 0, draws count `SET_BEGIN_END` from 0 in each
@@ -68,6 +69,21 @@ a pixel differs, 2 bad arguments (named on stderr) or an unreadable file,
 The code is in parts, each a file of `tools/nv2a_replay` (`replay.h` lists
 them): the runtime the executor links against, the capture file, a pass,
 the shown picture, `--watch`, and the options.
+
+## The title's textures
+
+`--textures D` saves the 2D textures a capture uses, to see what they are, how
+they are sampled, and whether a game's own program finds them all
+([larger textures](nv2a-vulkan.md#textures-made-larger): the ids are the names
+of its files). Not cubes, volumes, those with signed channels or a border, nor
+what the GPU drew. Numbers are 32-bit, little-endian; the files are game data.
+
+- `D/<id>.tex`: `XTEX`, width, height, levels, block (0: 0xAARRGGBB dwords;
+  1, 2, 3: BC1, BC2, BC3), then every level, the largest first, rows tightly
+  packed.
+- `D/textures.txt`: a line for each way a texture was sampled: id,
+  `SET_TEXTURE_ADDRESS`, `SET_TEXTURE_FILTER` (hex), draws, and how many of
+  them tested depths (0: most likely a menu or the HUD).
 
 ## Finding a draw
 
