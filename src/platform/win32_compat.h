@@ -341,6 +341,7 @@ int   MessageBoxA(HWND hwnd, LPCSTR text, LPCSTR caption, UINT type);
 #define VK_F3        0x72
 #define VK_F4        0x73
 #define VK_F5        0x74
+#define VK_F7        0x76
 #define VK_F8        0x77
 #define VK_F12       0x7B
 #define VK_OEM_PLUS  0xBB

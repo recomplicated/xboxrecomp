@@ -23,6 +23,8 @@
 #include "nv2a_vk_present.h"
 #include "nv2a_vk_settings.h"
 #include "nv2a_vk_smooth.h"
+#include "nv2a_vk_tex.h"
+#include "../../tools/texture_upscale/set.h"
 #include "platform/recomp_exit_hook.h"
 #include "../d3d/d3d8_swizzle.h"
 #if defined(_WIN32)
@@ -6661,19 +6663,20 @@ static void click(int x, int y)
  * (R_SCALE), Sharp 2D; antialiasing, edge smoothing (no cut-out edges here);
  * anisotropic filtering and, on a card that can do it, exact depth. Then a line
  * and three below them. Advanced's (ADV()) are aspect, overscan crop, scaling to the
- * window, a gap, the performance panel, then Defaults. */
+ * window, sharper textures, a gap, the performance panel, then Defaults. */
 #define ROWS    (8 + (nv2a_vk_exact_depth_can() ? 1 : 0))
 #define ROW(n)  (122 + 31 * (n))
 #define AT(n)   (ROW(n) + 15 * (((n) >= 3) + ((n) >= 5) + ((n) >= 7)))
-#define ADV(n)  (ROW(n) + 15 * ((n) >= 3))
+#define ADV(n)  (ROW(n) + 15 * ((n) >= 4))
 #define R_FULLSCREEN 0
 #define R_VSYNC  2
 #define R_SCALE  3
 #define R_SMOOTH 6
 #define A_ASPECT 0
 #define A_OVERSCAN 1
-#define A_PANEL  3
-#define A_DEFAULTS 4
+#define A_UPSCALE 3
+#define A_PANEL  4
+#define A_DEFAULTS 5
 #define F1_FRAMES 215                   /* the developer options' last tab */
 #define APPLY   (AT(ROWS) + 6)
 #define CANCEL  (AT(ROWS + 1) + 6)
@@ -6934,6 +6937,10 @@ static void test_menu(void)
     click(108, 91);
     click(570, ADV(A_ASPECT));
     CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_4_3 && nv2a_vk_scale_is() == 2);
+    CHECK(!nv2a_vk_texture_upscale_is());               /* off unless chosen */
+    click(570, ADV(A_UPSCALE));
+    CHECK(!nv2a_vk_texture_upscale_is());               /* and gray: there are no files */
+    nv2a_vk_texture_upscale(1);
     click(570, ADV(A_PANEL));
     CHECK(nv2a_vk_panel_mode() == NV2A_VK_PANEL_LINE);
     click(570, ADV(A_OVERSCAN));
@@ -6945,7 +6952,8 @@ static void test_menu(void)
         press_pad(PAD_DOWN);
     press_pad(PAD_A);
     CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_AUTO
-          && nv2a_vk_panel_mode() == NV2A_VK_PANEL_OFF && nv2a_vk_present_overscan_is() == 0);
+          && nv2a_vk_panel_mode() == NV2A_VK_PANEL_OFF && nv2a_vk_present_overscan_is() == 0
+          && !nv2a_vk_texture_upscale_is());
     click(48, 91);
 
     /* What a row is for, below them all while the mouse is on it: vsync's. */
@@ -7413,10 +7421,13 @@ static void test_present(void)
     CHECK(i == 0xFF00FFFFu);
     nv2a_vk_copyback(NV2A_VK_COPYBACK_NEVER);
 
-    /* The renderer's keys are Esc, F1 and F10; each scale from one flip to the next. */
+    /* The renderer's keys are Esc, F1, F7 and F10; each scale from one flip to the next. */
     CHECK(s_on_key);
     for (i = VK_F1 + 1; i <= VK_F1 + 11; i++)
-        CHECK(i == VK_F10 || !s_on_key(i));
+        CHECK(i == VK_F7 || i == VK_F10 || !s_on_key(i));
+    CHECK(!nv2a_vk_texture_upscale_is());               /* F7: on, and off again */
+    CHECK(s_on_key(VK_F7) && nv2a_vk_texture_upscale_is());
+    CHECK(s_on_key(VK_F7) && !nv2a_vk_texture_upscale_is());
     CHECK(nv2a_vk_anisotropy_is() == 1 && nv2a_vk_scale_is() == 1);
     for (i = 0; i <= NV2A_VK_SCALES; i++) {
         nv2a_vk_scale(((int)i + 2) % (NV2A_VK_SCALES + 1));
@@ -7843,6 +7854,329 @@ static int listed_main(void)
     return s_fail;
 }
 
+static void variable(const char *name, const char *value)
+{
+#if defined(_WIN32)
+    _putenv_s(name, value);                     /* "" removes it */
+#else
+    if (*value)
+        setenv(name, value, 1);
+    else
+        unsetenv(name);
+#endif
+}
+
+/* A folder for the larger textures, this run's own; or its end. */
+static const char *upscaled_folder(int make)
+{
+    static char path[64];
+
+#if defined(_WIN32)
+    snprintf(path, sizeof path, "nv2a_vk_test_%lu.upscaled", (unsigned long)GetCurrentProcessId());
+#else
+    snprintf(path, sizeof path, "nv2a_vk_test_%lu.upscaled", (unsigned long)getpid());
+#endif
+    variable("RECOMP_NV2A_VK_UPSCALED", make ? path : "");
+    if (!make)
+#if defined(_WIN32)
+        RemoveDirectoryA(path);
+#else
+        rmdir(path);
+#endif
+    return path;
+}
+
+static const char *upscaled_path(uint64_t id)
+{
+    static char path[128];
+
+    snprintf(path, sizeof path, "%s/%016llx.xup", upscaled_folder(1), (unsigned long long)id);
+    return path;
+}
+
+/* Its byte half way another. */
+static void damaged(const char *path)
+{
+    FILE *f = fopen(path, "r+b");
+    long half;
+    int was;
+
+    CHECK(f != NULL);
+    if (!f)
+        return;
+    fseek(f, 0, SEEK_END);
+    half = ftell(f) / 2;
+    fseek(f, half, SEEK_SET);
+    was = fgetc(f);
+    fseek(f, half, SEEK_SET);
+    fputc(was ^ 1, f);
+    fclose(f);
+}
+
+/* The larger textures' files: the same texels again, or nothing. */
+static void test_upscaled_file(void)
+{
+    const size_t bytes = nv2a_vk_upscaled_bytes(64, 32, 7);
+    Nv2aVkUpscaled k = { 0, 64, 32, 7, 16, 0 }, other;
+    uint8_t *was = (uint8_t *)malloc(bytes + 16), *got = (uint8_t *)malloc(bytes + 32);
+    uint32_t seed = 1, kind, n;
+    uint8_t named[128];
+    char path[160];
+    size_t i;
+    FILE *f;
+
+    /* A name is for good: with another for the same texture, everyone's files are lost. */
+    for (i = 0; i < 128; i++)
+        named[i] = (uint8_t)(i * 7);
+    CHECK(nv2a_vk_upscaled_id(nv2a_vk_hash(named, 128), 0x0C, 1, 16, 16)
+          == 0x6514FDE59010B8E4ull);
+
+    CHECK(was && got && bytes == (64 * 32 + 32 * 16 + 16 * 8 + 8 * 4 + 4 * 2 + 2 + 1) * 4);
+    if (!was || !got)
+        return;
+    upscaled_folder(1);
+    CHECK(nv2a_vk_upscaled_open() == 0);        /* not even a folder */
+    CHECK(set_open(7) == NULL && nv2a_vk_upscaled_open() == 0 && !nv2a_vk_upscaled_has(1));
+    for (kind = 0; kind < 6; kind++) {          /* each way there is to pack a texel */
+        for (i = 0; i < bytes; i++) {
+            const uint32_t texel = (uint32_t)i / 4, part = (uint32_t)i % 4;
+
+            seed = seed * 1103515245u + 12345u;
+            was[16 + i] = (uint8_t)(kind == 0 ? 0
+                        : kind == 1 ? (part == 3 ? 255 : 0)
+                        : kind == 2 ? seed >> 16
+                        : kind == 3 ? (part == 3 ? 255 : texel * (part + 1) / 3 + (seed >> 16 & 1))
+                        : kind == 4 ? (part == 3 ? 255 : texel * 9 + (seed >> 16 & 7))
+                                    : texel / 70 * 40 + part);
+        }
+        k.id = kind + 1;
+        CHECK(set_write(&k, was + 16));
+        memset(got, 0xEE, bytes + 32);
+        k.ok = 0;
+        nv2a_vk_upscaled_read(&k, got);
+        CHECK(k.ok && memcmp(got + 16, was + 16, bytes) == 0);
+        CHECK(got[15] == 0xEE && got[16 + bytes] == 0xEE);
+    }
+    snprintf(path, sizeof path, "%s.new", upscaled_path(0x63));         /* one cut off */
+    f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (f)
+        fclose(f);
+    CHECK(set_total(6, 0));                     /* no texture either */
+    CHECK(nv2a_vk_upscaled_open() == 6);
+    remove(path);
+    snprintf(path, sizeof path, "%s/set.txt", upscaled_folder(1));
+    f = fopen(path, "r");
+    CHECK(f && fscanf(f, "%u textures", &n) == 1 && n == 6);
+    CHECK(f && fscanf(f, " version %x", &n) != 1);
+    if (f)
+        fclose(f);
+    CHECK(set_total(6, 0xAB00000000000005ull)); /* all made */
+    f = fopen(path, "r");
+    if (f) {
+        char line[2][40] = { "", "" };
+
+        CHECK(fgets(line[0], 40, f) && fgets(line[1], 40, f));
+        CHECK(strcmp(line[0], "6 textures\n") == 0);
+        CHECK(strcmp(line[1], "version ab00000000000005\n") == 0);
+        fclose(f);
+    }
+    remove(path);
+    for (n = 1; n <= 6; n++)
+        CHECK(nv2a_vk_upscaled_has(n));
+    CHECK(!nv2a_vk_upscaled_has(7) && !nv2a_vk_upscaled_has(0x63));
+
+    CHECK(set_has(&k));
+    set_open(8);                                /* another maker: to be made again, */
+    CHECK(!set_has(&k));
+    nv2a_vk_upscaled_read(&k, got);             /* and as good as any to the renderer */
+    CHECK(k.ok);
+    set_open(7);
+    other = k;
+    other.width = 32;                           /* not its size */
+    nv2a_vk_upscaled_read(&other, got);
+    CHECK(!other.ok && !set_has(&other));
+    other = k;
+    other.id = 50;                              /* not there */
+    nv2a_vk_upscaled_read(&other, got);
+    CHECK(!other.ok && !set_has(&other));
+
+    k.id = 3;
+    damaged(upscaled_path(3));
+    nv2a_vk_upscaled_read(&k, got);
+    CHECK(!k.ok);
+    CHECK(set_write(&k, was + 16));             /* over it */
+    nv2a_vk_upscaled_read(&k, got);
+    CHECK(k.ok);
+    f = fopen(upscaled_path(3), "rb");          /* cut short */
+    n = f ? (uint32_t)fread(got, 1, 100, f) : 0;
+    if (f)
+        fclose(f);
+    f = fopen(upscaled_path(3), "wb");
+    if (f) {
+        fwrite(got, 1, n, f);
+        fclose(f);
+    }
+    nv2a_vk_upscaled_read(&k, got);
+    CHECK(!k.ok && !set_has(&k));
+
+    for (n = 1; n <= 6; n++)
+        remove(upscaled_path(n));
+    upscaled_folder(0);
+    variable("RECOMP_NV2A_VK_UPSCALED", "0");   /* none wanted */
+    CHECK(nv2a_vk_upscaled_open() == 0 && set_open(7) != NULL);
+    variable("RECOMP_NV2A_VK_UPSCALED", "");
+    free(was);
+    free(got);
+}
+
+/* 16 by 16, swizzled, of one colour; its name as the renderer has it. */
+static uint64_t one_colour(uint32_t at, uint32_t color)
+{
+    uint32_t i;
+
+    for (i = 0; i < 256; i++)
+        memcpy(s_mem + at + 4 * i, &color, 4);
+    return nv2a_vk_upscaled_id(nv2a_vk_hash(s_mem + at, 1024), 0x06, 1, 16, 16);
+}
+
+static void side_by_side(uint32_t n)
+{
+    uint32_t i;
+
+    clear(0xFF000000u);
+    pass(8);
+    for (i = 0; i < n; i++) {
+        bind_texture(TEX_AT + i * 0x1000u, 0x06, 4, 4);
+        quad((float)(20 * i), 0, (float)(20 * i + 16), 16, 0, 1, 1);
+    }
+    flip();
+}
+
+/* Larger textures from their files, which are of other colours, to tell: a texture with a
+ * file, one without and one with a damaged file; then a car's colours gone through, one
+ * place in memory with other contents each frame. */
+static void test_upscaled_drawn(void)
+{
+    static const uint32_t color[7] = { 0xFFFF0000u, 0xFF0000FFu, 0xFFFFFFFFu, 0xFFFFFF00u,
+                                       0xFFFF00FFu, 0xFF00FFFFu, 0xFF808080u };
+    static const uint32_t larger = 0xFF00FF00u;
+    const size_t bytes = nv2a_vk_upscaled_bytes(32, 32, 2);
+    uint8_t *texels = (uint8_t *)malloc(bytes);
+    Nv2aVkUpscaled k = { 0, 32, 32, 2, 0, 0 };
+    uint64_t id[7];
+    uint32_t i, n;
+    size_t j;
+
+    CHECK(texels != NULL);
+    if (!texels)
+        return;
+    for (j = 0; j < bytes; j++)
+        texels[j] = j % 4 == 1 || j % 4 == 3 ? 255 : 0;         /* green */
+    upscaled_folder(1);
+    CHECK(set_open(7) == NULL);
+    for (i = 0; i < 7; i++) {
+        k.id = id[i] = one_colour(TEX_AT + (i < 3 ? i : 0) * 0x1000u, color[i]);
+        if (i != 1)
+            CHECK(set_write(&k, texels));
+    }
+    one_colour(TEX_AT, color[0]);
+    damaged(upscaled_path(id[2]));
+
+    side_by_side(3);
+    CHECK(pixel(5, 5) == color[0]);             /* off: the title's own */
+    nv2a_vk_texture_upscale(1);
+    side_by_side(3);
+    CHECK(pixel(5, 5) == color[0]);             /* on, but not read yet */
+    CHECK(nv2a_vk_texture_upscale_can());
+    for (n = 0; n < 2000 && pixel(5, 5) != larger; n++) {
+        CHECK(pixel(5, 5) == color[0]);
+        side_by_side(3);
+        Sleep(1);
+    }
+    CHECK(pixel(5, 5) == larger && pixel(25, 5) == color[1] && pixel(45, 5) == color[2]);
+
+    for (n = 0, i = 0; n < 2000 && i != 15; n++) {      /* round and round, until all are read */
+        one_colour(TEX_AT, color[3 + n % 4]);
+        side_by_side(1);
+        CHECK(pixel(5, 5) == color[3 + n % 4] || pixel(5, 5) == larger);
+        i |= (uint32_t)(pixel(5, 5) == larger) << n % 4;
+        Sleep(1);
+    }
+    CHECK(i == 15);
+    for (n = 0; n < 8; n++) {                   /* and now each from its first frame */
+        one_colour(TEX_AT, color[3 + n % 4]);
+        side_by_side(1);
+        CHECK(pixel(5, 5) == larger);
+    }
+    nv2a_vk_texture_upscale(0);
+    side_by_side(1);
+    CHECK(pixel(5, 5) == color[6]);
+
+    k.id = id[2];                               /* made again: seen when it is next on */
+    one_colour(TEX_AT, color[2]);
+    CHECK(set_write(&k, texels));
+    nv2a_vk_texture_upscale(1);
+    for (n = 0; n < 2000 && (!n || pixel(5, 5) != larger); n++) {
+        side_by_side(1);
+        Sleep(1);
+    }
+    CHECK(pixel(5, 5) == larger);
+    nv2a_vk_texture_upscale(0);
+    method(0x1E70, 0);
+    pass(4);
+    free(texels);
+    for (i = 0; i < 7; i++)
+        remove(upscaled_path(id[i]));
+    upscaled_folder(0);
+}
+
+/* The same for a linear one, 40 by 20 in rows of 192 bytes, drawn whole: red on the title's left
+ * half, blue on its right; green and white in the file, on both levels. Its coordinates are still texels. */
+static void test_upscaled_linear(void)
+{
+    const size_t bytes = nv2a_vk_upscaled_bytes(80, 40, 2);
+    uint32_t *texels = (uint32_t *)malloc(bytes);
+    Nv2aVkUpscaled k = { 0, 80, 40, 2, 0, 0 };
+    uint32_t i, x, y;
+
+    CHECK(texels != NULL);
+    if (!texels)
+        return;
+    memset(s_mem + TEX_AT, 0, 192 * 20);
+    for (y = 0; y < 20; y++)
+        for (x = 0; x < 40; x++) {
+            const uint32_t color = x < 20 ? 0xFFFF0000u : 0xFF0000FFu;
+
+            memcpy(s_mem + TEX_AT + y * 192 + 4 * x, &color, 4);
+        }
+    for (i = 0; i < bytes / 4; i++)
+        texels[i] = (i < 80 * 40 ? i % 80 < 40 : i % 40 < 20) ? 0xFF00FF00u : 0xFFFFFFFFu;
+    upscaled_folder(1);
+    CHECK(set_open(7) == NULL);
+    k.id = nv2a_vk_upscaled_id(nv2a_vk_hash(s_mem + TEX_AT, 192 * 20), 0x12, 1, 40, 20);
+    CHECK(set_write(&k, (const uint8_t *)texels));
+    for (i = 0; i < 2000 && (!i || pixel(5, 5) != 0xFF00FF00u); i++) {
+        nv2a_vk_texture_upscale(i != 0);
+        clear(0xFF000000u);
+        pass(8);
+        bind_linear(TEX_AT, 0x12, 40, 20, 192);
+        quad(0, 0, 40, 20, 0, 40, 20);
+        flip();
+        CHECK(pixel(5, 5) == 0xFFFF0000u || pixel(5, 5) == 0xFF00FF00u);
+        CHECK(pixel(30, 15) == (pixel(5, 5) == 0xFFFF0000u ? 0xFF0000FFu : 0xFFFFFFFFu));
+        Sleep(1);
+    }
+    CHECK(pixel(5, 5) == 0xFF00FF00u && pixel(19, 19) == 0xFF00FF00u
+          && pixel(20, 0) == 0xFFFFFFFFu && pixel(39, 19) == 0xFFFFFFFFu);
+    nv2a_vk_texture_upscale(0);
+    method(0x1E70, 0);
+    pass(4);
+    free(texels);
+    remove(upscaled_path(k.id));
+    upscaled_folder(0);
+}
+
 /* The pipelines' file: whole and this card's, or nothing. */
 static void test_cache_file(void)
 {
@@ -8027,6 +8361,7 @@ int main(int argc, char **argv)
         return listed_main();
     }
     RUN(test_cache_file);
+    RUN(test_upscaled_file);
 #if defined(_WIN32)
     /* ctest gives each test a file of its own (CMakeLists.txt); none by hand. */
     if (!getenv("RECOMP_NV2A_VK_PIPELINE_CACHE"))
@@ -8047,6 +8382,8 @@ int main(int argc, char **argv)
     RUN(test_refused);
     nv2a_vk_copyback(NV2A_VK_COPYBACK_ALWAYS);
     RUN(test_window_claimed);
+    RUN(test_upscaled_drawn);
+    RUN(test_upscaled_linear);
     test_all();
     RUN(test_late);
     nv2a_vk_scale(2);

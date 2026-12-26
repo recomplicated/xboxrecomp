@@ -15,7 +15,9 @@ static SRWLOCK s_lock = SRWLOCK_INIT;
 #define LOCK()   AcquireSRWLockExclusive(&s_lock)
 #define UNLOCK() ReleaseSRWLockExclusive(&s_lock)
 #else
+#include <dirent.h>
 #include <pthread.h>
+#include <sys/stat.h>
 static pthread_mutex_t s_lock = PTHREAD_MUTEX_INITIALIZER;
 #define LOCK()   pthread_mutex_lock(&s_lock)
 #define UNLOCK() pthread_mutex_unlock(&s_lock)
@@ -113,6 +115,60 @@ int xr_remove(const char *path)
     return widen(path, w, 1100) && _wremove(w) == 0;
 #else
     return remove(path) == 0;
+#endif
+}
+
+int xr_folder_make(const char *path)
+{
+#if defined(_WIN32)
+    wchar_t w[1100];
+    DWORD is;
+
+    if (!widen(path, w, 1100))
+        return 0;
+    if (CreateDirectoryW(w, NULL))
+        return 1;
+    is = GetFileAttributesW(w);
+    return is != INVALID_FILE_ATTRIBUTES && (is & FILE_ATTRIBUTE_DIRECTORY);
+#else
+    struct stat st;
+
+    return mkdir(path, 0777) == 0 || (stat(path, &st) == 0 && S_ISDIR(st.st_mode));
+#endif
+}
+
+void xr_folder_list(const char *path, void (*file)(const char *name, void *arg), void *arg)
+{
+#if defined(_WIN32)
+    WIN32_FIND_DATAW d;
+    wchar_t w[1100];
+    char name[3 * MAX_PATH + 1];
+    HANDLE h;
+
+    if (!widen(path, w, 1099))
+        return;
+    wcscat(w, L"*");
+    h = FindFirstFileW(w, &d);
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    do {
+        if (!(d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            && narrow(d.cFileName, name, sizeof name))
+            file(name, arg);
+    } while (FindNextFileW(h, &d));
+    FindClose(h);
+#else
+    DIR *d = opendir(path);
+    struct dirent *e;
+    struct stat st;
+    char full[2048];
+
+    while (d && (e = readdir(d)) != NULL)
+        if (snprintf(full, sizeof full, "%s%s", path, e->d_name) < (int)sizeof full
+            && stat(full, &st) == 0 && S_ISREG(st.st_mode))
+            file(e->d_name, arg);
+    if (d)
+        closedir(d);
 #endif
 }
 

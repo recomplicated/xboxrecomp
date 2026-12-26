@@ -81,6 +81,15 @@ int nv2a_vk_exact_depth_can(void);
 void nv2a_vk_sharp_2d(int on);
 int nv2a_vk_sharp_2d_is(void);
 
+/* The title's textures twice as large, those there are files for, made ahead of playing
+ * by a program of its own (nv2a_vk_upscaled.h): each is sampled as it is until its file has
+ * been read. RECOMP_NV2A_VK_TEXTURE_UPSCALE=on|off. Off by default. Any thread, any time:
+ * from the next frame on. And whether there are files, as of the start or the last time it
+ * was switched on. */
+void nv2a_vk_texture_upscale(int on);
+int nv2a_vk_texture_upscale_is(void);
+int nv2a_vk_texture_upscale_can(void);
+
 /* Samples of a pixel where the title draws with a depth buffer as large as a
  * picture, 1, 2, 4 or 8, or what the card has below that; what it draws without
  * depths keeps its pixels. And whether the fragment's program runs for each of them

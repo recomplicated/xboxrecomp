@@ -685,6 +685,27 @@ or quad (no pixel drawn twice), one sample to a pixel. Anything else blends as
 the card does. The console's dithering of a fade leaves some pixels at the
 lowest level; its pattern is not known.
 
+### Textures made larger
+
+Experimental, off by default (`texture_upscale`, `RECOMP_NV2A_VK_TEXTURE_UPSCALE=on`);
+F7 switches it. A program of its own makes the larger pictures, ahead of playing; the
+renderer only looks for their files. The files are the title's own pictures: never pass them on.
+
+#### The renderer (`nv2a_vk_upscaled.c`)
+
+- Which textures: 2D, without border texels or signed channels, 16 to 1024 texels a side,
+  linear ones too. A texture's name is made of its contents, colour format, levels and size,
+  whatever they are the moment it is drawn. This costs little: every texture is hashed for
+  changes anyway, and the names on disk are in a table.
+- A thread reads the files, a batch of up to 32 MB at a time; 8 MB a frame go to the card.
+  The title's texture is sampled until the larger one is whole, a few frames later.
+- The larger one has one level more, twice the size; the title's own stay below it.
+- On the card it keeps at most 1 GB or a quarter of the memory; the ones unused for longest
+  go first.
+- It writes and deletes nothing in the folder (`upscaled` beside the executable). A damaged
+  file is left alone, and the title's own texture drawn.
+- `RECOMP_NV2A_VK_STATS=1` says how many were read, and how many are still to come.
+
 ### Not done
 
 Logged once when a title uses it: stage program 8 (BRDF), dot mappings 5 to 7

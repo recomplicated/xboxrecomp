@@ -1646,10 +1646,15 @@ static const char *slot_make(Slot *s)
 }
 
 /* Esc: the settings menu, or shuts either. F1: the developer options. F10: the
- * performance panel. F8: a frame capture, when capture
- * is on (RECOMP_FRAME_CAPTURE, or the menu). Pause: an audio mark. */
+ * performance panel. F7: sharper textures on and off, saved as from the menu. F8: a
+ * frame capture, when capture is on (RECOMP_FRAME_CAPTURE, or the menu). Pause: an
+ * audio mark. */
 static int key_pressed(unsigned key)
 {
+    if (key == VK_F7) {
+        nv2a_vk_setting_choose(NV2A_VK_SET_TEXTURE_UPSCALE, !nv2a_vk_texture_upscale_is());
+        return 1;
+    }
     if (key == VK_F8 && nv2a_capture_on()) {
         nv2a_capture_request();
         return 1;

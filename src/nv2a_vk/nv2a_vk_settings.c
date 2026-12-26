@@ -63,6 +63,8 @@ static int  exact_depth_is(void)  { return nv2a_vk_exact_depth_is(); }
 static void exact_depth_set(int v) { nv2a_vk_exact_depth(v); }
 static int  sharp_2d_is(void)    { return nv2a_vk_sharp_2d_is(); }
 static void sharp_2d_set(int v)  { nv2a_vk_sharp_2d(v); }
+static int  upscale_is(void)     { return nv2a_vk_texture_upscale_is(); }
+static void upscale_set(int v)   { nv2a_vk_texture_upscale(v); }
 static int  overscan_is(void)    { return (int)nv2a_vk_present_overscan_is(); }
 static void overscan_set(int v)  { nv2a_vk_present_overscan((unsigned)v); }
 static int  interval_is(void)    { return (int)nv2a_pb_flip_interval(); }
@@ -273,6 +275,13 @@ static const struct {
       "Leaves out this much of the picture at each edge, as a TV of the time did, and "
       "enlarges the rest: the same share of the width and of the height, so nothing is "
       "stretched. For black bands a game leaves at the edges." },
+    { "texture_upscale", "RECOMP_NV2A_VK_TEXTURE_UPSCALE", ENV_HERE, kOff, kOffSays, upscale_is,
+      upscale_set, 0, 0, 0,
+      "Sharper textures",
+      "F7. Experimental. The game's textures at twice their size, made sharper ahead of playing "
+      "by a small neural network (the game's launcher makes them), in the folder upscaled beside "
+      "the game. Each looks as before until its file has been read.\n"
+      "Costs up to 1 GB of the graphics card's memory." },
     { "menu_opened", NULL, 0, kOpened, NULL, menu_opened_is, menu_opened_set, 0, 0, 0,
       NULL, NULL } };
 
@@ -319,7 +328,8 @@ const int nv2a_vk_basic_rows[NV2A_VK_BASIC_ROWS] = {
     NV2A_VK_SET_ANISO, NV2A_VK_SET_EXACT_DEPTH };
 
 const int nv2a_vk_advanced_rows[NV2A_VK_ADVANCED_ROWS] = {
-    NV2A_VK_SET_ASPECT, NV2A_VK_SET_OVERSCAN, NV2A_VK_SET_FILTER, NV2A_VK_SET_PANEL };
+    NV2A_VK_SET_ASPECT, NV2A_VK_SET_OVERSCAN, NV2A_VK_SET_FILTER, NV2A_VK_SET_TEXTURE_UPSCALE,
+    NV2A_VK_SET_PANEL };
 
 int nv2a_vk_basic_group_starts(int which) { return valid(which) && k[which].group; }
 

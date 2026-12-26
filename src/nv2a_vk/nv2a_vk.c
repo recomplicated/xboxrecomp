@@ -30,6 +30,7 @@
 #include "nv2a_vk_pipeline_cache.h"
 #include "nv2a_vk_pipelines.h"
 #include "nv2a_vk_present.h"
+#include "nv2a_vk_upscaled.h"
 #include "nv2a_vk_settings.h"
 #include "nv2a_vk_tex.h"
 #include "nv2a_vk_vtx.h"
@@ -137,7 +138,19 @@ typedef struct Texture {
     uint32_t kind, slot;
     VkImageLayout layout;       /* of the drawn ones */
     Part    *parts;
+    struct Larger *larger;      /* them made larger, if there is a file; this frame's */
 } Texture;
+
+/* A texture's contents made larger (nv2a_vk_upscaled.h), kept apart from the textures: the
+ * same picture loaded again, or elsewhere, has it at once. */
+typedef struct Larger {
+    struct Larger *next;        /* in its hash bucket */
+    uint64_t id, last_use;
+    uint32_t state, slot;       /* LARGER_* */
+    uint32_t width, height, levels;
+    Image    img;
+    VkDeviceSize bytes;
+} Larger;
 
 typedef struct { uint32_t key[4]; VkSampler sampler; } Sampler;
 
@@ -258,6 +271,8 @@ static volatile LONG s_exact_depth = 1;    /* as asked for; on where the card ca
 /* Of those, what chooses shaders, as drawn now: what is asked for, once its shaders are
  * there in a title's run. The samples are g.samples. */
 static Nv2aVkQuality s_now = { 1, 0, NV2A_VK_ALPHA_TEST_AA_SHARP, 0 };
+static volatile LONG s_upscale;         /* nv2a_vk_texture_upscale() */
+static volatile LONG s_upscaled;        /* how many files there are for it (larger_open()) */
 static volatile LONG s_sharp_2d = 1;    /* likewise */
 static volatile LONG s_picture;         /* the last shown: its scale and size */
 static volatile LONG s_aspect = NV2A_VK_ASPECT_AUTO;
@@ -3009,10 +3024,350 @@ static int texture_upload(Texture *t, uint32_t color, uint32_t pitch)
 
 static void texture_release(Texture *t)
 {
+    t->larger = NULL;
     if (t->img.image)
         retire(&t->img, t->kind, t->slot);
     free(t->parts);
     t->parts = NULL;
+}
+
+/* ---- textures made larger ----------------------------------------------- */
+
+/* A texture there is a file for (nv2a_vk_upscaled.h) is sampled as the title has it until
+ * the larger one is on the card, some frames later. */
+enum { LARGER_FILE = 0, LARGER_READ, LARGER_DONE, LARGER_NOT };
+
+#define LARGER_BUCKETS 1024u
+#define LARGER_UNUSED 600u                      /* frames, and one is forgotten */
+#define LARGER_RECENT 60u                       /* frames, and it is not worth reading */
+#define LARGER_MOST ((VkDeviceSize)1 << 30)     /* bytes kept, or a quarter of the card's */
+static Larger *s_larger[LARGER_BUCKETS];
+static struct {
+    VkDeviceSize bytes, most;
+    uint32_t read, bad, waiting;
+} s_larger_all;
+
+static uint64_t larger_id(const Texture *t)
+{
+    const Nv2aVkTexInfo *i = &t->info;
+    uint32_t least = i->width < i->height ? i->width : i->height;
+    uint32_t most = i->width > i->height ? i->width : i->height;
+
+    if (i->faces != 1 || i->depth != 1 || i->bordered || t->filter
+        || i->format > NV2A_VK_BC3 || least < 16 || most > 1024)
+        return 0;
+    return nv2a_vk_upscaled_id(t->hash, t->format_word >> 8 & 0xFF, i->levels, i->width,
+                               i->height);
+}
+
+/* At a texture's first use in a frame: what there is for its contents. */
+static void larger_find(Texture *t)
+{
+    uint64_t id = s_upscale && s_upscaled ? larger_id(t) : 0;
+    Larger **p, *l;
+
+    t->larger = NULL;
+    if (!id || !nv2a_vk_upscaled_has(id))
+        return;
+    for (p = &s_larger[(id ^ id >> 32) % LARGER_BUCKETS]; (l = *p) != NULL; p = &l->next)
+        if (l->id == id)
+            break;
+    if (!l) {
+        l = (Larger *)calloc(1, sizeof *l);
+        if (!l)
+            return;
+        l->id = id;
+        l->width = t->info.width * 2;
+        l->height = t->info.height * 2;
+        l->levels = t->info.levels + 1;
+        *p = l;
+    }
+    t->larger = l;
+}
+
+static void larger_drop(Larger *l, uint32_t state)
+{
+    retire(&l->img, 1, l->slot);
+    s_larger_all.bytes -= l->bytes;
+    l->state = state;
+}
+
+/* Room for that many bytes more, the longest unused going first. */
+static int larger_room(VkDeviceSize bytes)
+{
+    while (s_larger_all.bytes + bytes > s_larger_all.most) {
+        Larger *oldest = NULL, *l;
+        uint32_t i;
+
+        for (i = 0; i < LARGER_BUCKETS; i++)
+            for (l = s_larger[i]; l; l = l->next)
+                if (l->state == LARGER_DONE && l->last_use + 120 < g.frame
+                    && (!oldest || l->last_use < oldest->last_use))
+                    oldest = l;
+        if (!oldest)
+            return 0;
+        larger_drop(oldest, LARGER_FILE);
+    }
+    return 1;
+}
+
+/* Its image, and all that goes with it. */
+static int larger_image(Larger *l)
+{
+    VkDeviceSize bytes = (VkDeviceSize)l->width * l->height * 16 / 3;
+
+    if (!larger_room(bytes)) {
+        say_once(18, "larger textures: no more memory for them, MB",
+                 (uint32_t)(s_larger_all.bytes >> 20));
+        return 0;
+    }
+    if (!s_free_count[1]
+        || !image_create(&l->img, VK_FORMAT_R8G8B8A8_UNORM,
+                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                         COLOR_BIT, l->width, l->height, 1, 1, l->levels, 0, "rgba")) {
+        l->state = LARGER_NOT;
+        return 0;
+    }
+    l->slot = s_free_slots[1][--s_free_count[1]];
+    l->bytes = bytes;
+    s_larger_all.bytes += bytes;
+    return 1;
+}
+
+/* The files are read a batch at a time by a thread, and the texels go from its memory to
+ * the card BATCH_SLICE bytes a frame. */
+#define BATCH_BYTES ((VkDeviceSize)32 << 20)    /* the largest texture is 22 MB */
+#define BATCH_SLICE ((VkDeviceSize)8 << 20)
+#define BATCH_MOST  64u
+enum {
+    BATCH_IDLE = 0,
+    BATCH_FILES,                /* the thread has it, */
+    BATCH_FILED,                /* and is done */
+    BATCH_COPY,                 /* a part of the copying each frame, */
+    BATCH_CARD                  /* all recorded: until the GPU is done */
+};
+static struct {
+    VkBuffer buffer;
+    uint8_t *map;
+    int      failed;            /* there is no memory for it */
+    volatile LONG state;        /* BATCH_* */
+    uint32_t count, item, level, row;   /* how far the copying is */
+    VkDeviceSize at;
+    uint64_t until;             /* the frame at which the GPU is done with it */
+    Larger  *of[BATCH_MOST];
+    Nv2aVkUpscaled file[BATCH_MOST + 1];
+} s_batch;
+
+static int batch_memory(void)
+{
+    VkBufferCreateInfo ci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    VkMemoryRequirements req;
+    VkDeviceMemory mem;
+
+    if (s_batch.map || s_batch.failed)
+        return s_batch.map != NULL;
+    s_batch.failed = 1;
+    ci.size = BATCH_BYTES;
+    ci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    if (vkCreateBuffer(g.dev, &ci, NULL, &s_batch.buffer) != VK_SUCCESS)
+        return 0;
+    vkGetBufferMemoryRequirements(g.dev, s_batch.buffer, &req);
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                                                         | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(g.dev, &ai, NULL, &mem) != VK_SUCCESS)
+        return 0;
+    return vkBindBufferMemory(g.dev, s_batch.buffer, mem, 0) == VK_SUCCESS
+        && vkMapMemory(g.dev, mem, 0, VK_WHOLE_SIZE, 0, (void **)&s_batch.map) == VK_SUCCESS;
+}
+
+static DWORD WINAPI batch_files(void *arg)
+{
+    uint32_t i;
+
+    (void)arg;
+    for (i = 0; i < s_batch.count; i++)
+        nv2a_vk_upscaled_read(&s_batch.file[i], s_batch.map);
+    InterlockedExchange(&s_batch.state, BATCH_FILED);
+    return 0;
+}
+
+static void batch_thread(void)
+{
+    HANDLE t;
+
+    s_batch.state = BATCH_FILES;
+    t = CreateThread(NULL, 0, batch_files, NULL, 0, NULL);
+    if (t) {
+        SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL);
+        CloseHandle(t);
+    } else {
+        batch_files(NULL);
+    }
+}
+
+/* What was sampled lately and is not on the card, as much as fits; the long unused are
+ * forgotten. No texture has one of those: this frame has found none yet. */
+static void larger_look(void)
+{
+    const int gather = s_upscale && !s_batch.state;
+    VkDeviceSize at = 0;
+    Larger **p, *l;
+    uint32_t i;
+
+    s_larger_all.waiting = 0;
+    if (gather)                         /* k is past the last where there are BATCH_MOST */
+        s_batch.count = s_batch.item = s_batch.level = s_batch.row = 0;
+    for (i = 0; i < LARGER_BUCKETS; i++)
+        for (p = &s_larger[i]; (l = *p) != NULL;) {
+            const int unused = l->last_use + LARGER_UNUSED < g.frame;
+            Nv2aVkUpscaled *k = &s_batch.file[s_batch.count];
+            VkDeviceSize bytes;
+
+            if (l->state == LARGER_DONE && unused && !s_upscale)
+                larger_drop(l, LARGER_FILE);    /* switched off: the card has them back */
+            if (l->state == LARGER_FILE && unused) {
+                *p = l->next;
+                free(l);
+                continue;
+            }
+            p = &l->next;
+            if (l->state == LARGER_READ)
+                s_larger_all.waiting++;
+            if (l->state != LARGER_FILE || l->last_use + LARGER_RECENT < g.frame)
+                continue;
+            s_larger_all.waiting++;
+            bytes = nv2a_vk_upscaled_bytes(l->width, l->height, l->levels);
+            if (!gather || s_batch.count == BATCH_MOST || at + bytes > BATCH_BYTES
+                || !batch_memory() || !larger_image(l))
+                continue;
+            k->id = l->id;
+            k->width = l->width;
+            k->height = l->height;
+            k->levels = l->levels;
+            k->at = (size_t)at;
+            at += bytes;
+            l->state = LARGER_READ;
+            s_batch.of[s_batch.count++] = l;
+        }
+    if (gather && s_batch.count)
+        batch_thread();
+}
+
+/* One frame's part of the copying. 1: that was the last. */
+static int batch_copy(void)
+{
+    VkDeviceSize left = BATCH_SLICE;
+
+    end_rendering();
+    begin_recording();
+    for (; s_batch.item < s_batch.count; s_batch.item++, s_batch.level = s_batch.row = 0) {
+        const Nv2aVkUpscaled *k = &s_batch.file[s_batch.item];
+        Larger *l = s_batch.of[s_batch.item];
+
+        if (!k->ok)
+            continue;
+        if (!left)
+            return 0;
+        if (!s_batch.level && !s_batch.row) {
+            s_batch.at = k->at;
+            image_barrier(g.cmd, l->img.image, COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
+                          TRANSFER, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        }
+        while (left && s_batch.level < k->levels) {
+            const uint32_t w = k->width >> s_batch.level ? k->width >> s_batch.level : 1;
+            const uint32_t h = k->height >> s_batch.level ? k->height >> s_batch.level : 1;
+            const uint32_t rows = h - s_batch.row;
+            const VkDeviceSize fit = left / (4 * w);
+            VkBufferImageCopy c = { 0 };
+
+            c.bufferOffset = s_batch.at;
+            c.imageSubresource.aspectMask = COLOR_BIT;
+            c.imageSubresource.mipLevel = s_batch.level;
+            c.imageSubresource.layerCount = 1;
+            c.imageOffset.y = (int32_t)s_batch.row;
+            c.imageExtent.width = w;
+            c.imageExtent.height = !fit ? 1 : fit < rows ? (uint32_t)fit : rows;
+            c.imageExtent.depth = 1;
+            vkCmdCopyBufferToImage(g.cmd, s_batch.buffer, l->img.image,
+                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+            s_batch.at += (VkDeviceSize)c.imageExtent.height * w * 4;
+            left -= fit ? (VkDeviceSize)c.imageExtent.height * w * 4 : left;
+            s_batch.row += c.imageExtent.height;
+            if (s_batch.row == h) {
+                s_batch.row = 0;
+                s_batch.level++;
+            }
+        }
+        if (s_batch.level < k->levels)
+            return 0;
+        image_barrier(g.cmd, l->img.image, COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, TRANSFER,
+                      VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                      ANY_ACCESS);
+        write_descriptor(1, l->slot, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, l->img.view,
+                         VK_NULL_HANDLE);
+        l->state = LARGER_DONE;         /* sampled from the next command on */
+        s_larger_all.read++;
+    }
+    return 1;
+}
+
+/* Which files there are: at the start, and whenever it is switched on. */
+static void larger_open(void)
+{
+    uint32_t i;
+    Larger *l;
+
+    s_upscaled = (LONG)nv2a_vk_upscaled_open();
+    if (s_upscale)
+        fprintf(stderr, "[NV2A-VK] larger textures on disk: %u\n", (unsigned)s_upscaled);
+    for (i = 0; i < LARGER_BUCKETS; i++)
+        for (l = s_larger[i]; l; l = l->next)
+            if (l->state == LARGER_NOT)         /* its file may be another now */
+                l->state = LARGER_FILE;
+}
+
+/* Between two frames, at the start of the next one's commands: the last one's picture
+ * does not wait for it. */
+static void larger_step(void)
+{
+    static LONG on;
+    uint32_t i;
+
+    if (g.lost)
+        return;
+    if (!s_larger_all.most) {
+        VkDeviceSize card = 0;
+
+        for (i = 0; i < g.mem.memoryHeapCount; i++)
+            if (g.mem.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT
+                && g.mem.memoryHeaps[i].size > card)
+                card = g.mem.memoryHeaps[i].size;
+        s_larger_all.most = card / 4 < LARGER_MOST ? card / 4 : LARGER_MOST;
+    }
+    if (on != s_upscale && s_batch.state != BATCH_FILES) {
+        on = s_upscale;
+        if (on)
+            larger_open();
+    }
+    if (s_batch.state == BATCH_CARD && g.frame >= s_batch.until)
+        s_batch.state = BATCH_IDLE;
+    larger_look();
+    if (s_batch.state == BATCH_FILED) {
+        for (i = 0; i < s_batch.count; i++)
+            if (!s_batch.file[i].ok) {
+                larger_drop(s_batch.of[i], LARGER_NOT);
+                s_larger_all.bad++;
+            }
+        s_batch.state = BATCH_COPY;
+    }
+    if (s_batch.state == BATCH_COPY && batch_copy()) {
+        s_batch.state = BATCH_CARD;
+        s_batch.until = g.frame + g.frame_count + 1;
+    }
 }
 
 static uint64_t texture_hash(const Texture *t)
@@ -3205,10 +3560,13 @@ typedef struct {
     uint32_t kind, slot, width, height, levels;
     int linear, border;
     int reciprocal;                     /* depths, 1 over each */
+    uint32_t finer;                     /* of levels, above the title's: made larger */
+    Texture *texture;
 } Sampled;
 
-static void sampled_texture(Sampled *out, const Texture *t)
+static void sampled_texture(Sampled *out, Texture *t)
 {
+    out->texture = t;
     out->kind = t->kind;
     out->slot = t->slot;
     out->width = t->info.width;
@@ -3822,6 +4180,7 @@ static int texture_for(const Nv2aBatchTexture *b, uint32_t format_word, Sampled 
         return 0;
     if (t->frame != g.frame || t->written != s_textures_written) {
         double from = draw_ms();
+        int first = t->frame != g.frame;
 
         t->frame = g.frame;
         t->written = s_textures_written;
@@ -3832,12 +4191,15 @@ static int texture_for(const Nv2aBatchTexture *b, uint32_t format_word, Sampled 
 
             texture_release(t);
             t->hash = h;
+            first = 1;
             if (!texture_upload(t, b->t.color, b->t.pitch)) {
                 say_once(3, "no room for a texture", key.info.host_bytes);
                 image_destroy(&t->img);
             }
             nv2a_perf_phase(phase);
         }
+        if (first)
+            larger_find(t);
         s_stats.texture_ms += draw_ms() - from;
     }
     t->last_use = g.frame;
@@ -3878,9 +4240,10 @@ static VkSamplerAddressMode wrap(uint32_t mode)
 }
 
 /* SET_TEXTURE_ADDRESS, _CONTROL0, _FILTER and the border colour, as one of the
- * samplers the shader indexes. */
+ * samplers the shader indexes. `finer`: of the levels, those above the title's. */
 static uint32_t sampler_for(uint32_t address, uint32_t control0, uint32_t filter,
-                            uint32_t border, int border_color, uint32_t levels)
+                            uint32_t border, int border_color, uint32_t levels,
+                            uint32_t finer)
 {
     VkSamplerCreateInfo ci = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
     VkSamplerCustomBorderColorCreateInfoEXT bc =
@@ -3898,12 +4261,12 @@ static uint32_t sampler_for(uint32_t address, uint32_t control0, uint32_t filter
         border = 0;
     }
     /* Not what is drawn texel for texel, or compared as a depth. */
-    if (levels > 1 && mag != 1 && (min == 4 || min == 6) && (control0 & 0x3FFC0u)
+    if (levels - finer > 1 && mag != 1 && (min == 4 || min == 6) && (control0 & 0x3FFC0u)
         && least > aniso)
         aniso = least;
     key[0] = address & 0x000F0F0Fu;
     key[1] = (control0 & 0x3FFFFFC0u) | aniso;
-    key[2] = (filter & 0x0FFF1FFFu) | (levels << 28);
+    key[2] = (filter & 0x0FFF1FFFu) | (levels << 28) | (finer << 13);
     key[3] = border;
     for (i = 0; i < s_sampler_count; i++)
         if (!memcmp(s_samplers[i].key, key, sizeof key))
@@ -3926,13 +4289,18 @@ static uint32_t sampler_for(uint32_t address, uint32_t control0, uint32_t filter
     if (bias < -g.props.limits.maxSamplerLodBias)
         bias = -g.props.limits.maxSamplerLodBias;
     ci.mipLodBias = bias;
-    if (min == 1 || min == 2 || levels < 2) {
+    if (min == 1 || min == 2 || levels - finer < 2) {
         /* No mip levels, but both filters: Vulkan magnifies at LOD 0. */
         ci.minLod = 0.0f;
-        ci.maxLod = 0.25f;
+        ci.maxLod = finer ? (float)finer : 0.25f;
+        if (finer)
+            ci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
     } else {
         ci.minLod = (float)((control0 >> 18) & 0xFFF) / 256.0f;
         ci.maxLod = (float)((control0 >> 6) & 0xFFF) / 256.0f;
+        if (ci.minLod > 0.0f)           /* a title's own limit stays at its level */
+            ci.minLod += (float)finer;
+        ci.maxLod += (float)finer;
         if (ci.maxLod > (float)(levels - 1))
             ci.maxLod = (float)(levels - 1);
         if (ci.minLod > ci.maxLod)
@@ -5113,6 +5481,17 @@ static void fill_stage(GpuDraw *d, const Nv2aRawBatch *b, uint32_t st, uint32_t 
                  want << 4 | t.kind);
         return;
     }
+    if (s_upscale && t.texture) {
+        Larger *l = t.texture->larger;
+
+        if (l)
+            l->last_use = g.frame;
+        if (l && l->state == LARGER_DONE) {
+            t.slot = l->slot;
+            t.finer = 1;
+            t.levels++;
+        }
+    }
     s->kind = t.kind;
     s->image = t.slot;
     s->scale[0] = t.linear ? 1.0f / (float)t.width : 1.0f;
@@ -5133,7 +5512,7 @@ static void fill_stage(GpuDraw *d, const Nv2aRawBatch *b, uint32_t st, uint32_t 
         s->lum[1] = depth_scale(&depth, &s->lum[0]) ? 1.0f / 18446744073709551616.0f : 1.0f;
     }
     s->smp = sampler_for(reg[0x08 / 4], reg[0x0C / 4], filter, bt->border, bt->border_color,
-                         t.levels);
+                         t.levels, t.finer);
     s->flags |= (reg[0x0C / 4] >> 2) & 1;           /* ALPHA_KILL_ENABLE */
     if (s_sharp_2d && t.kind == 1 && !(s->flags & 4) && ((filter >> 24) & 0xF) != 1)
         s->flags |= 32;                 /* batch.frag's sharp(): it tells which draws. Set at
@@ -5855,6 +6234,12 @@ static void report(void)
     }
     if (!on || ++flips % 60)
         return;
+    if (s_upscale) {
+        fprintf(stderr, "[NV2A-VK] larger textures since the start: %u read, %u files no good;"
+                " %u still to come, %u MB on the card\n",
+                s_larger_all.read, s_larger_all.bad, s_larger_all.waiting,
+                (unsigned)(s_larger_all.bytes >> 20));
+    }
     fprintf(stderr, "[NV2A-VK] refused draws and clears since the start: %u\n",
             s_stats.refused);
     fprintf(stderr, "[NV2A-VK] batches not drawn since the start, vertices the card"
@@ -6165,6 +6550,12 @@ int nv2a_vk_exact_depth_is(void) { return (int)s_exact_depth; }
 
 int nv2a_vk_exact_depth_can(void) { return g.has_exact_depth; }
 
+void nv2a_vk_texture_upscale(int on) { InterlockedExchange(&s_upscale, on != 0); }
+
+int nv2a_vk_texture_upscale_is(void) { return (int)s_upscale; }
+
+int nv2a_vk_texture_upscale_can(void) { return s_upscaled != 0; }
+
 void nv2a_vk_sharp_2d(int on) { InterlockedExchange(&s_sharp_2d, on != 0); }
 
 int nv2a_vk_sharp_2d_is(void) { return (int)s_sharp_2d; }
@@ -6208,6 +6599,7 @@ static void present(const Nv2aPresent *p)
     samples = s_ahead ? s_now.samples : samples_wanted();
     if ((g.scale != scale || g.samples != samples) && !g.lost)
         rescale(scale, samples);
+    larger_step();
     report();
 }
 
@@ -7311,6 +7703,7 @@ static const char *start(void)
         return failed;
     nv2a_backend_register(&s_table);
     g.frame = 1;
+    s_upscaled = (LONG)nv2a_vk_upscaled_open();
     nv2a_vk_present_start(g.instance, g.phys, g.dev, g.family, g.show_queue,
                           g.show_queue == g.queue, g.timeline);
     e = getenv("RECOMP_NV2A_VK_STATS");

@@ -192,6 +192,8 @@ const char *unsupported(int which)
 {
     if (which == NV2A_VK_SET_EXACT_DEPTH && !nv2a_vk_exact_depth_can())
         return "Not supported by this graphics card or its driver.";
+    if (which == NV2A_VK_SET_TEXTURE_UPSCALE && !nv2a_vk_texture_upscale_can())
+        return "The folder upscaled beside the game has none. For the games that have them, the launcher makes them.";
     return nullptr;
 }
 
@@ -205,7 +207,8 @@ void setting_unsupported(int which, float left)
     const ImGuiCol bars[] = { ImGuiCol_Header, ImGuiCol_HeaderHovered, ImGuiCol_HeaderActive };
     for (ImGuiCol c : bars)
         ImGui::PushStyleColor(c, ImVec4(0.25f, 0.25f, 0.25f, 1.0f));     // selected: readable
-    stepper(nv2a_vk_setting_label(which), false, left, "Not supported", false, false, &round);
+    stepper(nv2a_vk_setting_label(which), false, left,
+            which == NV2A_VK_SET_TEXTURE_UPSCALE ? "None made" : "Not supported", false, false, &round);
     ImGui::PopStyleColor(4);
     help_is(unsupported(which), nullptr);
     ImGui::PopID();
@@ -415,7 +418,7 @@ void basic(float left)
         ImGui::Text("Compiling shaders, %d of %d: the change follows", done, count);
 }
 
-// Changed at once: the picture's shape, crop and fit; then the panel.
+// Changed at once: the picture's shape, crop and fit, and its textures; then the panel.
 void advanced(float left)
 {
     float wrap = ImGui::GetContentRegionAvail().x, high = 0.0f;
@@ -424,7 +427,10 @@ void advanced(float left)
     for (int which : nv2a_vk_advanced_rows) {
         if (which == NV2A_VK_SET_PANEL)
             gap();
-        setting(which, left, false);
+        if (unsupported(which))
+            setting_unsupported(which, left);
+        else
+            setting(which, left, false);
         if (which == nv2a_vk_advanced_rows[0])
             ImGui::SetItemDefaultFocus();       // for the keyboard
         high = ImMax(high, ImGui::CalcTextSize(tip(which), nullptr, false, wrap).y);

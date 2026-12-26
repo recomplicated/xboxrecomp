@@ -28,7 +28,7 @@ function(nv2a_vk_add_to target)
         ${NV2A_VK_DIR}/nv2a_vk_settings.c ${NV2A_VK_DIR}/nv2a_vk_pipeline_cache.c
         ${NV2A_VK_DIR}/nv2a_vk_pipelines.c
         ${NV2A_VK_DIR}/nv2a_vk_progress.c ${NV2A_VK_DIR}/nv2a_vk_smooth.c
-        ${NV2A_VK_DIR}/nv2a_vk_mods.c)
+        ${NV2A_VK_DIR}/nv2a_vk_mods.c ${NV2A_VK_DIR}/nv2a_vk_upscaled.c)
     target_include_directories(${target} PRIVATE
         ${NV2A_VK_DIR} ${NV2A_VK_DIR}/.. ${XBOXRECOMP_VULKAN_INCLUDE})
     if(TARGET xr_settings)              # settings.ini, as the rest of the runtime has it
