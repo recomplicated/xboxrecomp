@@ -18,6 +18,15 @@ if(NOT WIN32)
 endif()
 add_test(NAME nv2a-vk-shrink COMMAND nv2a-vk-shrink-test)
 
+# The larger textures' colours: no Vulkan needed.
+set(U ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/texture_upscale)
+add_executable(texture-colours-test texture_colours_test.c ${U}/colours.c)
+target_include_directories(texture-colours-test PRIVATE ${U})
+if(NOT WIN32)
+    target_link_libraries(texture-colours-test PRIVATE m)
+endif()
+add_test(NAME texture-colours COMMAND texture-colours-test)
+
 # Draws through the executor, read back (-DXBOXRECOMP_NV2A_VK=ON): 77, skipped,
 # where there is no Vulkan 1.3 device. The window output's test has the
 # performance panel with -DXBOXRECOMP_IMGUI=<Dear ImGui's folder>.
