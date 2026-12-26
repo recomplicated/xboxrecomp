@@ -5438,6 +5438,54 @@ static void cut_out_each(uint32_t n)
     s_quad_w = 1.0f;
 }
 
+/* A slope with an alpha test, then the same without, where it is no farther: all over the
+ * first, however the first's samples are tested. With corners far outside too, whose depth
+ * is the card's. */
+static void drawn_over(uint32_t n)
+{
+    uint32_t run, each, how, i, px, wrong;
+
+    if (!nv2a_vk_exact_depth_can())
+        return;
+    nv2a_vk_exact_depth(1);
+    for (run = 0; run < 4; run++)
+        for (how = 0; how < NV2A_VK_ALPHA_TEST_AA_MODES; how++) {
+            const float right = run & 2 ? 2000.0f : 32.0f;
+            const float x[4] = { 0, right, right, 0 }, y[4] = { 0, 0, 8, 8 };
+
+            each = run & 1;
+            nv2a_vk_shade_samples((int)each);
+            nv2a_vk_alpha_test_aa((Nv2aVkAlphaTestAa)how);
+            many_surface();
+            depths(1);
+            clear(0xFF000000u);
+            method(0x0354, 0x203);
+            for (i = 0; i < 4; i++) {
+                corner(i, x[i], y[i]);
+                put_float(POS_AT + 16 * i + 8, 5000.0f + 100.0f * x[i] - 300.0f * y[i]);
+            }
+            method(0x0300, 1);
+            method(0x033C, 0x204);
+            method(0x0340, 0x40);
+            diffuse(0xFFFF0000u);
+            drawn_as(8, 4);
+            method(0x0300, 0);
+            diffuse(0xFF00FF00u);
+            drawn_as(8, 4);
+            depths(0);
+            flip();
+            for (wrong = 0, px = 0; px < 32; px++)
+                wrong += many_pixel(px, 4) != 0xFF00FF00u;
+            if (wrong)
+                printf("drawn over: %u samples, run %u, alpha test %u\n", n, run, how);
+            CHECK(wrong == 0);
+            main_surface();
+        }
+    nv2a_vk_shade_samples(0);
+    nv2a_vk_alpha_test_aa(NV2A_VK_ALPHA_TEST_AA_SHARP);
+    nv2a_vk_exact_depth(0);
+}
+
 /* 16x16 texels on 4x4 pixels, of a picture's or of something at a distance. */
 static uint32_t textured(float w, uint32_t control0, uint32_t filter)
 {
@@ -5577,6 +5625,7 @@ static void test_many(void)
                 test_w_buffer();
                 nv2a_vk_alpha_test_aa(NV2A_VK_ALPHA_TEST_AA_SHARP);
                 shaded_each(n);
+                drawn_over(n);
             } else {
                 /* Larger as well: averaged twice on its way back. */
                 many_surface();

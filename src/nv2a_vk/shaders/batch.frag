@@ -30,7 +30,7 @@ layout(set = 0, binding = 2) uniform texture3D   images3d[];
 layout(set = 0, binding = 3) uniform textureCube cubes[];
 layout(set = 0, binding = 4) uniform sampler     samplers[];
 
-#ifdef EACH
+#if defined(EACH) || defined(CUTOUT)
 layout(location = 0) in vec4 i_d0;
 layout(location = 1) in vec4 i_d1;
 layout(location = 2) in float i_fog;
@@ -85,7 +85,7 @@ void inputs()
 {
     vec2 none = vec2(0.0);
 
-    if (abs(gl_FragCoord.w - 1.0) < 1e-6) {
+    if ((state_flags() & 1u << 28) != 0u || abs(gl_FragCoord.w - 1.0) < 1e-6) {
         finer = 0.0;
         d0 = interpolateAtOffset(i_d0, none);
         d1 = interpolateAtOffset(i_d1, none);
@@ -113,6 +113,43 @@ void inputs()
 #define FINER , finer
 #else
 #define FINER
+#endif
+
+#ifdef CUTOUT
+// In the middle of the pixel, or at a sample: only its alpha test is the sample's own.
+// The depth stays the pixel's, which what is drawn over it later (its light) has too.
+vec4 d0, d1, b0, b1, tex[4];
+float fog;
+
+void inputs(int i, bool at_sample)
+{
+    if (!at_sample) {
+        d0 = i_d0;
+        d1 = i_d1;
+        b0 = i_b0;
+        b1 = i_b1;
+        fog = i_fog;
+        tex[0] = i_tex[0];
+        tex[1] = i_tex[1];
+        tex[2] = i_tex[2];
+        tex[3] = i_tex[3];
+        return;
+    }
+    d0 = interpolateAtSample(i_d0, i);
+    d1 = interpolateAtSample(i_d1, i);
+    b0 = interpolateAtSample(i_b0, i);
+    b1 = interpolateAtSample(i_b1, i);
+    fog = interpolateAtSample(i_fog, i);
+    tex[0] = interpolateAtSample(i_tex[0], i);
+    tex[1] = interpolateAtSample(i_tex[1], i);
+    tex[2] = interpolateAtSample(i_tex[2], i);
+    tex[3] = interpolateAtSample(i_tex[3], i);
+}
+
+bool lost;
+#define LOSE lost = true
+#else
+#define LOSE demote
 #endif
 
 vec4 argb(uint c)
@@ -216,7 +253,7 @@ vec4 sample_stage(uint st, vec3 c)
     default: return vec4(1.0);          // unusable: multiplies through
     }
     if ((s.flags & 1u) != 0u && v.a == 0.0)
-        demote;
+        LOSE;
     return v;
 }
 
@@ -285,7 +322,7 @@ void run_stage(uint st)
         uint less = (state_clip_plane() >> (st * 4u)) & 0xFu;
         for (uint j = 0u; j < 4u; j++)
             if ((((less >> j) & 1u) != 0u) == (c[j] >= 0.0))
-                demote;
+                LOSE;
         t[st] = vec4(0.0);
         break;
     }
@@ -312,7 +349,7 @@ void run_stage(uint st)
         float z = dots[(st - 1u) & 3u] * draws[push.index].surface.z
                 * ((state_flags() & 1024u) != 0u ? exp2(-64.0) : 1.0) / dots[st];
         if ((state_flags() & 2048u) == 0u && !(z >= 0.0 && z <= 1.0))
-            demote;
+            LOSE;
         if ((state_flags() & 1u << 24) != 0u)
             z = draws[push.index].surface.z / max(z, draws[push.index].surface.z);
         gl_FragDepth = clamp(z, 0.0, 1.0);
@@ -672,6 +709,29 @@ vec2 ff_mul(vec2 a, float b)
 }
 #endif
 
+// colour, from the inputs.
+void shade()
+{
+    dots = float[](0.0, 0.0, 0.0, 0.0);
+    if (SPECIALIZED) {          // no loop, for what its index decides to be constant
+        run_stage(0u);
+        run_stage(1u);
+        run_stage(2u);
+        run_stage(3u);
+    } else {
+        for (uint i = 0u; i < 4u; i++)
+            run_stage(i);
+    }
+    pick_colours();
+    if ((state_flags() & 1u) != 0u)
+        color = combiners();
+    else {          // never set up: stage 0 times the diffuse colour
+        precise vec4 plain = colours[0] * ((state_stage_program() & 0x1Fu) != 0u
+                                           ? t[0] : vec4(1.0));
+        color = clamp(plain, 0.0, 1.0);
+    }
+}
+
 void main()
 {
 #ifdef EXACT_DEPTH
@@ -711,30 +771,30 @@ void main()
         if (w < draws[push.index].range.x || w > draws[push.index].range.y)
             demote;
     }
-    dots = float[](0.0, 0.0, 0.0, 0.0);
-    if (SPECIALIZED) {          // no loop, for what its index decides to be constant
-        run_stage(0u);
-        run_stage(1u);
-        run_stage(2u);
-        run_stage(3u);
-    } else {
-        for (uint i = 0u; i < 4u; i++)
-            run_stage(i);
-    }
-    pick_colours();
-    if ((state_flags() & 1u) != 0u)
-        color = combiners();
-    else {          // never set up: stage 0 times the diffuse colour
-        precise vec4 plain = colours[0] * ((state_stage_program() & 0x1Fu) != 0u
-                                           ? t[0] : vec4(1.0));
-        color = clamp(plain, 0.0, 1.0);
-    }
 #ifdef CUTOUT
-    int n = covered(color.a);
-    if (n == 0)
+    bool each = (state_flags() & 0xC000u) == 0xC000u;
+    bool is_flat = abs(gl_FragCoord.w - 1.0) < 1e-6;    // its pixels stay what they are
+    int tests = each ? 1 << (state_flags() >> 12 & 3u) : 1, mask = 0;
+    vec4 sum = vec4(0.0);
+    float passed = 0.0;
+    for (int i = 0; i < tests; i++) {
+        inputs(i, each && !is_flat);
+        lost = false;
+        shade();
+        int n = each ? (alpha_passes(color.a) ? 1 : 0) : covered(color.a);
+        if (!lost && n > 0) {
+            sum += color;
+            passed += 1.0;
+            mask |= ((1 << n) - 1) << i;
+        }
+    }
+    if (mask == 0)
         demote;
-    gl_SampleMask[0] = (1 << n) - 1;
+    if (each)                   // the samples' own colours, on their average
+        color = sum / max(passed, 1.0);
+    gl_SampleMask[0] = mask;
 #else
+    shade();
 #ifdef EACH                 // one of the samples its own alpha covers
     uint how = state_flags() >> 14 & 3u;
     if (how == 1u || how == 2u) {

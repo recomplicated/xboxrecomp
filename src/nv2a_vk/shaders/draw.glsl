@@ -33,6 +33,7 @@ struct Draw {
                         // 1 << 24: the depth buffer holds 1 over each depth
                         // 1 << 25: the depth is w, 1 << 26: no w outside `range`
                         // 1 << 27: added here to the faded surface (faded())
+                        // 1 << 28: each sample shaded, but as the pixel
     uint alpha_func;    // 0: no test, else the GL compare function
     uint alpha_ref;
     uint fog_color;

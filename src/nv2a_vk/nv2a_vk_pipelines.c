@@ -165,7 +165,7 @@ static void state_words(const GpuDraw *d, uint32_t *w)
     for (i = 0; i < 20; i += 5)
         if (((d->stage_program >> i) & 0x1F) == 10)
             w[4] |= d->flags & FLAG_RECIPROCAL;
-    w[4] |= d->flags & (FLAG_RANGE | FLAG_FADED);
+    w[4] |= d->flags & (FLAG_RANGE | FLAG_FADED | FLAG_SHADE_ONCE);
     w[5] = d->alpha_func;
     w[8] = vectors ? d->dot_mapping & 0x777 : 0;
     w[9] = depths ? d->shadow_func & 7 : 0;
@@ -1006,11 +1006,7 @@ static void ahead_fragments(uint64_t k, const Nv2aVkQuality *q)
         return;
     ahead(many | each);
     ahead(many | each | KEY_DEPTH_REPLACE);
-    if (q->alpha == NV2A_VK_ALPHA_TEST_AA_PIXEL)
-        ahead(many);
-    else if (q->alpha == NV2A_VK_ALPHA_TEST_AA_SAMPLE && s_card.sh.each_frag)
-        ahead(many | KEY_EACH);
-    else if (!each)
+    if (!each && s_card.sh.cutout_frag && q->alpha != NV2A_VK_ALPHA_TEST_AA_PIXEL)
         ahead(many | KEY_CUTOUT);
 }
 

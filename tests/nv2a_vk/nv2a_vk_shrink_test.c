@@ -31,7 +31,7 @@ static void state(uint32_t *c)
         c[3] |= modes[any() % (sizeof modes / sizeof *modes)] << 5 * i;
     c[4] = any() & 0xFF0000;
     c[5] = any() & 0xFFFF;
-    c[6] = any() & 0xD00FEFD;
+    c[6] = any() & 0x1D00FEFD;
     c[7] = any() & 1 ? 0x200 + any() % 8 : 0;
     c[8] = any();
     c[9] = any();

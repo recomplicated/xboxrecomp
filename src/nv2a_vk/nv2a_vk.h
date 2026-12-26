@@ -96,10 +96,10 @@ int nv2a_vk_shade_samples_is(void);
 /* An alpha test there, without blending, as cut-out leaves and fences have edges
  * of their own (RECOMP_NV2A_VK_ALPHA_TEST_AA=pixel|soft|sharp|sample). PIXEL: one for a
  * pixel, as the console's. SOFT: alpha says how many samples are covered. SHARP,
- * the default: as many as the pixel's part of the edge. SAMPLE: one for each, or
- * SHARP where the card cannot. With supersampling too: SOFT and SHARP then go by each
- * sample's own alpha, and PIXEL shades a cut-out once for a pixel. Any thread, any
- * time: from the next batch on. */
+ * the default: as many as the pixel's part of the edge. SAMPLE: one for each.
+ * All are PIXEL where the card shades no samples. With supersampling too: SOFT and
+ * SHARP then go by each sample's own alpha, and PIXEL shades a cut-out as the pixel. Any
+ * thread, any time: from the next batch on. */
 typedef enum {
     NV2A_VK_ALPHA_TEST_AA_PIXEL = 0, NV2A_VK_ALPHA_TEST_AA_SOFT, NV2A_VK_ALPHA_TEST_AA_SHARP,
     NV2A_VK_ALPHA_TEST_AA_SAMPLE,

@@ -44,6 +44,7 @@ typedef char gpu_draw_is_512_bytes[sizeof(GpuDraw) == 512 ? 1 : -1];
 #define FLAG_BY_W       (1u << 25)
 #define FLAG_RANGE      (1u << 26)
 #define FLAG_FADED      (1u << 27)
+#define FLAG_SHADE_ONCE (1u << 28)
 
 /* ---- what a pipeline is for ---------------------------------------------- */
 

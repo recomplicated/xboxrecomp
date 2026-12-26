@@ -5381,11 +5381,11 @@ static uint64_t output_key(const Nv2aRawBatch *b, uint32_t topo, int replace,
             || d->alpha_func == 0x206)) {
         LONG how = as->q.alpha;
 
-        if (how == NV2A_VK_ALPHA_TEST_AA_PIXEL) /* all of it once for a pixel */
-            key &= ~KEY_EACH;
-        else if (how == NV2A_VK_ALPHA_TEST_AA_SAMPLE && g.sh.each_frag)
-            key |= KEY_EACH;
-        else if (!(key & KEY_EACH))
+        /* Each draw's depths are the samples' or the pixel's as every other's: what is
+         * drawn over a cut-out (its light) has to meet them. */
+        if (how == NV2A_VK_ALPHA_TEST_AA_PIXEL)
+            d->flags |= key & KEY_EACH ? FLAG_SHADE_ONCE : 0;
+        else if (!(key & KEY_EACH) && g.has_sample_shading)
             key |= KEY_CUTOUT;
         d->flags |= (uint32_t)how << 14;
     }
@@ -7136,11 +7136,11 @@ static int create_shaders(void)
     ci.pCode = nv2a_vk_depth_frag_spv;
     if (vkCreateShaderModule(g.dev, &ci, NULL, &g.sh.depth_frag) != VK_SUCCESS)
         return 0;
-    ci.codeSize = sizeof nv2a_vk_cutout_frag_spv;
-    ci.pCode = nv2a_vk_cutout_frag_spv;
-    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.sh.cutout_frag) != VK_SUCCESS)
-        return 0;
     if (g.has_sample_shading) {
+        ci.codeSize = sizeof nv2a_vk_cutout_frag_spv;
+        ci.pCode = nv2a_vk_cutout_frag_spv;
+        if (vkCreateShaderModule(g.dev, &ci, NULL, &g.sh.cutout_frag) != VK_SUCCESS)
+            return 0;
         ci.codeSize = sizeof nv2a_vk_each_frag_spv;
         ci.pCode = nv2a_vk_each_frag_spv;
         if (vkCreateShaderModule(g.dev, &ci, NULL, &g.sh.each_frag) != VK_SUCCESS)
@@ -7167,7 +7167,7 @@ static int create_shaders(void)
             if (vkCreateShaderModule(g.dev, &ci, NULL, vto[j]) != VK_SUCCESS)
                 return 0;
         }
-        for (j = 0; j < (g.has_sample_shading ? 5u : 3u); j++) {
+        for (j = 0; j < (g.has_sample_shading ? 5u : 2u); j++) {
             ci.codeSize = x[j].n * sizeof *x[j].words;
             ci.pCode = x[j].words;
             if (vkCreateShaderModule(g.dev, &ci, NULL, to[j]) != VK_SUCCESS)
