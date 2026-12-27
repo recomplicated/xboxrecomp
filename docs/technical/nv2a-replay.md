@@ -42,7 +42,7 @@ cmake --build build-replay --target nv2a-replay
 
 | Option | What it does |
 |---|---|
-| `--mode draw` | the CPU rasteriser, into the replay's own memory (default) |
+| `--mode draw` | the CPU rasteriser, into the replay's own memory (default). A build without `nv2a_soft.c` has none, and its default is `vulkan` |
 | `--mode vulkan` | the Vulkan rasteriser (built with `XBOXRECOMP_NV2A_VK`) |
 | `--mode walk`, `transform` | commands only, or with vertices transformed on the CPU: for timing |
 | `--repeat N` | N passes. On vulkan a pass ends before the GPU does: read the mean, over all but the first two |

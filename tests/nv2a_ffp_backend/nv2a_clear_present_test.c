@@ -69,7 +69,9 @@ int main(void)
     Nv2aBackend table = *nv2a_backend_none();
 
     table.clear = table_clear;
+#if defined(XBOXRECOMP_NV2A_SOFT)
     nv2a_backend_register(nv2a_backend_software());
+#endif
     method(0x0208, 0x0008);     /* A8R8G8B8 */
     method(0x0200, 1u << 16);   /* 1x1 clip */
     method(0x0204, 1u << 16);
@@ -87,7 +89,9 @@ int main(void)
     method(0x1D94, 0xF0);       /* colour */
     method(0x0130, 0);
     CHECK(s_present_count == 2 && s_presented_va == FB_B);
+#if defined(XBOXRECOMP_NV2A_SOFT)
     CHECK(s_presented_pixel == CLEAR_PIXEL);
+#endif
 
     /* Frame 3 clears C through another back end; frame 4 only A's depth,
      * which shows nothing new. */

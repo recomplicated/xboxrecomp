@@ -427,6 +427,10 @@ which `nv2a_batch_transform()` offers any back end, is `nv2a_transform.c`. No
 back end is registered at the start: `nv2a_backend_none()` draws nothing and
 says so once. The table has one more field, `reads_executor`, for the two
 things the executor does differently for a back end that draws from its state.
+The file may be deleted: `nv2a_exec.cmake` builds it only if it is there, and
+everything else then builds and runs on Vulkan alone. `RECOMP_NV2A_VK=0` ends
+the process with a message, `nv2a-replay` starts on Vulkan, and the tests of
+what the CPU draws are left out.
 
 ## Not in this work
 

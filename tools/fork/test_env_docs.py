@@ -29,6 +29,9 @@ def read():
 def listed():
     names = set()
     for line in DOC.read_text(encoding="utf-8").splitlines():
+        # nv2a_soft.c, the CPU rasteriser, may be deleted (src/kernel/nv2a_exec.cmake).
+        if line.endswith("| `nv2a_soft.c` |") and not (ROOT / "src/kernel/nv2a_soft.c").exists():
+            continue
         if line.startswith("| "):
             names |= set(LISTED.findall(CELL.split(line)[1]))
     return names

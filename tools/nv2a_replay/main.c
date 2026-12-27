@@ -303,8 +303,8 @@ static const struct {
 } kOptions[] = {
     { "--mode", 1, take_mode, "M",
       "walk: commands only; transform: and vertices on the\n"
-      "CPU; draw: the CPU rasteriser (default); vulkan: the\n"
-      "Vulkan one" },
+      "CPU; draw: the CPU rasteriser (default, in a build\n"
+      "that has it); vulkan: the Vulkan one" },
     { "--repeat", 1, take_repeat, "N",
       "N passes, for timing; read the mean (all but the\n"
       "first two)" },
@@ -375,7 +375,11 @@ static int parse(int argc, char **argv, Options *o)
     int i;
     size_t k;
 
+#if defined(XBOXRECOMP_NV2A_SOFT)
     o->mode = "draw";
+#else
+    o->mode = "vulkan";
+#endif
     o->repeat = 1;
     for (i = 1; i < argc; i++) {
         if (argv[i][0] != '-' || !argv[i][1]) {
@@ -511,7 +515,12 @@ int main(int argc, char **argv)
     } else if (strcmp(o.mode, "draw")) {
         play_take_batches(!strcmp(o.mode, "transform"));
     } else {
+#if defined(XBOXRECOMP_NV2A_SOFT)
         nv2a_backend_register(nv2a_backend_software());
+#else
+        fprintf(stderr, "built without the CPU rasteriser (nv2a_soft.c)\n");
+        return 77;
+#endif
     }
     if (o.bmp || o.raw || o.expect || s_frames || watch_on())
         nv2a_pb_exec_set_capture(&s_hooks);

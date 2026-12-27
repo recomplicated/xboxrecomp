@@ -7808,7 +7808,7 @@ void nv2a_vk_init_from_env(void)
     why = nv2a_vk_present_possible() ? start() : "no window output on this host";
     if (why) {
         fprintf(stderr, "[NV2A-VK] RECOMP_NV2A_VK asks for Vulkan, which cannot start"
-                " (%s): ending. RECOMP_NV2A_VK=0 draws on the CPU.\n", why);
+                " (%s): ending." NV2A_OR_THE_CPU "\n", why);
         fflush(stdout);
         fflush(stderr);
         say_unsupported();

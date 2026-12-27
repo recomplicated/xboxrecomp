@@ -2,6 +2,15 @@ cmake_minimum_required(VERSION 3.20)
 project(nv2a_capture_test C)
 enable_testing()
 include(../../src/kernel/nv2a_exec.cmake)
+# Draws a capture again on the CPU, every pixel as in <raw>; in a build that
+# cannot, follows its commands.
+function(add_replay name capture raw)
+    if(NV2A_SOFT)
+        add_test(NAME ${name} COMMAND nv2a-replay ${capture} --mode draw --expect ${raw} ${ARGN})
+    else()
+        add_test(NAME ${name} COMMAND nv2a-replay ${capture} --mode walk ${ARGN})
+    endif()
+endfunction()
 set(CMAKE_C_STANDARD 11)
 set(K ${CMAKE_CURRENT_SOURCE_DIR}/../../src/kernel)
 add_executable(nv2a-capture-test nv2a_capture_test.c ${K}/nv2a_capture.c
@@ -26,7 +35,7 @@ endif()
 set(B ${CMAKE_CURRENT_BINARY_DIR}/boot)
 add_test(NAME nv2a-capture-boot COMMAND nv2a-capture-boot-test ${B})
 set_tests_properties(nv2a-capture-boot PROPERTIES FIXTURES_SETUP captured-boot)
-add_test(NAME nv2a-replay-boot COMMAND nv2a-replay ${B}-1.nvcap --expect ${B}.raw)
+add_replay(nv2a-replay-boot ${B}-1.nvcap ${B}.raw)
 set_tests_properties(nv2a-replay-boot PROPERTIES FIXTURES_REQUIRED captured-boot)
 
 # One frame in two, asked for by a call: one file with a gap.
@@ -42,7 +51,7 @@ endif()
 set(E ${CMAKE_CURRENT_BINARY_DIR}/every)
 add_test(NAME nv2a-capture-every COMMAND nv2a-capture-every-test ${E})
 set_tests_properties(nv2a-capture-every PROPERTIES FIXTURES_SETUP captured-every)
-add_test(NAME nv2a-replay-every COMMAND nv2a-replay ${E}-0.nvcap --expect ${E}.raw)
+add_replay(nv2a-replay-every ${E}-0.nvcap ${E}.raw)
 set_tests_properties(nv2a-replay-every PROPERTIES FIXTURES_REQUIRED captured-every)
 
 # Offsets on more pages than a table of offsets held, resolved long before the
@@ -59,7 +68,7 @@ endif()
 set(G ${CMAKE_CURRENT_BINARY_DIR}/pages)
 add_test(NAME nv2a-capture-pages COMMAND nv2a-capture-pages-test ${G})
 set_tests_properties(nv2a-capture-pages PROPERTIES FIXTURES_SETUP captured-pages TIMEOUT 30)
-add_test(NAME nv2a-replay-pages COMMAND nv2a-replay ${G}-0.nvcap --expect ${G}.raw)
+add_replay(nv2a-replay-pages ${G}-0.nvcap ${G}.raw)
 set_tests_properties(nv2a-replay-pages PROPERTIES FIXTURES_REQUIRED captured-pages)
 
 set(P ${CMAKE_CURRENT_BINARY_DIR}/frame)
@@ -67,8 +76,8 @@ add_test(NAME nv2a-capture COMMAND nv2a-capture-test ${P})
 set_tests_properties(nv2a-capture PROPERTIES FIXTURES_SETUP captured)
 # Drawn again from the file alone, every pixel the same; and again in the same
 # process, where the first pass's leftovers must not show.
-add_test(NAME nv2a-replay COMMAND nv2a-replay ${P}-0.nvcap --expect ${P}.raw)
-add_test(NAME nv2a-replay-twice COMMAND nv2a-replay ${P}-0.nvcap --repeat 2 --expect ${P}.raw)
+add_replay(nv2a-replay ${P}-0.nvcap ${P}.raw)
+add_replay(nv2a-replay-twice ${P}-0.nvcap ${P}.raw --repeat 2)
 add_test(NAME nv2a-replay-walk COMMAND nv2a-replay ${P}-0.nvcap --mode walk)
 add_test(NAME nv2a-replay-transform COMMAND nv2a-replay ${P}-0.nvcap --mode transform)
 set_tests_properties(nv2a-replay nv2a-replay-twice nv2a-replay-walk nv2a-replay-transform

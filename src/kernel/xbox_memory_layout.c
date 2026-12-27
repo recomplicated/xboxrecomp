@@ -1414,13 +1414,22 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
     /* The title's drawing is executed and nobody said who draws it. */
     if (getenv("RECOMP_PB_EXEC") && !getenv("RECOMP_NV2A_VK")) {
         fprintf(stderr, "[NV2A] RECOMP_PB_EXEC is set and RECOMP_NV2A_VK is not:"
-                " ending. RECOMP_NV2A_VK=1 draws on Vulkan, 0 on the CPU.\n");
+                " ending. RECOMP_NV2A_VK=1 draws on Vulkan." NV2A_OR_THE_CPU "\n");
         fflush(stdout);
         fflush(stderr);
         _Exit(1);
     }
-    if (getenv("RECOMP_NV2A_VK") && strcmp(getenv("RECOMP_NV2A_VK"), "0") == 0)
+    if (getenv("RECOMP_PB_EXEC") && strcmp(getenv("RECOMP_NV2A_VK"), "0") == 0) {
+#if defined(XBOXRECOMP_NV2A_SOFT)
         nv2a_backend_register(nv2a_backend_software());
+#else
+        fprintf(stderr, "[NV2A] RECOMP_NV2A_VK=0 asks for the CPU, which this build does"
+                " not draw on (no nv2a_soft.c): ending. RECOMP_NV2A_VK=1 draws on Vulkan.\n");
+        fflush(stdout);
+        fflush(stderr);
+        _Exit(1);
+#endif
+    }
 #if defined(XBOXRECOMP_NV2A_VK)
     /* Last: the GPU driver allocates host memory as it comes up, and any of
      * it could land on a guest range not yet mapped (Fable's extended VMA at
@@ -1432,8 +1441,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
 
         if (vk && strcmp(vk, "0") != 0) {
             fprintf(stderr, "[NV2A-VK] RECOMP_NV2A_VK asks for Vulkan, which this build"
-                    " does not have (XBOXRECOMP_NV2A_VK): ending."
-                    " RECOMP_NV2A_VK=0 draws on the CPU.\n");
+                    " does not have (XBOXRECOMP_NV2A_VK): ending." NV2A_OR_THE_CPU "\n");
             fflush(stdout);
             fflush(stderr);
             _Exit(1);

@@ -638,6 +638,7 @@ static void test_reports(void)
     nv2a_pb_exec_idle();
     CHECK(s_rep.idles == 1);
 
+#if defined(XBOXRECOMP_NV2A_SOFT)
     /* What the software back end drew is counted. */
     nv2a_backend_register(nv2a_backend_software());
     method(0x17C8, 1);
@@ -648,8 +649,10 @@ static void test_reports(void)
     memcpy(w, s_mem + 0x3000, 16);
     CHECK(w[2] > 0 && s_rep.reports == 2);
     nv2a_backend_register(&s_ours);
+#endif
 }
 
+#if defined(XBOXRECOMP_NV2A_SOFT)
 /* Pixels the software back end counts for a batch, by a report. */
 static uint32_t soft_pixels(uint32_t prim, uint32_t count)
 {
@@ -678,6 +681,7 @@ static void test_software_again(void)
     CHECK(soft_pixels(5, 3) > 0);
     CHECK(s_got.draws == draws && s_got.clears == clears);
 }
+#endif
 
 int main(void)
 {
@@ -700,7 +704,9 @@ int main(void)
     test_clear();
     test_memory_freed();
     test_reports();
+#if defined(XBOXRECOMP_NV2A_SOFT)
     test_software_again();
+#endif
     if (!s_fail)
         puts("NV2A batch back end: ok");
     return s_fail;

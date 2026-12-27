@@ -6,7 +6,8 @@
  * swizzled texture whose size comes from the format word, a vertex buffer the
  * title rewrites between two draws, vertices sent in the commands, a texture
  * the frame drew itself. The capture is taken with draws off, as under a host
- * renderer, after the same frame was drawn for comparison.
+ * renderer, after the same frame was drawn for comparison. In a build without
+ * the CPU rasteriser nothing is drawn, and only the file is checked.
  *
  *   nv2a-capture-test <prefix>: <prefix>-0.nvcap and <prefix>.raw
  */
@@ -356,7 +357,11 @@ static void keep_drawn(void)
 {
     static Nv2aBackend keeps;
 
+#if defined(XBOXRECOMP_NV2A_SOFT)
     keeps = *nv2a_backend_software();
+#else
+    keeps = *nv2a_backend_none();
+#endif
     keeps.sync = sync_drawn;
     nv2a_backend_register(&keeps);
 }
@@ -369,7 +374,9 @@ int main(int argc, char **argv)
     unsigned distinct = 0, i;
     FILE *f;
 
+#if defined(XBOXRECOMP_NV2A_SOFT)
     nv2a_backend_register(nv2a_backend_software());
+#endif
     if (argc < 2)
         return 2;
     snprintf(env, sizeof env, "RECOMP_FRAME_CAPTURE=%s", argv[1]);
@@ -512,6 +519,7 @@ int main(int argc, char **argv)
     frame(0);
     frame(2);
     memcpy(drawn, s_mem + COLOR_AT, sizeof drawn);
+#if defined(XBOXRECOMP_NV2A_SOFT)
     {
         uint32_t v;
         memcpy(&v, drawn + (3 * W + 41) * 4, 4);
@@ -520,6 +528,7 @@ int main(int argc, char **argv)
             return 1;
         }
     }
+#endif
     snprintf(go, sizeof go, "%s.go", argv[1]);
     f = fopen(go, "wb");
     if (!f)
@@ -540,6 +549,9 @@ int main(int argc, char **argv)
     }
     for (i = 4; i < W * H * 4; i += 4)
         distinct += memcmp(drawn + i, drawn + i - 4, 4) != 0;
+#if !defined(XBOXRECOMP_NV2A_SOFT)
+    distinct = 200;                                  /* nothing drew it */
+#endif
     if (distinct < 200) {
         fprintf(stderr, "FAIL: the frame is nearly flat (%u changes)\n", distinct);
         return 1;

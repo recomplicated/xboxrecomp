@@ -222,7 +222,13 @@ void nv2a_backend_register(const Nv2aBackend *backend);
  * that has only some of the functions. */
 const Nv2aBackend *nv2a_backend_none(void);
 
-/* The software back end. */
+/* The software back end, in a build that has nv2a_soft.c, and what a message
+ * about Vulkan missing says of it. */
+#if defined(XBOXRECOMP_NV2A_SOFT)
 const Nv2aBackend *nv2a_backend_software(void);
+#define NV2A_OR_THE_CPU " RECOMP_NV2A_VK=0 draws on the CPU."
+#else
+#define NV2A_OR_THE_CPU ""
+#endif
 
 #endif /* NV2A_BACKEND_H */
