@@ -147,7 +147,9 @@ decodes and hands over.
      in that file, still reading the executor's state.
   2. **Its own file.** The rasteriser moves to `nv2a_soft.c` and reads only
      the batch it is handed and the services below. This is the large
-     step and can wait; nothing else depends on it.
+     step and can wait; nothing else depends on it. (Done 2026-12-26 but for
+     the reading: it still draws from the executor's state, through
+     `nv2a_exec_private.h`. See "The software back end's own file".)
 - Whatever the executor does only for the rasteriser (depth buffers, its
   texture cache, its counters) moves behind the software back end's
   callbacks, so it costs nothing when another back end draws.
@@ -417,6 +419,14 @@ says why; it used to go on with the software back end. `RECOMP_NV2A_VK=0`
 asks for that one. With `RECOMP_PB_EXEC` set and `RECOMP_NV2A_VK` not, the
 process ends too: there is no default. `nv2a_vk_init()`, which the tests and `nv2a-replay` call,
 still returns 0 and changes nothing.
+
+**The software back end's own file (2026-12-26).** `nv2a_soft.c` holds all of
+it, and nothing else names it but whoever registers it: the memory layout for
+`RECOMP_NV2A_VK=0`, `nv2a-replay --mode draw` and the tests. The CPU transform,
+which `nv2a_batch_transform()` offers any back end, is `nv2a_transform.c`. No
+back end is registered at the start: `nv2a_backend_none()` draws nothing and
+says so once. The table has one more field, `reads_executor`, for the two
+things the executor does differently for a back end that draws from its state.
 
 ## Not in this work
 

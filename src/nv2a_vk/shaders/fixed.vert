@@ -1,6 +1,6 @@
 // The fixed-function vertex stage: skinning, the transform, lighting, texture
 // coordinate generation and matrices, and the fog distance, rule for rule as
-// ffp_vertex() and the functions it calls in nv2a_pb_exec.c do them on the
+// ffp_vertex() and the functions it calls in nv2a_transform.c do them on the
 // CPU, which stays the reference. The vertex arrays are read as program.vert
 // reads them; an attribute without an array reads as absent, as there.
 //

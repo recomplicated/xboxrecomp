@@ -67,7 +67,7 @@ const float FOG_FAR = 1.0e29, FOG_NONE = 1.0e30, FOG_NAN = -1.0e30;
 
 // The fixed-function fog factor from the interpolated distance, per pixel as
 // the console works out EXP and EXP2; the ABS modes take the distance's
-// absolute value. The rest as fog_factor() in nv2a_pb_exec.c.
+// absolute value. The rest as fog_factor() in nv2a_soft.c.
 float fog_factor(float d)
 {
     uint mode = draws[push.index].fog_mode;

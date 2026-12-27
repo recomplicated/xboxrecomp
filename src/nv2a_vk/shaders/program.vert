@@ -202,7 +202,7 @@ void main()
         }
     }
 
-    // What transform_vertex() in nv2a_pb_exec.c does with w = 0 and +inf.
+    // What nv2a_transform_vertex() in nv2a_transform.c does with w = 0 and +inf.
     pos = VEC(r[12]);
 #ifdef EXACT_DEPTH
     g_exact_z = r[12].z;

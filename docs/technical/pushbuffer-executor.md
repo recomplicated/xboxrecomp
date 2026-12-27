@@ -11,7 +11,7 @@ registers (`nv2a_backend.h`).
 
 The rasteriser itself — vertex programs (`nv2a_vsh_interp.c`), register
 combiners (`nv2a_combiner.c`), four texture stages, near-plane clipping and a
-threaded fill (`nv2a_pb_exec.c`) — arrived in v0.13.0. This page covers what
+threaded fill (now `nv2a_soft.c`) — arrived in v0.13.0. This page covers what
 sits around it, in the order the problems appeared while bringing up
 *X-Men Legends*: reading the ring, answering the title while it runs,
 fixed-function transform and lighting, anti-aliased surfaces, and the back-end
@@ -239,10 +239,10 @@ black at their far end came out black. `tests/nv2a_persp_color` checks it.
 ## Render Back Ends
 
 `nv2a_backend.h` is the interface, one table of functions (`Nv2aBackend`).
-There are two back ends, built together: the executor's own CPU rasteriser,
-which draws into guest memory (the software back end,
-`nv2a_backend_software()`), and the Vulkan renderer.
-`nv2a_backend_register()` says which is in use. The
+There are two back ends: the software one (`nv2a_soft.c`,
+`nv2a_backend_software()`), a CPU rasteriser that draws into guest memory,
+and the Vulkan renderer. `nv2a_backend_register()` says which is in use;
+until it has, nothing is drawn. The
 [design](nv2a-backend-interface.md) says why. A back end gets:
 
 - each batch as the title sent it (`draw`): the primitive, the indices, where

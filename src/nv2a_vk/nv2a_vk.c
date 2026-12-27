@@ -4932,8 +4932,8 @@ static const uint8_t *vertices_memory(const Nv2aVkVertices *v)
     return g.window - GUEST_WINDOW_BASE;
 }
 
-/* fixed.vert's word 6 of the header: the attributes nv2a_pb_exec.c's
- * color_attr() and texcoord_attr() pick, and RECOMP_FFP_FLIP_NORMALS. */
+/* fixed.vert's word 6 of the header: the attributes nv2a_transform.c's
+ * nv2a_color_attr() and nv2a_texcoord_attr() pick, and RECOMP_FFP_FLIP_NORMALS. */
 static uint32_t fixed_misc(const Nv2aRawBatch *b)
 {
     static int flip = -1;
@@ -6175,7 +6175,7 @@ static int clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aRawCl
         uint32_t x0 = c->rect_h & 0xFFFF, x1 = (c->rect_h >> 16) + 1;
         uint32_t y0 = c->rect_v & 0xFFFF, y1 = (c->rect_v >> 16) + 1;
 
-        /* Not bounded by the surface clip (nv2a_pb_exec.c clear_surface), and
+        /* Not bounded by the surface clip (nv2a_soft.c soft_clear), and
          * in logical pixels like it. */
         x0 *= t->aa_sx; x1 *= t->aa_sx;
         y0 *= t->aa_sy; y1 *= t->aa_sy;

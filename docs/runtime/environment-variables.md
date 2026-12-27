@@ -85,27 +85,27 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_VBLANK_SPIN_US=N` | 750 | With `RECOMP_VBLANK`: the timer thread polls the clock for the last N microseconds before each vblank (0 to 5000), so the vblank lands within microseconds of its time; `0` is the plain sleep, up to the host timer's step late (0.5 ms on Windows). Any other value is refused with a `[NV2A]` line and 750 is used. | `kernel_bridge.c`, `vblank_rate.c` |
 | `RECOMP_VBLANK_HZ=N` | the mode's | With the above: the vblank rate, 10 to 240 Hz to three decimals, whatever the display mode. For A/B runs. | `vblank_rate.c` |
 | `RECOMP_FLIP_INTERVAL=0-3` | 0 | Every swap asks for so many vblanks (1, 2, 3: 60, 30, 20 fps) instead of what the title pushed; `0` as asked. The number is written into the swap before the title's own code reads it, and a change takes effect at the next swap. A title that counts frames for its game time then runs fast or slow. Also the Vulkan renderer's developer options (F1; Frames, Frame rate override), not kept for the next start, a title's restart of itself included (this variable is), and `nv2a_pb_flip_interval_set()` from a title's own code. | `nv2a_pb_exec.c` |
-| `RECOMP_FFP_FLIP_NORMALS` | off | Lights the side of a fixed-function mesh that faces the viewer. Not hardware behaviour. | `nv2a_pb_exec.c` |
-| `RECOMP_CLIP_NEAR_Z` | on | `0` turns off the near-plane clip. | `nv2a_pb_exec.c` |
+| `RECOMP_FFP_FLIP_NORMALS` | off | Lights the side of a fixed-function mesh that faces the viewer. Not hardware behaviour. | `nv2a_transform.c` |
+| `RECOMP_CLIP_NEAR_Z` | on | `0` turns off the near-plane clip. | `nv2a_soft.c` |
 | `RECOMP_SWIZZLED_RT` | on | `0` stops rendering into swizzled render targets. | `nv2a_pb_exec.c` |
-| `RECOMP_NO_COMBINERS` | off | Skips the register combiners. | `nv2a_pb_exec.c` |
-| `RECOMP_NO_VSH` | off | Skips vertex programs. | `nv2a_pb_exec.c` |
-| `RECOMP_RASTER_THREADS=N` | auto | Worker threads for the software rasteriser, on Windows and POSIX. | `nv2a_pb_exec.c` |
-| `RECOMP_TEX_BILINEAR=1` | off | CPU rasteriser blends the four nearest texels instead of taking the nearest. | `nv2a_pb_exec.c` |
-| `RECOMP_TEX_ANISO=8\|16` | off | Anisotropic filtering on the CPU rasteriser; implies `RECOMP_TEX_BILINEAR`. Slower. | `nv2a_pb_exec.c` |
-| `RECOMP_STRIP_ALT_WINDING` | off | Odd triangles of a strip keep the strip's winding, as on hardware. | `nv2a_pb_exec.c` |
+| `RECOMP_NO_COMBINERS` | off | Skips the register combiners. | `nv2a_soft.c` |
+| `RECOMP_NO_VSH` | off | Skips vertex programs. | `nv2a_transform.c` |
+| `RECOMP_RASTER_THREADS=N` | auto | Worker threads for the software rasteriser, on Windows and POSIX. | `nv2a_soft.c` |
+| `RECOMP_TEX_BILINEAR=1` | off | CPU rasteriser blends the four nearest texels instead of taking the nearest. | `nv2a_soft.c` |
+| `RECOMP_TEX_ANISO=8\|16` | off | Anisotropic filtering on the CPU rasteriser; implies `RECOMP_TEX_BILINEAR`. Slower. | `nv2a_soft.c` |
+| `RECOMP_STRIP_ALT_WINDING` | off | Odd triangles of a strip keep the strip's winding, as on hardware. | `nv2a_soft.c` |
 | `RECOMP_PB_CONST_FAST=0` | on | Sends every `SET_TRANSFORM_CONSTANT` word through the general dispatcher. | `nv2a_pb_exec.c` |
-| `RECOMP_RASTER_TEST` | off | Bring-up aid: draws a magenta triangle after every clear, to prove the rasteriser and presenter work. | `nv2a_pb_exec.c` |
-| `RECOMP_FFP_TRACE` | off | Matrix and first vertices of the first fixed-function batches. | `nv2a_pb_exec.c` |
-| `RECOMP_VSH_TRACE=N` | 0 | Prints N vertex-program batches. | `nv2a_pb_exec.c` |
+| `RECOMP_RASTER_TEST` | off | Bring-up aid: draws a magenta triangle after every clear, to prove the rasteriser and presenter work. | `nv2a_soft.c` |
+| `RECOMP_FFP_TRACE` | off | Matrix and first vertices of the first fixed-function batches. | `nv2a_soft.c` |
+| `RECOMP_VSH_TRACE=N` | 0 | Prints N vertex-program batches. | `nv2a_soft.c` |
 | `RECOMP_VSH_DUMP` | off | Vertex-program constant traffic. | `nv2a_vsh_interp.c` |
 | `RECOMP_VSH_DECODED=0`, `RECOMP_VSH_CHECK=1` | decoded | Vertex programs run from their decoded form; `RECOMP_VSH_DECODED=0` runs the instruction fields instead, `RECOMP_VSH_CHECK=1` runs both and compares them. | `nv2a_vsh_interp.c` |
 | `RECOMP_PGRAPH_DECODE=0` | on | The title's writes to a software-method trap's page are decoded; `0` single-steps them instead. | `nv2a_device.c` |
 | `RECOMP_FRAME_TRACE` | off | Traces one frame in detail. | `nv2a_pb_exec.c` |
 | `RECOMP_FRAME_TRACE_METHODS` | off | With the above: every method of the traced frame, less the bulk uploads. | `nv2a_pb_exec.c` |
 | `RECOMP_TEX_STATE` | off | Texture state per report. | `nv2a_pb_exec.c` |
-| `RECOMP_TEX_DUMP=<prefix>` | off | Writes each distinct texture as a BMP, first use only. | `nv2a_pb_exec.c` |
-| `RECOMP_TEX_DUMP_EVERY=N` | 0 | Dumps every Nth texture bind instead. | `nv2a_pb_exec.c` |
+| `RECOMP_TEX_DUMP=<prefix>` | off | Writes each distinct texture as a BMP, first use only. | `nv2a_soft.c` |
+| `RECOMP_TEX_DUMP_EVERY=N` | 0 | Dumps every Nth texture bind instead. | `nv2a_soft.c` |
 | `RECOMP_FB_DUMP=<prefix>` | off | Writes the draw surface as a BMP at each report. | `nv2a_pb_exec.c`, `host_window.c` |
 | `RECOMP_FB_DUMP_FLIPS` | off | `1` dumps every flip; any other value names a file whose existence turns dumping on. | `nv2a_pb_exec.c` |
 | `RECOMP_NV2A_VK` | none | Who draws: `1` Vulkan, `0` the CPU rasteriser. With `RECOMP_PB_EXEC` set and this not, the process ends at start with a line that says so. Vulkan takes a build with `XBOXRECOMP_NV2A_VK` ([design](../technical/nv2a-vulkan.md)). Needs `RECOMP_PB_EXEC=1`. If Vulkan cannot start, the process ends with one `[NV2A-VK]` line that says why. Windows. | `nv2a_vk.c` |

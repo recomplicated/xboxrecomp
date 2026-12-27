@@ -257,7 +257,7 @@ int nv2a_vk_tex_info(const Nv2aBatchTexture *t, uint32_t format_word,
     }
     for (level = 0; level < out->levels; level++)
         total += level_guest_bytes(texel, order, out, level);
-    /* Faces start on 128 bytes, as in nv2a_pb_exec.c's tex_face_stride. */
+    /* Faces start on 128 bytes, as in nv2a_soft.c's tex_face_stride. */
     out->face_stride = (total + 127u) & ~127u;
     out->guest_bytes = out->face_stride * (out->faces - 1) + total;
     out->host_bytes = face_host_bytes(out) * out->faces;
