@@ -942,6 +942,11 @@ void     xbox_CpuDeviceEvent(void);
  * else NULL; and whether a poll of it waits on the model now. */
 const char *xbox_DevicePollName(uint32_t addr);
 int      xbox_DevicePollSlowNow(uint32_t addr);
+/* The GPU thread asleep in a wait (nv2a_device.c): wake it, from any thread
+ * that changed what it waits for; and the PFB flush answered at the title's
+ * poll of `addr` while it sleeps, 1 when it was. */
+void     xbox_Nv2aGpuWake(void);
+int      xbox_Nv2aKickoffAsleep(uint32_t addr);
 extern int32_t g_xbox_guest_cpu_ready;     /* a thread is ready */
 void     xbox_GuestCpuPoll(uint32_t va, uint32_t addr);
 /* Interrupt level, lines and DPCs on the one CPU (kernel_cpu.c). The level

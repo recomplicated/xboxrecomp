@@ -96,6 +96,7 @@ LONG InterlockedCompareExchange(volatile LONG *Dest, LONG Exchange, LONG Compara
 LONGLONG InterlockedExchange64(volatile LONGLONG *Target, LONGLONG Value);
 LONGLONG InterlockedCompareExchange64(volatile LONGLONG *Dest, LONGLONG Exchange, LONGLONG Comparand);
 PVOID InterlockedCompareExchangePointer(PVOID volatile *Dest, PVOID Exchange, PVOID Comparand);
+#define MemoryBarrier() __atomic_thread_fence(__ATOMIC_SEQ_CST)
 
 /* ---- Critical sections ------------------------------------------------- */
 VOID InitializeCriticalSection(LPCRITICAL_SECTION cs);

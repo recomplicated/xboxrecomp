@@ -148,6 +148,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_NV2A_VK_PANEL_MS=<ms>` | 500 | How often the panel sums its numbers and is drawn again with no new picture. The draw test sets 20, so it does not wait on it. | `nv2a_vk_panel.cpp` |
 | `RECOMP_PERF_LOG=<s>` | off | A `[PERF]` line every s seconds: where the frames' time went ([what it says](../technical/nv2a-vulkan.md#where-a-frames-time-goes)). Any rasteriser. | `nv2a_perf.c` |
 | `RECOMP_GPU_WAIT_LOG=<s>` | off | `[GPUWAIT]` lines every s seconds: how long the GPU thread waited for a submission, a flip and a trap, how long those waits last, whether D3D's PFB flush came just before a submission, and what its looks on every turn found. | `nv2a_wait_stats.h`, `nv2a_device.c` |
+| `RECOMP_GPU_SLEEP=0` | on | The GPU thread sleeps while it waits at a `FLIP_STALL` for the title to complete the flip, woken by that write; D3D's PFB flush is answered at the title's own poll meanwhile. `0`: it looks again without a pause, a host core for as long as the title runs. | `nv2a_device.c`, `kernel_guest_cpu.c` |
 | `RECOMP_FIND_NAN` | off | Scans for NaN matrices at every report. | `nv2a_pb_exec.c` |
 | `RECOMP_FIND_QUAD` | off | Scans once for quad vertices. | `nv2a_pb_exec.c` |
 

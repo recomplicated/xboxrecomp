@@ -260,7 +260,10 @@ static void changed(void)
             ready++;
     if (!ready)
         s_probe = 0;
-    InterlockedExchange((volatile LONG *)&g_xbox_guest_cpu_ready, ready > 0);
+    if (ready > 0)                      /* bit 1 is the GPU thread's */
+        InterlockedOr((volatile LONG *)&g_xbox_guest_cpu_ready, 1);
+    else
+        InterlockedAnd((volatile LONG *)&g_xbox_guest_cpu_ready, ~(LONG)1);
     InterlockedExchange(&s_attn, xsched_attention(&s_s));
     word_set();
     mirror();

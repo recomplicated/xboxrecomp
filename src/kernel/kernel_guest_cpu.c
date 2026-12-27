@@ -22,8 +22,9 @@
  * The one relaxed load the check costs is the price of a turn bounded
  * without a kernel call. */
 int32_t g_xbox_guest_cpu_preempt;
-/* Read by RECOMP_POLL_EDGE beside it: a thread is ready at any priority
- * (kernel_cpu.c sets it). */
+/* Read by RECOMP_POLL_EDGE beside it. Bit 0: a thread is ready at any
+ * priority (kernel_cpu.c sets it). Bit 1: the GPU thread sleeps, and a poll
+ * of the PFB flush is answered at the edge (nv2a_device.c sets it). */
 int32_t g_xbox_guest_cpu_ready;
 
 static int32_t preempt_get(void)
@@ -133,11 +134,15 @@ static void poll_note(uint32_t va, uint32_t addr, const char *device)
  * strict priority, as the console runs it. */
 void xbox_GuestCpuPoll(uint32_t va, uint32_t addr)
 {
-    const char *device = xbox_DevicePollName(addr);
+    const char *device;
 
-    poll_note(va, addr, device);
-    if (device && xbox_DevicePollSlowNow(addr) && xbox_CpuDeviceWait(va))
-        return;
+    /* Answered here, there is nothing to wait for: a plain back edge. */
+    if (!xbox_Nv2aKickoffAsleep(addr)) {
+        device = xbox_DevicePollName(addr);
+        poll_note(va, addr, device);
+        if (device && xbox_DevicePollSlowNow(addr) && xbox_CpuDeviceWait(va))
+            return;
+    }
     if (preempt_get())
         xbox_GuestCpuPreempt(va);
 }

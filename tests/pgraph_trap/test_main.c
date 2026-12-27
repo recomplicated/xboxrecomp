@@ -23,9 +23,15 @@
  *        the handler left it.
  *     5. There is no timeout: 300 ms with the FIFO closed, still waiting.
  *     6. The flip indices in PGRAPH_SURFACE.
+ *     7. The PFB flush bit clears while the GPU is stopped at a flip.
+ *
+ * In 7 the GPU thread sleeps, and the title's own poll of the flush bit is
+ * what clears it. That poll is still a loop back edge: a thread above the
+ * poller takes the CPU there.
  * Traps need the Windows page handler; elsewhere they stay off.
  */
 #include "kernel.h"
+#include "nv2a_flip_counters.h"
 #include "xbox_memory_layout.h"
 
 #include <stdio.h>
@@ -49,6 +55,9 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va) { (void)xbox_va; return NUL
 #define PGRAPH_STATUS       0x400700u
 #define PGRAPH_SURFACE      0x400710u
 #define PGRAPH_INCREMENT    0x40071Cu
+#define PFB_FLUSH           0x100410u
+#define PFB_FLUSH_VA        (0xFD000000u + PFB_FLUSH)
+#define FLUSH_BUSY          (1u << 16)
 #define INTR_ERROR          (1u << 20)
 #define NSOURCE_METHOD      (1u << 1)
 #define PMC_PGRAPH          (1u << 12)
@@ -216,6 +225,80 @@ static void run_flip(void)
     CloseHandle(h);
 }
 
+/* A guest thread above the one that polls. */
+static volatile LONG s_above_ran;
+static DWORD WINAPI above_thread(LPVOID id)
+{
+    xbox_CpuThreadAdopt((int)(intptr_t)id);
+    xbox_GuestCpuJoin();
+    s_above_ran = 1;
+    xbox_GuestCpuPart();
+    return 0;
+}
+
+static DWORD WINAPI stall_thread(LPVOID unused)
+{
+    (void)unused;
+    return (DWORD)xbox_Nv2aFlipStall();
+}
+
+/* 1 once the thread in FLIP_STALL is asleep: only then the poll answers. */
+static int wait_asleep(void)
+{
+    ULONGLONG t0 = GetTickCount64();
+
+    while (!xbox_Nv2aKickoffAsleep(PFB_FLUSH_VA))
+        if (GetTickCount64() - t0 > 5000)
+            return 0;
+    return 1;
+}
+
+static void run_flush_poll(void)
+{
+    HANDLE stall, above;
+    DWORD waited = 0;
+    int id, prev, i, ran = 0, cleared = 0;
+
+    xbox_GuestCpuJoin();
+    while (!nv2a_flip_stalled(*reg(PGRAPH_SURFACE)))
+        xbox_Nv2aFlipMethod(0x012C, 0);
+    stall = CreateThread(NULL, 0, stall_thread, NULL, 0, NULL);
+    check(wait_asleep(), "7. the GPU thread sleeps at the FLIP_STALL");
+
+    *reg(PFB_FLUSH) |= FLUSH_BUSY;
+    for (i = 0; i < 5000 && !cleared; i++) {
+        xbox_GuestCpuPoll(0x1000, PFB_FLUSH_VA);
+        cleared = !(*reg(PFB_FLUSH) & FLUSH_BUSY);
+    }
+    check(cleared, "   the title's poll finds the flush bit clear");
+
+    /* Twenty times: a poll that lands between two sleeps takes another way
+     * to the same end. */
+    for (i = 0; i < 20; i++) {
+        s_above_ran = 0;
+        id = xbox_CpuThreadCreate(0);
+        above = CreateThread(NULL, 0, above_thread, (LPVOID)(intptr_t)id, 0, NULL);
+        xbox_CpuThreadBind(id, above);
+        xbox_CpuSetPriority(above, 5, &prev);
+        wait_asleep();
+        xbox_GuestCpuPoll(0x1000, PFB_FLUSH_VA);
+        ran += s_above_ran;
+        while (!s_above_ran)
+            xbox_GuestCpuPreempt(0x1004);
+        WaitForSingleObject(above, INFINITE);
+        CloseHandle(above);
+    }
+    printf("  (a thread above ran at %d of 20 polls)\n", ran);
+    check(ran == 20, "   a thread above the poller runs at that poll");
+
+    *reg(PGRAPH_INCREMENT) = 2;
+    WaitForSingleObject(stall, INFINITE);
+    GetExitCodeThread(stall, &waited);
+    CloseHandle(stall);
+    check(waited == 1, "   the increment ends the stall");
+    xbox_GuestCpuPart();
+}
+
 static void run_on(void)
 {
     long long waited;
@@ -271,6 +354,9 @@ static void run_on(void)
 
     /* 6 */
     run_flip();
+
+    /* 7 */
+    run_flush_poll();
 }
 
 #endif
@@ -282,6 +368,10 @@ int main(int argc, char **argv)
     unsigned char *xbe;
 
     setvbuf(stdout, NULL, _IONBF, 0);
+#ifdef _WIN32
+    _putenv("RECOMP_CPU_SETTLE_MS=10000");  /* the order, not the time limit */
+    _putenv("RECOMP_GPU_SLEEP=1");
+#endif
     xbe = load_file(path, &xbe_len);
     if (!xbe) {
         printf("cannot read %s -- run: python tools/conformance/mkxbe.py\n", path);

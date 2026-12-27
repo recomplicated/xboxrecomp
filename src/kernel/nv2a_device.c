@@ -398,6 +398,88 @@ void xbox_Nv2aAckKickoff(void)
     }
 }
 
+/* The GPU thread asleep in a wait.
+ *
+ * Its waits look again without a pause, a host core for as long as the title
+ * runs. In FLIP_STALL, where it waits whole milliseconds for the title's
+ * vblank interrupt, it sleeps instead: the write that ends the wait is
+ * decoded here and wakes it. D3D's KickOff still spins on the PFB flush
+ * meanwhile, as often as thousands of times a second, so the spin's own
+ * back edge (RECOMP_POLL_EDGE, which sees bit 1 of g_xbox_guest_cpu_ready)
+ * clears the bit on the title's thread: on the console it clears within
+ * microseconds at a stall too, and nothing is carried out for it. The
+ * thread still looks every millisecond, for the guest's clocks and for a
+ * spin no back edge answers. RECOMP_GPU_SLEEP=0: it looks without a pause,
+ * as before. */
+#define GPU_NAP_NS 1000000u
+static volatile LONG s_gpu_asleep;
+static XboxHostWaker *s_gpu_waker;
+static volatile uint64_t s_gpu_woken_ns;        /* when it was last woken, for the log */
+
+static int gpu_sleep_on(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_GPU_SLEEP");
+
+        s_gpu_waker = xbox_HostWakerNew();
+        on = s_gpu_waker && !(e && *e == '0');
+        guest_guard_wake = xbox_Nv2aGpuWake;
+    }
+    return on;
+}
+
+/* Any thread, after it changed what the GPU thread waits for. */
+void xbox_Nv2aGpuWake(void)
+{
+    /* The caller's write, then the look at the flag; gpu_nap() has the two
+     * the other way round. Arm may reorder a store and a load after it. */
+    MemoryBarrier();
+    if (!InterlockedCompareExchange(&s_gpu_asleep, 0, 0))
+        return;
+    if (ws.on > 0)
+        s_gpu_woken_ns = xbox_HostNowNs();
+    xbox_HostWakerWake(s_gpu_waker);
+}
+
+/* The title's thread, at the back edge of a loop that polls `addr`: 1 when
+ * that was the PFB flush and the GPU thread sleeps, the bit now clear. */
+int xbox_Nv2aKickoffAsleep(uint32_t addr)
+{
+    volatile LONG *r;
+
+    if (!s_gpu_asleep || addr != XBOX_NV2A_BASE + NV2A_ACK_PFB_FLUSH || !g_nv2a_memory)
+        return 0;
+    r = (volatile LONG *)((char *)g_nv2a_memory + NV2A_ACK_PFB_FLUSH);
+    if (*r & 0x00010000)
+        InterlockedAnd(r, ~(LONG)0x00010000);
+    if (ws.on > 0)
+        InterlockedIncrement(&ws_hook_flushes);
+    return 1;
+}
+
+/* One sleep of the GPU thread, a millisecond at most, unless `still`
+ * (asked once it is known to sleep) says its wait is over. */
+static void gpu_nap(int (*still)(void))
+{
+    uint64_t t0 = ws.on > 0 ? xbox_HostNowNs() : 0;
+    int woken = 0;
+
+    InterlockedExchange(&s_gpu_asleep, 1);
+    InterlockedOr((volatile LONG *)&g_xbox_guest_cpu_ready, 2);
+    MemoryBarrier();                    /* as in xbox_Nv2aGpuWake */
+    xbox_Nv2aAckKickoff();              /* set before the title could see that */
+    if (still() && !g_guest_guard_waiting
+            && !InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0))
+        woken = xbox_HostWakerSleepNs(s_gpu_waker, GPU_NAP_NS);
+    InterlockedAnd((volatile LONG *)&g_xbox_guest_cpu_ready, ~(LONG)2);
+    InterlockedExchange(&s_gpu_asleep, 0);
+    if (t0)
+        ws_nap(t0, woken, s_gpu_woken_ns);
+    s_gpu_woken_ns = 0;
+}
+
 /* What the GPU thread owes the title on every pass, whatever it is doing:
  * its main loop calls this, and so does a wait inside a walk (FLIP_STALL),
  * or the guest's tick count and every device poll answered here stop for as
@@ -625,6 +707,7 @@ static void pgraph_increment_check(uint32_t off, uint32_t size)
         PG_W(PGRAPH_SURFACE_OFF) =
             nv2a_flip_increment_read(PG_REG(PGRAPH_SURFACE_OFF));
         PG_W(PGRAPH_INCREMENT_OFF) = 0;
+        xbox_Nv2aGpuWake();             /* a FLIP_STALL may end */
     }
 }
 
@@ -864,6 +947,11 @@ static void pgraph_status(uint32_t v)
  * the title on every pass, the PFB flush answered as when idle (measured),
  * and PGRAPH_STATUS reads busy.
  * Returns 0 when the stall passed at once, 1 when it waited. */
+static int flip_still_stalled(void)
+{
+    return nv2a_flip_stalled(PG_REG(PGRAPH_SURFACE_OFF));
+}
+
 int xbox_Nv2aFlipStall(void)
 {
     uint64_t start, said = 0;
@@ -890,7 +978,10 @@ int xbox_Nv2aFlipStall(void)
                     PG_REG(PGRAPH_SURFACE_OFF));
             fflush(stderr);
         }
-        Sleep(0);
+        if (gpu_sleep_on())
+            gpu_nap(flip_still_stalled);
+        else
+            Sleep(0);
     }
     ws_wait_end(place, start);
     nv2a_perf_phase(was);

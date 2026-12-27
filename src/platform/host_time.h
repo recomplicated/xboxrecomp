@@ -51,6 +51,14 @@ void xbox_HostTimerWake(void);
  * what the host's sleep can be late by; the thread is busy for that long. */
 void xbox_HostTimerSleepUntilNs(uint64_t deadline_ns, uint64_t spin_ns);
 
+/* A sleep of its own that another thread can end: one sleeper, any number
+ * of wakers. A wake that lands before the sleep is kept, and ends the next
+ * one at once. NULL when the host gives none. */
+typedef struct XboxHostWaker XboxHostWaker;
+XboxHostWaker *xbox_HostWakerNew(void);
+int  xbox_HostWakerSleepNs(XboxHostWaker *w, uint64_t ns);  /* 1: woken */
+void xbox_HostWakerWake(XboxHostWaker *w);
+
 #ifdef __cplusplus
 }
 #endif

@@ -32,6 +32,7 @@ static volatile uint8_t s_level[PAGES];
 static volatile LONG s_gave_up;
 
 volatile long g_guest_guard_waiting;
+void (*guest_guard_wake)(void);
 
 static void protect(uint32_t page, uint32_t n, GuestGuard g)
 {
@@ -137,6 +138,8 @@ static void ask(const GuestTouch *t)
     s->touch = *t;
     InterlockedExchange(&s->state, POSTED);
     InterlockedExchange(&g_guest_guard_waiting, 1);
+    if (guest_guard_wake)
+        guest_guard_wake();
     while (WaitForSingleObject(s->done, PATIENCE) != WAIT_OBJECT_0) {
         if (InterlockedCompareExchange(&s->state, LEFT, POSTED) == POSTED) {
             /* Going on with old pixels beats not going on. */
@@ -303,6 +306,7 @@ void guest_guard_access(const void *p, size_t bytes, int write)
 #else
 
 volatile long g_guest_guard_waiting;
+void (*guest_guard_wake)(void);
 
 uint8_t *guest_guard_start(int (*serve_fn)(const GuestTouch *t))
 {

@@ -279,3 +279,114 @@ void xbox_HostTimerThreadInit(void)
     }
 #endif
 }
+
+/* ---- A sleep of its own that another thread can end ---------------------- */
+
+#include <stdlib.h>
+
+#ifdef _WIN32
+struct XboxHostWaker {
+    HANDLE wake;                /* auto-reset: a wake before the sleep is kept */
+    HANDLE timer;               /* high-resolution; NULL: whole milliseconds */
+};
+
+XboxHostWaker *xbox_HostWakerNew(void)
+{
+    XboxHostWaker *w = (XboxHostWaker *)calloc(1, sizeof *w);
+
+    if (!w)
+        return NULL;
+    w->wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+    w->timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                      TIMER_ALL_ACCESS);
+    if (!w->wake) {
+        free(w);
+        return NULL;
+    }
+    return w;
+}
+
+int xbox_HostWakerSleepNs(XboxHostWaker *w, uint64_t ns)
+{
+    if (w->timer) {
+        LARGE_INTEGER due;
+        HANDLE hs[2] = { w->wake, w->timer };
+
+        due.QuadPart = -(LONGLONG)((ns + 99u) / 100u);
+        if (SetWaitableTimer(w->timer, &due, 0, NULL, NULL, FALSE))
+            return WaitForMultipleObjects(2, hs, FALSE, INFINITE) == WAIT_OBJECT_0;
+    }
+    return WaitForSingleObject(w->wake, (DWORD)((ns + 999999u) / 1000000u))
+           == WAIT_OBJECT_0;
+}
+
+void xbox_HostWakerWake(XboxHostWaker *w)
+{
+    SetEvent(w->wake);
+}
+#else
+struct XboxHostWaker {
+    pthread_mutex_t lock;
+    pthread_cond_t cv;
+    int pending;
+};
+
+XboxHostWaker *xbox_HostWakerNew(void)
+{
+    XboxHostWaker *w = (XboxHostWaker *)calloc(1, sizeof *w);
+
+    if (!w)
+        return NULL;
+    pthread_mutex_init(&w->lock, NULL);
+#ifdef __APPLE__
+    pthread_cond_init(&w->cv, NULL);
+#else
+    {
+        pthread_condattr_t a;
+
+        pthread_condattr_init(&a);
+        pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+        pthread_cond_init(&w->cv, &a);
+        pthread_condattr_destroy(&a);
+    }
+#endif
+    return w;
+}
+
+int xbox_HostWakerSleepNs(XboxHostWaker *w, uint64_t ns)
+{
+    int woken;
+
+    pthread_mutex_lock(&w->lock);
+    if (ns && !w->pending) {
+#ifdef __APPLE__
+        struct timespec rel = { (time_t)(ns / 1000000000u), (long)(ns % 1000000000u) };
+
+        pthread_cond_timedwait_relative_np(&w->cv, &w->lock, &rel);
+#else
+        struct timespec ts;
+
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        ts.tv_sec += (time_t)(ns / 1000000000u);
+        ts.tv_nsec += (long)(ns % 1000000000u);
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec += 1;
+            ts.tv_nsec -= 1000000000L;
+        }
+        pthread_cond_timedwait(&w->cv, &w->lock, &ts);
+#endif
+    }
+    woken = w->pending;
+    w->pending = 0;
+    pthread_mutex_unlock(&w->lock);
+    return woken;
+}
+
+void xbox_HostWakerWake(XboxHostWaker *w)
+{
+    pthread_mutex_lock(&w->lock);
+    w->pending = 1;
+    pthread_cond_signal(&w->cv);
+    pthread_mutex_unlock(&w->lock);
+}
+#endif

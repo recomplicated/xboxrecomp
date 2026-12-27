@@ -53,7 +53,14 @@ static struct {
     uint32_t ack[8], idle_bit[4], guard;
     uint32_t poll_busy;
     uint64_t poll_ns;
+    /* The thread's sleeps. */
+    uint32_t naps, naps_woken;
+    uint64_t nap_ns, late_sum, late_max;
 } ws = { .on = -1 };
+
+/* PFB flushes answered at the title's poll while the GPU thread sleeps:
+ * counted by the title's threads. */
+static volatile LONG ws_hook_flushes;
 
 static inline int ws_on(void)
 {
@@ -118,8 +125,15 @@ static void ws_report(uint64_t now)
             " %u %u, guard %u, back end's poll busy %u (%.1f ms)\n",
             ws.ack[0], ws.ack[1], ws.ack[2], ws.ack[3], ws.ack[4], ws.ack[5],
             ws.idle_bit[0], ws.idle_bit[1], ws.guard, ws.poll_busy, ws.poll_ns / 1e6);
+    fprintf(stderr, "  [GPUWAIT] asleep %.0f ms in %u sleeps, %u ended by a wake"
+            " (running again avg %.1f us, max %.1f us after it); flush answered"
+            " at the title's poll %ld\n", ws.nap_ns / 1e6, ws.naps, ws.naps_woken,
+            ws.naps_woken ? ws.late_sum / 1e3 / ws.naps_woken : 0.0, ws.late_max / 1e3,
+            (long)InterlockedExchange(&ws_hook_flushes, 0));
     fflush(stderr);
 
+    ws.naps = ws.naps_woken = 0;
+    ws.nap_ns = ws.late_sum = ws.late_max = 0;
     memset(ws.turns, 0, sizeof ws.turns);
     memset(ws.time, 0, sizeof ws.time);
     memset(ws.wait, 0, sizeof ws.wait);
@@ -242,6 +256,22 @@ static inline void ws_poll(uint64_t start)
     if (ns >= 5000u) {
         ws.poll_busy++;
         ws.poll_ns += ns;
+    }
+}
+
+/* A sleep of the thread from `start`: ended by a wake made at `woken_ns`
+ * (0: not known), or by its time. */
+static inline void ws_nap(uint64_t start, int woken, uint64_t woken_ns)
+{
+    uint64_t now = xbox_HostNowNs();
+
+    ws.naps++;
+    ws.nap_ns += now - start;
+    if (woken && woken_ns && now > woken_ns) {
+        ws.naps_woken++;
+        ws.late_sum += now - woken_ns;
+        if (now - woken_ns > ws.late_max)
+            ws.late_max = now - woken_ns;
     }
 }
 
