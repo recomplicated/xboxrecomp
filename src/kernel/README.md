@@ -31,7 +31,7 @@ All 371 ordinals are routed: every export now has either a per-ordinal `bridge_*
 The Xbox has 64 MB of unified RAM. RAM is a section (`CreateFileMapping`)
 mapped at guest 0 with `MapViewOfFileEx`, so other views can show the same
 pages. The XBE's sections are copied to their own addresses in it. Above RAM
-is the arena (memory model 2, `xbox_mem2.c`), guest address space with host
+is the arena (memory model 2, `guest_phys.c`), guest address space with host
 storage of its own:
 
 ```

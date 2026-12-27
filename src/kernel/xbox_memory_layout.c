@@ -2693,7 +2693,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      */
     /* Map the full Xbox address space (covers all sections + stack + heap).
      * Size is runtime-configurable: retail 64 MB, devkit debug builds 128 MB. */
-    /* RAM only: the arena above it is storage of its own (xbox_mem2.c). */
+    /* RAM only: the arena above it is storage of its own (guest_phys.c). */
 
     /*
      * Create a file mapping backed by the page file, so the same pages can be
@@ -3017,7 +3017,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
 
     /*
      * Place the toolkit region, the stack and the heap in the arena above RAM
-     * (mem2, xbox_mem2.c). Has to come after the section loop -- that is what
+     * (mem2, guest_phys.c). Has to come after the section loop -- that is what
      * sets g_xbox_image_hi, the end of the image's second view -- and before
      * anything below writes the scratch structures, the stack or the heap.
      */

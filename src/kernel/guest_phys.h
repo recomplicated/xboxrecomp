@@ -1,12 +1,12 @@
 /*
- * Memory model 2, the only memory model: see xbox_mem2.c.
+ * Memory model 2, the only memory model: see guest_phys.c.
  *
  * Everything here answers "no" or does nothing until the arena is placed
  * (tests that run without the memory layout), so a caller is one line: ask,
  * and use the address as it is when the answer is 0.
  */
-#ifndef XBOX_MEM2_H
-#define XBOX_MEM2_H
+#ifndef GUEST_PHYS_H
+#define GUEST_PHYS_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -56,4 +56,4 @@ int xbox_mem2_query(uint32_t page_base, uint32_t *bytes);
 }
 #endif
 
-#endif /* XBOX_MEM2_H */
+#endif /* GUEST_PHYS_H */

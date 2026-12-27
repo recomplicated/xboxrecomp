@@ -2,7 +2,7 @@
 
 Design document for memory model 2, the toolkit's only memory model since
 2026-12-13 (the default on Windows hosts from 2026-11-20, beside the classic
-model, which `RECOMP_MEM_MODEL=1` chose). It lives in `src/kernel/xbox_mem2.c`
+model, which `RECOMP_MEM_MODEL=1` chose). It lives in `src/kernel/guest_phys.c`
 and its hooks in the layout and device files. It starts with the background
 the design rests on (how the console's memory works, what a title relies on,
 what the host gives us), then the problem, the design, its status and what is

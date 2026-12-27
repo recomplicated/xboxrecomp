@@ -13,7 +13,7 @@
  *    physical numbers).
  * 2. The XBE's sections are copied to their Xbox VAs.
  * 3. The arena above RAM holds the toolkit region, the main stack and the
- *    heap (memory model 2, xbox_mem2.c); the contiguous window at
+ *    heap (memory model 2, guest_phys.c); the contiguous window at
  *    0x80000000 has storage of its own.
  * 4. The device apertures, the TIB and the kernel data area are set up.
  *
@@ -25,7 +25,7 @@
 
 #include "platform/xbox_winnt.h"
 #include <stdint.h>
-#include "xbox_mem2.h"              /* memory model 2, the only one */
+#include "guest_phys.h"              /* memory model 2, the only one */
 
 #ifdef __cplusplus
 extern "C" {

@@ -27,7 +27,7 @@
  * docs/technical/memory-experiment.md has the background and the findings.
  */
 
-#include "xbox_mem2.h"
+#include "guest_phys.h"
 #include "xbox_memory_layout.h"
 #include "kernel.h"
 #include <stdio.h>
