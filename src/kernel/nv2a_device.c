@@ -261,11 +261,9 @@ static int fence_readable(uint32_t va, uint32_t bytes)
     return xbox_GuestMapped(va, bytes);
 }
 
+/* RECOMP_NV2A_TRACE: DMA_PUT at each kick, PCRTC_START at each flip and the
+ * displayed framebuffer's checksum. */
 int g_nv2a_trace = 0;
-/* The per-kick DMA_PUT line, only on an explicit RECOMP_NV2A_TRACE. The
- * executor sets g_nv2a_trace too, and a line plus an fflush per kick is
- * hundreds of stderr writes a second on the thread the title waits on. */
-int g_nv2a_trace_kicks = 0;
 
 /* The display framebuffer, as reported by AvSetDisplayMode. Checksummed once a
  * second so a run can answer the only question that matters before building a
@@ -1024,19 +1022,37 @@ extern void nv2a_pb_scan_report(void);
 extern void nv2a_pb_exec_idle(void);
 extern void nv2a_pb_exec_idle_poll(void);
 
-/* The walk's report under RECOMP_NV2A_TRACE, every RECOMP_PB_REPORT_MS
- * (10 s; at least 100 ms). It is also when RECOMP_FB_DUMP writes a frame. */
+/* The walk's and the executor's report, off unless RECOMP_PB_REPORT_MS gives
+ * its interval (at least 100 ms) or something is on that comes with it: then
+ * every 10 s. */
+static long report_interval(void)
+{
+    static const char *const with[] = {
+        "RECOMP_NV2A_TRACE", "RECOMP_PB_SCAN", "RECOMP_PB_UNHANDLED_ALL", "RECOMP_FB_DUMP",
+        "RECOMP_PEEK", "RECOMP_PEEK_CHAIN", "RECOMP_FIND_NAN", "RECOMP_FIND_QUAD",
+        "RECOMP_TEX_STATE" };
+    const char *e = getenv("RECOMP_PB_REPORT_MS");
+    size_t i;
+
+    if (e) {
+        long ms = atol(e);
+
+        return ms <= 0 ? 0 : ms < 100 ? 100 : ms;
+    }
+    for (i = 0; i < sizeof with / sizeof with[0]; i++)
+        if (getenv(with[i]))
+            return 10000;
+    return 0;
+}
+
 static void nv2a_walk_report(DWORD now_ms)
 {
     static long report_ms = -1;
     static DWORD last_report;
 
-    if (report_ms < 0) {
-        const char *e = getenv("RECOMP_PB_REPORT_MS");
-        report_ms = e ? atol(e) : 10000;
-        if (report_ms < 100) report_ms = 100;
-    }
-    if (g_nv2a_trace && now_ms - last_report > (uint64_t)report_ms) {
+    if (report_ms < 0)
+        report_ms = report_interval();
+    if (report_ms && now_ms - last_report > (uint64_t)report_ms) {
         last_report = now_ms;
         nv2a_pb_scan_report();
     }
@@ -1080,7 +1096,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             last_put_ms = now_ms;
             /* GET stuck behind PUT is the shape of a pushbuffer-full
              * hang. */
-            if (g_nv2a_trace_kicks) {
+            if (g_nv2a_trace) {
                 uint32_t g = *(volatile uint32_t *)
                              ((char *)regs + NV2A_USER_DMA_GET);
                 xbox_HostLog("  [NV2A] DMA_PUT = 0x%08X  DMA_GET = "

@@ -729,14 +729,15 @@ static void show_cleared_surface(void)
     xbox_HostFrameDrawing(&f);
 }
 
+static int exec_verbose(void);
+
 /* After a clear, whichever back end did it. */
 static void clear_done(uint32_t flags)
 {
     g_gpu.clears++;
-    /* Progress markers, interleaved with everything else in the log. The
-     * summary says drawing stopped; only a marker next to the surrounding
-     * activity says what the title was doing when it stopped. */
-    if ((g_gpu.clears % 100) == 0)
+    /* Progress markers, between the other lines of the log: the report says
+     * drawing stopped, a marker what the title was doing then. */
+    if (exec_verbose() && (g_gpu.clears % 100) == 0)
         xbox_HostLog("  [GPU] clear #%u\n", g_gpu.clears);
     if (!(flags & NV097_CLEAR_COLOR_MASK) || !g_gpu.color_offset
             || !g_gpu.pitch || !g_gpu.clip_h || !nv2a_surface_bpp())
@@ -744,7 +745,7 @@ static void clear_done(uint32_t flags)
     /* Distinct clear colours actually used. "Cleared to black" and "the clear
      * never ran" look identical in the framebuffer, and only one of them is a
      * bug -- so record what was asked for, not just how often. */
-    {
+    if (exec_verbose()) {
         static uint32_t seen[8];
         static int n;
         int i;

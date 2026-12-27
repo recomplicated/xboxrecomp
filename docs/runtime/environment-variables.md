@@ -77,9 +77,9 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 |---|---|---|---|
 | `RECOMP_PB_EXEC` | off | Executes the title's pushbuffer. Needs `RECOMP_NV2A_VK` to say who draws. | `nv2a_pb_walk.c`, `xbox_memory_layout.c` |
 | `RECOMP_PB_SCAN` | off | Read-only survey of the pushbuffer; ranks what is not implemented. | `nv2a_pb_walk.c`, `xbox_memory_layout.c` |
-| `RECOMP_NV2A_TRACE` | off | Shows whether `DMA_PUT` moves at all. | `xbox_memory_layout.c` |
-| `RECOMP_PB_REPORT_MS=N` | 10000 | Milliseconds between `[GPU]` reports (minimum 100). | `nv2a_device.c` |
-| `RECOMP_PB_EXEC_VERBOSE` | off | Per-batch trace. | `nv2a_pb_exec.c` |
+| `RECOMP_NV2A_TRACE` | off | `DMA_PUT` at every kick (whether it moves at all), `PCRTC_START` at every flip, and the `[GPU]` report. | `nv2a_device.c`, `xbox_memory_layout.c` |
+| `RECOMP_PB_REPORT_MS=N` | off | A `[GPU]` report every N milliseconds (minimum 100; `0` is off). What comes with the report turns it on too, every 10 s: `RECOMP_NV2A_TRACE`, `_PB_SCAN`, `_PB_UNHANDLED_ALL`, `_FB_DUMP`, `_PEEK`, `_PEEK_CHAIN`, `_FIND_NAN`, `_FIND_QUAD`, `_TEX_STATE`. | `nv2a_device.c` |
+| `RECOMP_PB_EXEC_VERBOSE` | off | Per-batch trace, the clear colours and a line every 100 clears. | `nv2a_pb_exec.c` |
 | `RECOMP_PB_UNHANDLED_ALL` | top 10 | Lists every method the executor does not model, not only the top ten. | `nv2a_pb_exec.c` |
 | `RECOMP_VBLANK[=paced]` | no vblanks | Raises vblanks at the display mode's rate, as measured on a console: 60/1.001 Hz in 480i and 480p, 60 Hz in 720p and 1080i (and, unmeasured, the 50 Hz and VGA modes). `0` or empty is off; any other value is on (the ~50 Hz tick `1` once selected is gone). | `kernel_bridge.c` |
 | `RECOMP_VBLANK_SPIN_US=N` | 750 | With `RECOMP_VBLANK`: the timer thread polls the clock for the last N microseconds before each vblank (0 to 5000), so the vblank lands within microseconds of its time; `0` is the plain sleep, up to the host timer's step late (0.5 ms on Windows). Any other value is refused with a `[NV2A]` line and 750 is used. | `kernel_bridge.c`, `vblank_rate.c` |

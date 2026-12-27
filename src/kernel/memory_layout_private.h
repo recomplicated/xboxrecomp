@@ -75,7 +75,7 @@ extern HANDLE g_nv2a_section;
 extern HANDLE g_nv2a_ack_thread;
 extern volatile LONG g_nv2a_ack_stop;
 extern void *g_mcpx_regs;
-extern int g_nv2a_trace, g_nv2a_trace_kicks;
+extern int g_nv2a_trace;
 int pgraph_decode_wanted(void);
 void xbox_Nv2aAckStart(void);
 
