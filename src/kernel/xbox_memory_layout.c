@@ -1641,7 +1641,7 @@ int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
 void xbox_Nv2aPgraphTrapWait(void) { }
 #endif
 
-/* The pushbuffer walk and the executor (nv2a_pb_scan.c, nv2a_pb_exec.c). */
+/* The pushbuffer walk and the executor (nv2a_pb_walk.c, nv2a_pb_exec.c). */
 extern void nv2a_pb_scan(uint32_t put);
 extern void nv2a_pb_scan_report(void);
 extern void nv2a_pb_exec_idle(void);

@@ -115,7 +115,7 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
     return s_regs && offset + 4 <= REG_BYTES ? &s_regs[offset / 4] : NULL;
 }
 
-/* The walk's (nv2a_pb_scan.c) answers to the title, between its words. The
+/* The walk's (nv2a_pb_walk.c) answers to the title, between its words. The
  * kickoff's flush bit is read as the game reads it; the title's thread, which
  * shares that word in the game, is not here. */
 void xbox_Nv2aAckKickoff(void)

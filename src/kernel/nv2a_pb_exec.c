@@ -4,7 +4,7 @@
  * The title builds NV2A commands in guest RAM and advances DMA_PUT; without
  * something consuming them the framebuffer stays whatever it was, which is how
  * a fully booted title renders a black screen. This walks the same command
- * stream nv2a_pb_scan.c surveys and carries out the subset that decides what is
+ * stream nv2a_pb_walk.c surveys and carries out the subset that decides what is
  * on screen: which surface is being drawn into, and clearing it.
  *
  * It also rasterises geometry, but only the part that can be drawn honestly:

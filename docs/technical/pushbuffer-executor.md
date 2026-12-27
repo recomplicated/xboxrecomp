@@ -34,7 +34,7 @@ wraps many times a second, so every lost segment is state the executor never
 saw: wrong textures, world-space geometry pushed through D3D's
 two-instruction pre-transformed program (`mov oPos, v0; mov oT0, v9`).
 
-`nv2a_pb_scan.c` now keeps its own GET — a physical address, like the register
+`nv2a_pb_walk.c` now keeps its own GET — a physical address, like the register
 — and walks the way the DMA engine does: it follows `JUMP` (old and new style),
 `CALL` and `RETURN` (one level of subroutine, as on NV2A), and stops when GET
 reaches PUT. The ring's wrap is itself a JUMP back to the start, so following

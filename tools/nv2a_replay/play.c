@@ -112,7 +112,7 @@ static int skipped(uint32_t frame, uint32_t draw)
 
 /* ---- the pushbuffer as the walk read it ---------------------------------- */
 
-/* Its words go back where they were and the game's walk (nv2a_pb_scan.c) takes
+/* Its words go back where they were and the game's walk (nv2a_pb_walk.c) takes
  * them up to each PUT the title gave, so packets, jumps and walks are the
  * title's own. Memory saved during a walk goes back before it: a range saved
  * again with other bytes since the last PUT is a change the commands before it

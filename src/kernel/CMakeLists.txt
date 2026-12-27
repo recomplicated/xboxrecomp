@@ -30,7 +30,7 @@ set(KERNEL_SOURCES
     icall_feedback.c
     recomp_trace.c
     recomp_diff.c
-    nv2a_pb_scan.c
+    nv2a_pb_walk.c
     nv2a_pb_exec.c
     vblank_rate.c
     nv2a_perf.c

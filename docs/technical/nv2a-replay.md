@@ -20,7 +20,7 @@ A capture holds the commands twice: as the executor ran them, and as the
 pushbuffer walk read them from the ring, with each word's address, the
 walk's position when the capture started and the PUT of each walk. The
 replay puts the ring's words back and runs the game's own walk
-(`nv2a_pb_scan.c`) up to each PUT, so a pass times what the game's GPU
+(`nv2a_pb_walk.c`) up to each PUT, so a pass times what the game's GPU
 thread does: packets, jumps and runs as the title sent them. Memory saved
 in the middle of a walk that changes what the walk saved earlier stops the
 walk at the word under way first; the summary counts those as "walks cut
