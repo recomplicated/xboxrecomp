@@ -3,7 +3,7 @@
  * DMA engine does, up to DMA_PUT, and moves DMA_GET as it goes.
  *
  * Each method goes to the executor (nv2a_pb_exec.c) under RECOMP_PB_EXEC.
- * RECOMP_PB_SCAN also counts the methods by (subchannel, method), an
+ * RECOMP_GPU_BRINGUP also counts the methods by (subchannel, method), an
  * inventory of what a title asks for, printed with the walk's report.
  *
  * Pushbuffer encoding (NV20/NV2A), one dword per command header:
@@ -21,6 +21,7 @@
 #include <stdlib.h>
 
 #include "guest_guard.h"
+#include "nv2a_bringup.h"
 #include "nv2a_capture.h"
 #include "../platform/host_log.h"
 
@@ -77,13 +78,13 @@ static int pb_walk_enabled(void)
     if (s_exec_enabled < 0)
         s_exec_enabled = getenv("RECOMP_PB_EXEC") != NULL;
     if (s_scan_enabled < 0)
-        s_scan_enabled = getenv("RECOMP_PB_SCAN") != NULL;
+        s_scan_enabled = nv2a_bringup_ms() != 0;
     return s_exec_enabled || s_scan_enabled;
 }
 
 /* Slot + 1 of each (subchannel, method) in s_seen. note() runs for every
  * pushbuffer word, so a linear search here was the executor's largest cost
- * (about 40% of its thread in X-Men Legends' levels). Only RECOMP_PB_SCAN
+ * (about 40% of its thread in X-Men Legends' levels). Only RECOMP_GPU_BRINGUP
  * prints the inventory, so without it nothing is kept: the count alone was
  * an eighth of the walk's own time in a title's busy scenes. */
 static uint16_t s_seen_slot[8][0x2000 / 4];
@@ -118,15 +119,15 @@ static void note(uint32_t subch, uint32_t method, uint32_t words)
     }
 }
 
-/* NV097 (Kelvin 3D class) methods worth naming. The point of the survey is to
- * decide what a translator has to implement, and a bare method number does not
- * answer that -- "0x1818 x412" only means something once it reads
- * INLINE_ARRAY. Unnamed ones still get counted. */
-static const struct { uint32_t m; const char *name; } NV097_NAMES[] = {
-    { 0x0000, "SET_OBJECT" },
+/* The 3D class's methods worth naming in the survey; the others go by number. */
+static const struct { uint16_t m; const char *name; } NV097_NAMES[] = {
     { 0x0100, "NO_OPERATION" },
-    { 0x0104, "SET_WARNING_ENABLE" },
-    { 0x0130, "SET_FLIP_READ" },
+    { 0x0110, "WAIT_FOR_IDLE" },
+    { 0x0120, "SET_FLIP_READ" },
+    { 0x0124, "SET_FLIP_WRITE" },
+    { 0x0128, "SET_FLIP_MODULO" },
+    { 0x012C, "FLIP_INCREMENT_WRITE" },
+    { 0x0130, "FLIP_STALL" },
     { 0x0200, "SET_SURFACE_CLIP_HORIZONTAL" },
     { 0x0204, "SET_SURFACE_CLIP_VERTICAL" },
     { 0x0208, "SET_SURFACE_FORMAT" },
@@ -135,20 +136,22 @@ static const struct { uint32_t m; const char *name; } NV097_NAMES[] = {
     { 0x0214, "SET_SURFACE_ZETA_OFFSET" },
     { 0x0300, "SET_ALPHA_TEST_ENABLE" },
     { 0x0304, "SET_BLEND_ENABLE" },
+    { 0x0308, "SET_CULL_FACE_ENABLE" },
     { 0x030C, "SET_DEPTH_TEST_ENABLE" },
     { 0x0310, "SET_DITHER_ENABLE" },
     { 0x0314, "SET_LIGHTING_ENABLE" },
-    { 0x033C, "SET_CULL_FACE_ENABLE" },
-    { 0x0340, "SET_DEPTH_MASK" },
-    { 0x0350, "SET_CLEAR_DEPTH_VALUE" },
-    { 0x1D8C, "SET_CLEAR_DEPTH" },
-    { 0x1D90, "SET_COLOR_CLEAR_VALUE" },
-    { 0x1D94, "CLEAR_SURFACE" },
-    { 0x1D6C, "SET_ZSTENCIL_CLEAR" },
-    { 0x0B80, "SET_TRANSFORM_PROGRAM" },
-    { 0x0B00, "SET_TRANSFORM_CONSTANT" },
+    { 0x032C, "SET_STENCIL_TEST_ENABLE" },
+    { 0x033C, "SET_ALPHA_FUNC" },
+    { 0x0340, "SET_ALPHA_REF" },
+    { 0x0350, "SET_BLEND_EQUATION" },
+    { 0x0354, "SET_DEPTH_FUNC" },
+    { 0x0358, "SET_COLOR_MASK" },
+    { 0x035C, "SET_DEPTH_MASK" },
+    { 0x0B00, "SET_TRANSFORM_PROGRAM" },
+    { 0x0B80, "SET_TRANSFORM_CONSTANT" },
     { 0x1720, "SET_VERTEX_DATA_ARRAY_OFFSET" },
     { 0x1760, "SET_VERTEX_DATA_ARRAY_FORMAT" },
+    { 0x17D0, "GET_REPORT" },
     { 0x17FC, "SET_BEGIN_END" },
     { 0x1800, "ARRAY_ELEMENT16" },
     { 0x1808, "ARRAY_ELEMENT32" },
@@ -157,40 +160,56 @@ static const struct { uint32_t m; const char *name; } NV097_NAMES[] = {
     { 0x1B00, "SET_TEXTURE_OFFSET" },
     { 0x1B04, "SET_TEXTURE_FORMAT" },
     { 0x1B08, "SET_TEXTURE_ADDRESS" },
-    { 0x1B0C, "SET_TEXTURE_CONTROL0" },
-    { 0x1B14, "SET_TEXTURE_IMAGE_RECT" },
-    { 0x0FD8, "SET_COMBINER_*" },
-    { 0x0000, NULL },
+    { 0x1B14, "SET_TEXTURE_FILTER" },
+    { 0x1B1C, "SET_TEXTURE_IMAGE_RECT" },
+    { 0x1D70, "BACK_END_WRITE_SEMAPHORE_RELEASE" },
+    { 0x1D8C, "SET_ZSTENCIL_CLEAR_VALUE" },
+    { 0x1D90, "SET_COLOR_CLEAR_VALUE" },
+    { 0x1D94, "CLEAR_SURFACE" },
+    { 0x1E60, "SET_COMBINER_CONTROL" },
+    { 0x1E94, "SET_TRANSFORM_EXECUTION_MODE" },
 };
 
 static const char *nv097_name(uint32_t m)
 {
-    int i;
-    for (i = 0; NV097_NAMES[i].name; i++)
+    size_t i;
+
+    for (i = 0; i < sizeof NV097_NAMES / sizeof NV097_NAMES[0]; i++)
         if (NV097_NAMES[i].m == m)
             return NV097_NAMES[i].name;
     return "";
 }
 
+/* Every report interval (nv2a_device.c). The survey lists each method once,
+ * in the report after it was first seen. */
 void nv2a_pb_scan_report(void)
 {
-    int i;
+    static int said;
 
-    if (s_exec_enabled > 0) {
-        nv2a_pb_exec_report();
-        xbox_HostLog("[PB] %u pushbuffer calls followed\n", s_tot_calls);
+    if (nv2a_bringup_ms())
+        xbox_HostLog("[PB] %u walks, %u words, %u jumps, %u calls, %u unrecognised;"
+                     " %d methods seen\n",
+                     s_tot_walks, s_tot_words, s_tot_jumps, s_tot_calls,
+                     s_tot_unknown, s_seen_count);
+    while (said < s_seen_count) {
+        uint32_t subch = s_seen[said].subch, first = s_seen[said].method, last = first;
+        uint32_t count = s_seen[said].count;
+        const char *name = subch ? "" : nv097_name(first);
+
+        /* A block of registers sent in order is one line, up to the next name. */
+        for (said++; said < s_seen_count && s_seen[said].subch == subch
+                     && s_seen[said].method == last + 4
+                     && (subch || !*nv097_name(last + 4)); said++)
+            last += 4;
+        if (last != first)
+            xbox_HostLog("[PB]   new: subch %u methods 0x%04X to 0x%04X, x%u %s\n",
+                         subch, first, last, count, name);
+        else
+            xbox_HostLog("[PB]   new: subch %u method 0x%04X, x%u %s\n",
+                         subch, first, count, name);
     }
-    if (!s_seen_count || !getenv("RECOMP_PB_SCAN"))
-        return;
-    xbox_HostLog("[PB] %u walks, %u words, %u jumps, %u calls,"
-                 " %u unrecognised -- %d distinct (subchannel, method)"
-                 " pairs\n",
-                 s_tot_walks, s_tot_words, s_tot_jumps, s_tot_calls,
-                 s_tot_unknown, s_seen_count);
-    for (i = 0; i < s_seen_count; i++)
-        xbox_HostLog("  [PB]   subch %u  method 0x%04X  x%-6u %s\n",
-                     s_seen[i].subch, s_seen[i].method, s_seen[i].count,
-                     nv097_name(s_seen[i].method));
+    if (s_exec_enabled > 0)
+        nv2a_pb_exec_report();
 }
 
 /* The walk keeps a GET of its own (physical, like the register), follows JUMP

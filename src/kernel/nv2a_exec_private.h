@@ -78,8 +78,7 @@ typedef struct {
     uint32_t   imm_count;
     int        inline_active;
     int        batch_cut;               /* this batch ran into a limit above */
-    uint32_t   draws, verts, nonzero_draws;
-    float      min_x, max_x, min_y, max_y;
+    uint32_t   draws;
     uint32_t color_offset, color_base, pitch, format;
     /* The surface the last batch actually drew into. A double-buffered title
      * has already pointed color_offset at the next buffer and cleared it by
@@ -103,27 +102,18 @@ typedef struct {
     uint32_t frame_surfs;
     uint32_t swap_fb;     /* the frame buffer D3D's swap method named */
     int swap_named;       /* ...since the last flip */
-    uint64_t pixels;
-    uint32_t pixel_max;   /* brightest value any pixel write carried */
     uint32_t clip_x, clip_w, clip_y, clip_h;       /* real (anti-aliased) pixels */
     uint32_t clip_raw_h, clip_raw_v;    /* SET_SURFACE_CLIP_* as sent: logical */
     float    aa_sx, aa_sy;              /* anti-aliasing scale of the surface */
     uint32_t clear_color;
-    uint32_t clears, unhandled_total;
+    uint32_t clears;
     uint32_t flips;         /* FLIP_INCREMENT_WRITEs seen: frames, for the reports */
-    uint32_t tris_drawn, tris_skipped_offscreen, batches_untransformed;
-    /* Why a batch came out flat. "Untextured" has two causes that look
-     * identical on screen and want opposite fixes: the batch carried no
-     * texture coordinates, or it did and the stage was not usable. */
-    uint32_t batches_textured, batches_no_uv, batches_no_tex;
     uint32_t blend_enable, blend_sfactor, blend_dfactor;
     uint32_t blend_equation, blend_color;
     uint32_t color_mask;        /* SET_COLOR_MASK: A<<24 R<<16 G<<8 B */
     /* Visibility tests (D3D's Begin/EndVisibilityTest): pixels that pass the
      * depth test while counting is on, reported by GET_REPORT. */
     uint32_t zpass_enable, zpass_count, reports;
-    uint32_t blend_pairs[16];   /* sfactor<<16 | dfactor seen, for the report */
-    int blend_npairs;
     Texture  texs[4];                   /* one per texture stage */
     /* Register combiners and the per-pixel state around them. rc_seen: the
      * title has programmed the combiners, so they decide every pixel's
@@ -137,13 +127,6 @@ typedef struct {
     /* Vertex programs (nv2a_vsh_interp.c) and the depth buffer, which
      * together are what a 3D scene needs and a 2D one never used. */
     uint32_t xf_mode;                   /* TRANSFORM_EXECUTION_MODE: 2 = program */
-    uint32_t batches_program, verts_program, tris_behind;
-    /* Where program-path triangles go, so "nothing drew" has a reason. */
-    uint32_t xf_degenerate, xf_offscreen, xf_drawn;
-    uint64_t xf_depth_fail, xf_pixels;
-    float xf_min[3], xf_max[3];
-    uint32_t xf_fmt[16];  /* attribute formats seen: type | size<<4 | slot<<8 */
-    int xf_nfmt, xf_seeded;
     uint32_t depth_test, depth_func, depth_mask;
     uint32_t zeta_offset, zstencil_clear;
     /* SET_CLEAR_RECT_HORIZONTAL / _VERTICAL (x0 | x1 << 16, inclusive):
@@ -157,7 +140,6 @@ typedef struct {
      * sent one. The viewport offset is the constant-file entry c[59]. */
     float    composite[16];
     int      composite_set;
-    uint32_t batches_ffp;
 } Nv2aExec;
 extern Nv2aExec g_gpu;
 
@@ -204,19 +186,6 @@ static inline int tex_size_from_format(uint32_t fmt)
 #define NV_PRIM_QUAD_STRIP     9
 #define NV_PRIM_POLYGON        10
 
-/* Every distinct texture a batch was drawn with, and how many batches used it.
- *
- * The per-draw verbose print shows the first few draws of the first frame,
- * which is enough to see that texturing works at all and not enough to answer
- * "is a font page ever bound". This is the same shape as the unhandled-method
- * table below it: a small set, ranked, printed with the rest of the report. */
-#define PB_EXEC_MAX_TEXTURES 64
-typedef struct {
-    uint32_t offset, color, width, height, batches;
-} PbTexUse;
-extern PbTexUse g_tex_use[PB_EXEC_MAX_TEXTURES];
-extern int g_tex_use_count;
-
 /* Swizzled colour surfaces (SURFACE_FORMAT type 2, log2 width/height in bits
  * 16-19/24-27): render-to-texture. The pixel at (x, y) lives at the same
  * Morton offset a swizzled texture of that size uses, so the texture sampler
@@ -232,7 +201,6 @@ void nv2a_surface_swizzle_update(void);
 /* Only while a batch is being handed over: outside it the index list and the
  * attribute table are not that batch's. */
 extern int g_batch_handing_over;
-extern int g_ftrace;            /* frame trace: 0 idle, 2 tracing, 3 done */
 extern int g_flip_dumping;      /* every flip is dumped (RECOMP_FB_DUMP_FLIPS) */
 
 /* ---- nv2a_pb_exec.c: guest memory and the surface drawn into ---- */

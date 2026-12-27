@@ -36,16 +36,22 @@ static void dump_texture_bmp(uint32_t seq);
 #define TEX_DUMP_SEQ_BASE 1000u
 #define TEX_DUMP_SEQ_MAX  40u
 
+/* RECOMP_TEX_DUMP: the textures seen so far, each written once. */
+#define TEX_DUMP_TEXTURES 64
+static struct { uint32_t offset, color; } s_tex_seen[TEX_DUMP_TEXTURES];
+static int s_tex_seen_count;
+
+static uint32_t s_tris_drawn;           /* for RECOMP_FB_DUMP's pictures after a draw */
+
 static void note_texture_use(void)
 {
     int i;
 
     if (!g_gpu.texs[0].valid)
         return;
-    for (i = 0; i < g_tex_use_count; i++) {
-        if (g_tex_use[i].offset == g_gpu.texs[0].offset
-         && g_tex_use[i].color  == g_gpu.texs[0].color) {
-            g_tex_use[i].batches++;
+    for (i = 0; i < s_tex_seen_count; i++) {
+        if (s_tex_seen[i].offset == g_gpu.texs[0].offset
+         && s_tex_seen[i].color  == g_gpu.texs[0].color) {
             /* Dump a surface that is redrawn, every Nth time it is bound.
              *
              * First use alone cannot tell a decode error that is wrong in
@@ -76,14 +82,11 @@ static void note_texture_use(void)
             return;
         }
     }
-    if (g_tex_use_count < PB_EXEC_MAX_TEXTURES) {
-        g_tex_use[g_tex_use_count].offset  = g_gpu.texs[0].offset;
-        g_tex_use[g_tex_use_count].color   = g_gpu.texs[0].color;
-        g_tex_use[g_tex_use_count].width   = g_gpu.texs[0].width;
-        g_tex_use[g_tex_use_count].height  = g_gpu.texs[0].height;
-        g_tex_use[g_tex_use_count].batches = 1;
-        g_tex_use_count++;
-        dump_texture_bmp((uint32_t)g_tex_use_count - 1);
+    if (s_tex_seen_count < TEX_DUMP_TEXTURES) {
+        s_tex_seen[s_tex_seen_count].offset  = g_gpu.texs[0].offset;
+        s_tex_seen[s_tex_seen_count].color   = g_gpu.texs[0].color;
+        s_tex_seen_count++;
+        dump_texture_bmp((uint32_t)s_tex_seen_count - 1);
     }
 }
 
@@ -543,9 +546,6 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
     if (g_swz_on && ((uint32_t)x >> ((g_gpu.format >> 16) & 0xF)
                      || (uint32_t)y >> ((g_gpu.format >> 24) & 0xF)))
         return;
-    g_gpu.pixels++;
-    if ((argb & 0x00FFFFFFu) > (g_gpu.pixel_max & 0x00FFFFFFu))
-        g_gpu.pixel_max = argb;
     xi = surface_index(x, y, &row);
 
     /* Blending, with the GL factor set and equations the NV2A takes.
@@ -760,7 +760,6 @@ static void raster_triangle(const float a[2], const float b[2],
     if (maxx > (int)(g_gpu.clip_x + g_gpu.clip_w)) maxx = (int)(g_gpu.clip_x + g_gpu.clip_w);
     if (maxy > (int)(g_gpu.clip_y + g_gpu.clip_h)) maxy = (int)(g_gpu.clip_y + g_gpu.clip_h);
     if (minx >= maxx || miny >= maxy) {
-        g_gpu.tris_skipped_offscreen++;
         return;
     }
 
@@ -809,7 +808,7 @@ static void raster_triangle(const float a[2], const float b[2],
             put_pixel(mem, bpp, x, y, argb);
         }
     }
-    g_gpu.tris_drawn++;
+    s_tris_drawn++;
     nv2a_note_drawn();
 }
 
@@ -1507,7 +1506,7 @@ typedef struct {
     float zoff;                      /* polygon offset, kept inside 0..zmax */
 } XfTri;
 
-typedef struct { uint64_t depth_fail, pixels; uint32_t zpass; } XfCount;
+typedef struct { uint64_t pixels; uint32_t zpass; } XfCount;
 
 /* Perspective-correct 1/w at the barycentrics (l0, l1, l2) moved one pixel
  * right (axis 0) or down (axis 1), and the matching barycentrics. */
@@ -1631,8 +1630,6 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
                 if ((sfail || zfail) && !(sp && g_gpu.alpha_test)) {
                     if (sp)
                         stencil_apply(sp, sfail ? 0x0370 : 0x0374);
-                    if (zfail)
-                        cnt->depth_fail++;
                     continue;
                 }
                 argb = 0;
@@ -1714,8 +1711,6 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
                 }
                 if (sfail || zfail) {               /* stencil and alpha test on */
                     stencil_apply(sp, sfail ? 0x0370 : 0x0374);
-                    if (zfail)
-                        cnt->depth_fail++;
                     continue;
                 }
                 if (sp)
@@ -1742,9 +1737,7 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
  * interleaved rows on N threads need no locking. Small triangles stay on the
  * executor thread, where waking workers would cost more than it saves.
  * RECOMP_RASTER_THREADS=<n> sets the count (1 = off); the default leaves a
- * few cores for the title and the host.
- * ponytail: g_gpu.pixels/pixel_max in put_pixel are unsynchronised stats and
- * may undercount; nothing depends on them. */
+ * few cores for the title and the host. */
 #define NV_RASTER_MAX_THREADS 16
 #define NV_RASTER_MT_MIN_PIXELS 8192
 
@@ -1832,10 +1825,9 @@ static void xf_rows_parallel(const XfTri *T, int ntris, long px,
     for (k = 0; k < n - 1; k++)
         SetEvent(s_pool.start[k]);
     {
-        XfCount mine = {0, 0, 0};
+        XfCount mine = {0, 0};
         xf_rows_owned(T, ntris, n - 1, n, &mine);
         WaitForSingleObject(s_pool.done, INFINITE);
-        total->depth_fail += mine.depth_fail;
         total->pixels += mine.pixels;
         total->zpass += mine.zpass;
     }
@@ -1843,7 +1835,6 @@ static void xf_rows_parallel(const XfTri *T, int ntris, long px,
         int ran = 1;                          /* the caller always draws */
         for (k = 0; k < n - 1; k++) {
             if (s_pool.cnt[k].pixels) ran++;
-            total->depth_fail += s_pool.cnt[k].depth_fail;
             total->pixels += s_pool.cnt[k].pixels;
             total->zpass += s_pool.cnt[k].zpass;
         }
@@ -1945,13 +1936,12 @@ static void xf_rows_parallel(const XfTri *T, int ntris, long px,
     pthread_mutex_unlock(&s_pool.lock);
 
     {
-        XfCount mine = {0, 0, 0};
+        XfCount mine = {0, 0};
         xf_rows_owned(T, ntris, n - 1, n, &mine);   /* the caller's share */
         pthread_mutex_lock(&s_pool.lock);
         while (s_pool.pending != 0)
             pthread_cond_wait(&s_pool.done, &s_pool.lock);
         pthread_mutex_unlock(&s_pool.lock);
-        total->depth_fail += mine.depth_fail;
         total->pixels += mine.pixels;
         total->zpass += mine.zpass;
     }
@@ -1960,7 +1950,6 @@ static void xf_rows_parallel(const XfTri *T, int ntris, long px,
         int ran = 1;                          /* the caller always draws */
         for (k = 0; k < n - 1; k++) {
             if (s_pool.cnt[k].pixels) ran++;
-            total->depth_fail += s_pool.cnt[k].depth_fail;
             total->pixels += s_pool.cnt[k].pixels;
             total->zpass += s_pool.cnt[k].zpass;
         }
@@ -1991,7 +1980,7 @@ static long s_xfq_px;
 
 static void xf_queue_flush(void)
 {
-    XfCount cnt = {0, 0, 0};
+    XfCount cnt = {0, 0};
     int i;
 
     if (!s_xfq_n)
@@ -1999,8 +1988,6 @@ static void xf_queue_flush(void)
     for (i = 0; i < s_xfq_n; i++)
         s_xfq_tris[i] = s_xfq[i].t;
     xf_rows_parallel(s_xfq_tris, s_xfq_n, s_xfq_px, &cnt);
-    g_gpu.xf_depth_fail += cnt.depth_fail;
-    g_gpu.xf_pixels += cnt.pixels;
     g_gpu.zpass_count += cnt.zpass;
     s_xfq_n = 0;
     s_xfq_px = 0;
@@ -2011,7 +1998,7 @@ static void xf_queue_push(const XfTri *T)
     XfQueued *q;
 
     if (!s_xfq && !(s_xfq = (XfQueued *)malloc(XF_QUEUE_MAX * sizeof *s_xfq))) {
-        XfCount cnt = {0, 0, 0};
+        XfCount cnt = {0, 0};
         xf_rows_parallel(T, 1, 0, &cnt);
         return;
     }
@@ -2029,7 +2016,6 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
                                const Nv2aVshOutput *vc)
 {
     XfTri T;
-    XfCount cnt = {0, 0, 0};
     const Nv2aVshOutput *v[3];
     const float *a, *b, *c;
     float area, su = 1.0f, sv = 1.0f;
@@ -2059,21 +2045,12 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
     if (T.bpp != 4 && T.bpp != 2)
         return;
     if (a[3] <= 0.0f || b[3] <= 0.0f || c[3] <= 0.0f) {
-        g_gpu.tris_behind++;
         return;
     }
     area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
     if (area == 0.0f || area != area) {
-        g_gpu.xf_degenerate++;
         return;
     }
-    for (k = 0; k < 3; k++) {
-        if (!g_gpu.xf_seeded)
-            g_gpu.xf_min[k] = g_gpu.xf_max[k] = a[k];
-        if (a[k] < g_gpu.xf_min[k]) g_gpu.xf_min[k] = a[k];
-        if (a[k] > g_gpu.xf_max[k]) g_gpu.xf_max[k] = a[k];
-    }
-    g_gpu.xf_seeded = 1;
     if (!surface_begin_batch(T.mem))
         return;
     if (g_gpu.depth_test || g_gpu.depth_mask)
@@ -2113,11 +2090,8 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
     if (T.maxx > NV_ZBUF_W) T.maxx = NV_ZBUF_W;
     if (T.maxy > NV_ZBUF_H) T.maxy = NV_ZBUF_H;
     if (T.minx >= T.maxx || T.miny >= T.maxy) {
-        g_gpu.tris_skipped_offscreen++;
-        g_gpu.xf_offscreen++;
         return;
     }
-    g_gpu.xf_drawn++;
     T.inv_area = 1.0 / (((double)b[0] - a[0]) * ((double)c[1] - a[1])
                       - ((double)b[1] - a[1]) * ((double)c[0] - a[0]));
     /* The edge functions are linear, so a barycentric moves by a constant per
@@ -2139,8 +2113,7 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
     }
 
     xf_queue_push(&T);
-    (void)cnt;
-    g_gpu.tris_drawn++;
+    s_tris_drawn++;
     nv2a_note_drawn();
 }
 
@@ -2256,7 +2229,6 @@ static void raster_xf_clipped(const Nv2aVshOutput *a, const Nv2aVshOutput *b,
     else
         memcpy(p0, p1, sizeof p1);
     if (n < 3) {
-        g_gpu.tris_behind++;                  /* wholly clipped away */
         return;
     }
     /* Back to screen space: divide by the (now positive) w. */
@@ -2283,6 +2255,7 @@ static void xf_set_viewport(void)
 static void raster_batch_program(void)
 {
     uint32_t i, n = g_gpu.idx_count;
+    static uint32_t programs;           /* batches so far, for RECOMP_VSH_TRACE */
 
     if (!s_xf && !(s_xf = (Nv2aVshOutput *)calloc(NV_MAX_INDICES, sizeof *s_xf)))
         return;
@@ -2295,18 +2268,16 @@ static void raster_batch_program(void)
         s_xf_no_tex = !nv2a_batch_uses_program() && !(tc->offset && tc->stride);
     }
     if (nv2a_batch_uses_program()) {
-        g_gpu.batches_program++;
-        g_gpu.verts_program += n;
+        programs++;
     } else {
-        static int ftrace = -1;
+        static int ftrace = -1, fixed;
 
-        g_gpu.batches_ffp++;
         /* RECOMP_FFP_TRACE: the matrix and the first vertices of the first few
          * fixed-function batches, raw and transformed -- the one view that
          * tells a wrong matrix layout from wrong vertex data. */
         if (ftrace < 0)
             ftrace = getenv("RECOMP_FFP_TRACE") != NULL;
-        if (ftrace && g_gpu.batches_ffp <= 4) {
+        if (ftrace && fixed < 4) {
             const float *m = g_gpu.composite;
             float in[4];
 
@@ -2314,7 +2285,7 @@ static void raster_batch_program(void)
                          " clip %ux%u+%u+%u aa %gx%g\n"
                          "  [FFP]   M = %g %g %g %g | %g %g %g %g |"
                          " %g %g %g %g | %g %g %g %g\n",
-                         g_gpu.batches_ffp, g_gpu.prim, n, g_gpu.xf_mode,
+                         ++fixed, g_gpu.prim, n, g_gpu.xf_mode,
                          g_gpu.clip_w, g_gpu.clip_h, g_gpu.clip_x, g_gpu.clip_y,
                          g_gpu.aa_sx, g_gpu.aa_sy,
                          m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7],
@@ -2328,14 +2299,6 @@ static void raster_batch_program(void)
             }
         }
     }
-    if (g_gpu.blend_enable) {
-        uint32_t pair = g_gpu.blend_sfactor << 16 | (g_gpu.blend_dfactor & 0xFFFF);
-        int j;
-        for (j = 0; j < g_gpu.blend_npairs && g_gpu.blend_pairs[j] != pair; j++)
-            ;
-        if (j == g_gpu.blend_npairs && j < 16)
-            g_gpu.blend_pairs[g_gpu.blend_npairs++] = pair;
-    }
     {
         /* RECOMP_VSH_TRACE=<n>: print n program batches -- attribute setup,
          * raw inputs, key constants, and what came out. */
@@ -2346,7 +2309,7 @@ static void raster_batch_program(void)
         }
         /* Spread out: one every 20000 program batches, so a run that spends
          * its first half in menus still traces the 3D scene. */
-        if (left > 0 && n >= 3 && g_gpu.batches_program % 20000 == 0) {
+        if (left > 0 && n >= 3 && programs % 20000 == 0) {
             float in[4];
             left--;
             xbox_HostLog("[VTRACE] prim %u n %u idx %u %u %u\n", g_gpu.prim,
@@ -2374,18 +2337,7 @@ static void raster_batch_program(void)
                              s_xf[i].pos[3]);
         }
     }
-    for (i = 0; i < NV2A_VSH_INPUTS; i++) {
-        const VertexAttr *at = &g_gpu.attr[i];
-        uint32_t f = at->type | (at->size << 4) | (i << 8), j;
-        if (!at->size || !at->stride)
-            continue;
-        for (j = 0; j < (uint32_t)g_gpu.xf_nfmt && g_gpu.xf_fmt[j] != f; j++)
-            ;
-        if (j == (uint32_t)g_gpu.xf_nfmt && g_gpu.xf_nfmt < 16)
-            g_gpu.xf_fmt[g_gpu.xf_nfmt++] = f;
-    }
-    if (g_gpu.texs[0].valid)
-        note_texture_use();
+    note_texture_use();
 
     switch (g_gpu.prim) {
     case NV_PRIM_TRIANGLES:
@@ -2420,11 +2372,6 @@ static void raster_batch_program(void)
     default:
         break;
     }
-    if (g_ftrace == 2 && nv2a_batch_uses_program() && n >= 3)
-        xbox_HostLog("[FTRACE]     v0 %g %g %g %g  v1 %g %g  v2 %g %g%c",
-                     s_xf[0].pos[0], s_xf[0].pos[1], s_xf[0].pos[2],
-                     s_xf[0].pos[3], s_xf[1].pos[0], s_xf[1].pos[1],
-                     s_xf[2].pos[0], s_xf[2].pos[1], 10);
     /* The batch's triangles, all at once (see xf_queue_push). */
     xf_queue_flush();
 }
@@ -2539,7 +2486,7 @@ static void soft_clear(const Nv2aTarget *t, const Nv2aRenderState *rs_in,
 static void soft_draw(const Nv2aRawBatch *b)
 {
     uint32_t i;
-    uint32_t before = g_gpu.tris_drawn;
+    uint32_t before = s_tris_drawn;
 
     (void)b;
     if (g_gpu.idx_count < 3)
@@ -2548,23 +2495,14 @@ static void soft_draw(const Nv2aRawBatch *b)
         raster_batch_program();
         return;
     }
-    if (!batch_is_screen_space()) {
-        g_gpu.batches_untransformed++;
+    if (!batch_is_screen_space())
         return;
-    }
 
-    /* Count why, once per batch: the texture stage cannot change inside one. */
     {
         const VertexAttr *tc = nv2a_texcoord_attr();
 
-        if (!(tc->offset && tc->stride))
-            g_gpu.batches_no_uv++;
-        else if (!g_gpu.texs[0].valid)
-            g_gpu.batches_no_tex++;
-        else {
-            g_gpu.batches_textured++;
+        if (tc->offset && tc->stride)
             note_texture_use();
-        }
     }
 
     switch (g_gpu.prim) {
@@ -2615,9 +2553,6 @@ static void soft_draw(const Nv2aRawBatch *b)
         break;                             /* points and lines: not yet */
     }
 
-    if (g_gpu.tris_drawn && (g_gpu.tris_drawn % 500) == 0)
-        xbox_HostLog("  [GPU] %u triangles rasterised\n", g_gpu.tris_drawn);
-
     /* Capture the surface while the geometry is still on it.
      *
      * The periodic report dumps too, but a title clears every frame and draws
@@ -2625,7 +2560,7 @@ static void soft_draw(const Nv2aRawBatch *b)
      * was wiped a moment ago -- which reads as "nothing was drawn" when the
      * triangles went down correctly just before it. A few frames that actually
      * contain geometry are worth more than any number of clears. */
-    if (g_gpu.tris_drawn != before && s_drawn_dumps < FB_DUMP_AFTER_DRAW
+    if (s_tris_drawn != before && s_drawn_dumps < FB_DUMP_AFTER_DRAW
         && !g_flip_dumping) {
         s_drawn_dumps++;
         nv2a_dump_surface_bmp();

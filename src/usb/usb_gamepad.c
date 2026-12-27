@@ -302,8 +302,8 @@ static uint8_t synthetic_buttons(void)
  *
  * RECOMP_PAD_LIVE=<file> is the same thing driven while the title runs: each
  * line appended to the file -- <button>[+<button>...][:<hold ms>], no time --
- * is pressed as soon as it is read. With RECOMP_FB_DUMP and a short
- * RECOMP_PB_REPORT_MS that makes a loop: look at the frame, append a press,
+ * is pressed as soon as it is read. With RECOMP_FB_DUMP and
+ * RECOMP_GPU_BRINGUP=500 that makes a loop: look at the frame, append a press,
  * look again. A fixed timeline cannot do that on a rasterised run, where
  * how long a screen takes to appear depends on how much the software
  * rasteriser has to draw.

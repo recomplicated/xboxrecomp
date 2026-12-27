@@ -573,13 +573,9 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
                     g_icall_trace[(g_icall_trace_idx + k) & 15]);
         fprintf(stderr, "\n");
     }
-    /* Guest globals worth seeing at the moment of the hang.
-     *
-     * RECOMP_PEEK is otherwise only sampled by the pushbuffer reporter, which
-     * a title that hangs before rendering never reaches -- and a spin that
-     * makes no kernel calls is invisible to RECOMP_KERNEL_WATCH too. A pure
-     * CPU loop polling a global is exactly the case neither of those covers.
-     */
+    /* Guest globals worth seeing at the moment of the hang (RECOMP_PEEK). A
+     * pure CPU loop polling one makes no kernel calls, so RECOMP_KERNEL_WATCH
+     * does not show it. */
     xbox_PeekSample("peek");
     /* The pushbuffer pointers, unconditionally.
      *

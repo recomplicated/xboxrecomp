@@ -10,8 +10,8 @@
  * What draws is a back end (nv2a_backend.h): each batch, clear and copy is
  * handed to the one registered. Nothing here depends on which it is.
  *
- * Everything this does not handle is counted and ranked by
- * nv2a_pb_exec_report(), so what remains is a list rather than a guess.
+ * What this does not handle is listed under RECOMP_GPU_BRINGUP, so what remains
+ * is a list rather than a guess.
  *
  * Enabled with RECOMP_PB_EXEC. RECOMP_FB_DUMP=<prefix> writes the surface to
  * <prefix>NNN.bmp, so the result can be looked at without a display.
@@ -34,6 +34,7 @@
 #include "../d3d/d3d8_swizzle.h"
 #include "nv2a_vsh_interp.h"
 #include "nv2a_exec_private.h"
+#include "nv2a_bringup.h"
 #include "nv2a_capture.h"
 #include "../video/host_window.h"   /* HostFrame */
 
@@ -228,42 +229,48 @@ uint32_t g_gpu_reg[0x2000 / 4];
 static uint32_t s_sem_va;
 void nv2a_pb_set_semaphore_target(uint32_t guest_va) { s_sem_va = guest_va; }
 
-/* Unhandled methods, ranked. The interesting output is not that something was
- * skipped but which things dominate, because that is the order to implement
- * them in. */
+/* RECOMP_GPU_BRINGUP: the methods nothing here handles, in the order they were
+ * first seen. Slot + 1 of each in s_unhandled: some come millions of times a
+ * second, so no search. */
 #define PB_EXEC_MAX_UNHANDLED 2048
-typedef struct { uint32_t method, count, last_param; } PbUnhandled;
+typedef struct { uint32_t subch, method, count, last_param; } PbUnhandled;
 static PbUnhandled s_unhandled[PB_EXEC_MAX_UNHANDLED];
+static uint16_t s_unhandled_slot[8][0x2000 / 4];
 static int s_unhandled_count;
 
-/* Every texture-stage register, as the title last set it.
- * Texturing is not implemented yet; knowing which formats and sizes a title
- * actually programs is what decides which ones are worth implementing. */
+static void note_unhandled(uint32_t subch, uint32_t method, uint32_t param)
+{
+    uint16_t *slot = &s_unhandled_slot[subch & 7u][(method & 0x1FFC) / 4];
+    PbUnhandled *u;
+
+    if (!nv2a_bringup_ms())
+        return;
+    if (!*slot) {
+        if (s_unhandled_count == PB_EXEC_MAX_UNHANDLED)
+            return;
+        *slot = (uint16_t)++s_unhandled_count;
+        u = &s_unhandled[*slot - 1];
+        u->subch = subch;
+        u->method = method;
+    }
+    u = &s_unhandled[*slot - 1];
+    u->count++;
+    u->last_param = param;
+}
+
 #define NV_TEX_FIRST 0x1B00
 #define NV_TEX_LAST  0x1BFC
-static uint32_t s_tex_reg[(NV_TEX_LAST - NV_TEX_FIRST) / 4 + 1];
-static uint8_t  s_tex_set[(NV_TEX_LAST - NV_TEX_FIRST) / 4 + 1];
 
+/* A pitch is a linear texture's property. A swizzled one has no rows and
+ * so no pitch, and requiring one here refused every swizzled texture --
+ * which is nearly all of them, since swizzled is the Xbox default. That
+ * left the title's own textures unsampled and every textured quad drawn in
+ * flat vertex colour. */
 static void tex_update_valid(Texture *t)
 {
     t->valid = t->offset && t->width && t->height
             && (tex_size_from_format(t->color) || t->pitch);
 }
-
-static void record_tex_reg(uint32_t method, uint32_t param)
-{
-    s_tex_reg[(method - NV_TEX_FIRST) / 4] = param;
-    s_tex_set[(method - NV_TEX_FIRST) / 4] = 1;
-    /* A pitch is a linear texture's property. A swizzled one has no rows and
-     * so no pitch, and requiring one here refused every swizzled texture --
-     * which is nearly all of them, since swizzled is the Xbox default. That
-     * left the title's own textures unsampled and every textured quad drawn in
-     * flat vertex colour. */
-    tex_update_valid(&g_gpu.texs[0]);
-}
-
-PbTexUse g_tex_use[PB_EXEC_MAX_TEXTURES];
-int g_tex_use_count;
 
 /* A batch ran into NV_MAX_INDICES or NV_MAX_INLINE, this executor's limits,
  * not the hardware's: what came after is not drawn. Said for the first few. */
@@ -277,30 +284,6 @@ static void batch_cut_report(void)
     xbox_HostLog("[GPU] batch cut at the executor's limit: primitive %u, "
                  "%u indices, %u inline dwords, %u immediate vertices%c",
                  g_gpu.prim, g_gpu.idx_count, g_gpu.inline_count, g_gpu.imm_count, 10);
-}
-
-/* Slot + 1 of each method in s_unhandled: this runs for every method the
- * executor does not model, millions of times a second, so no search. The
- * report sorts s_unhandled and rebuilds the slots afterwards. */
-static uint16_t s_unhandled_slot[0x2000 / 4];
-
-static void note_unhandled(uint32_t method, uint32_t param)
-{
-    uint16_t *slot = &s_unhandled_slot[(method & 0x1FFC) / 4];
-
-    g_gpu.unhandled_total++;
-    if (*slot) {
-        s_unhandled[*slot - 1].count++;
-        s_unhandled[*slot - 1].last_param = param;
-        return;
-    }
-    if (s_unhandled_count < PB_EXEC_MAX_UNHANDLED) {
-        s_unhandled[s_unhandled_count].method = method;
-        s_unhandled[s_unhandled_count].count = 1;
-        s_unhandled[s_unhandled_count].last_param = param;
-        s_unhandled_count++;
-        *slot = (uint16_t)s_unhandled_count;
-    }
 }
 
 /* Is [addr, addr + bytes) inside memory the guest owns (xbox_GuestMapped)?
@@ -729,35 +712,13 @@ static void show_cleared_surface(void)
     xbox_HostFrameDrawing(&f);
 }
 
-static int exec_verbose(void);
-
 /* After a clear, whichever back end did it. */
 static void clear_done(uint32_t flags)
 {
     g_gpu.clears++;
-    /* Progress markers, between the other lines of the log: the report says
-     * drawing stopped, a marker what the title was doing then. */
-    if (exec_verbose() && (g_gpu.clears % 100) == 0)
-        xbox_HostLog("  [GPU] clear #%u\n", g_gpu.clears);
     if (!(flags & NV097_CLEAR_COLOR_MASK) || !g_gpu.color_offset
             || !g_gpu.pitch || !g_gpu.clip_h || !nv2a_surface_bpp())
         return;
-    /* Distinct clear colours actually used. "Cleared to black" and "the clear
-     * never ran" look identical in the framebuffer, and only one of them is a
-     * bug -- so record what was asked for, not just how often. */
-    if (exec_verbose()) {
-        static uint32_t seen[8];
-        static int n;
-        int i;
-        for (i = 0; i < n; i++)
-            if (seen[i] == g_gpu.clear_color) break;
-        if (i == n && n < 8) {
-            seen[n++] = g_gpu.clear_color;
-            xbox_HostLog("  [GPU] clear colour 0x%08X -> surface 0x%08X"
-                         " (%ubpp)\n",
-                         g_gpu.clear_color, g_gpu.color_offset, nv2a_surface_bpp());
-        }
-    }
     /* A colour clear makes this the drawn surface: a frame that only clears
      * and CPU-blits (a Bink video) otherwise flips a stale buffer. Swizzled
      * targets are textures and stay out. */
@@ -868,48 +829,6 @@ static void raster_batch_drawn(void)
         nv2a_note_drawn();
 }
 
-/* What a batch actually contains. Before anything can be rasterised, the
- * question is what space attribute 0 arrives in: a title running a vertex
- * program hands over object-space positions that mean nothing without running
- * it, while pre-transformed screen-space coordinates can be drawn directly. */
-/* RECOMP_FRAME_TRACE=<flag file>: once the file exists, log every batch of
- * the next whole frame (flip to flip) -- where it drew, with what texture,
- * blend and depth state, and how many pixels it actually wrote. "The frame
- * is black" has many causes and this is what tells them apart. */
-int g_ftrace;
-
-static void frame_trace_flip(void)
-{
-    static const char *flag = (const char *)-1;
-    if (flag == (const char *)-1)
-        flag = getenv("RECOMP_FRAME_TRACE");
-    if (!flag)
-        return;
-    if (g_ftrace == 3) {
-        /* Deleting the flag file re-arms the trace for the next time it
-         * appears, so one run can trace several moments. */
-        FILE *f = fopen(flag, "rb");
-        if (f)
-            fclose(f);
-        else
-            g_ftrace = 0;
-        return;
-    }
-    if (g_ftrace == 2) {
-        g_ftrace = 3;
-        xbox_HostLog("[FTRACE] end of frame\n");
-        return;
-    }
-    if (g_ftrace == 0) {
-        FILE *f = fopen(flag, "rb");
-        if (!f)
-            return;
-        fclose(f);
-        g_ftrace = 2;
-        xbox_HostLog("[FTRACE] frame begins (flip %u)\n", g_gpu.flips);
-    }
-}
-
 static void raster_batch(void)
 {
     int part = nv2a_perf_part(NV2A_PERF_DRAWS);
@@ -918,175 +837,12 @@ static void raster_batch(void)
     nv2a_perf_part(part);
 }
 
-/* Read once: asked for every method and every draw, and a getenv searches the
- * whole environment. */
-static int exec_verbose(void)
-{
-    static int on = -1;
-
-    if (on < 0)
-        on = getenv("RECOMP_PB_EXEC_VERBOSE") != NULL;
-    return on;
-}
-
 static void draw_primitive(void)
 {
-    float v[4];
-    uint32_t i;
-
     if (!g_gpu.prim || !g_gpu.idx_count)
         return;
     g_gpu.draws++;
-    g_gpu.verts += g_gpu.idx_count;
-
-    /* How many batches carry coordinates at all, and what range they span.
-     * A pipeline that decodes perfectly and draws nothing is indistinguishable
-     * from one that never ran, unless the vertices themselves are measured. */
-    {
-        float p[4];
-        if (nv2a_fetch_attr(&g_gpu.attr[0], g_gpu.idx[0], p)) {
-            if (p[0] != 0.0f || p[1] != 0.0f || p[2] != 0.0f) {
-                g_gpu.nonzero_draws++;
-                if (p[0] < g_gpu.min_x) g_gpu.min_x = p[0];
-                if (p[0] > g_gpu.max_x) g_gpu.max_x = p[0];
-                if (p[1] < g_gpu.min_y) g_gpu.min_y = p[1];
-                if (p[1] > g_gpu.max_y) g_gpu.max_y = p[1];
-            }
-        }
-    }
-
-    {
-        uint32_t t0 = g_gpu.tris_drawn;
-        uint64_t p0 = g_gpu.pixels;
-        raster_batch();
-        if (g_ftrace == 2) {
-            xbox_HostLog("[FTRACE] %s prim %u n %u surf %08X %ux%u+%u+%u"
-                         " pitch %u | tex %s %08X %ux%u fmt %02X | blend %u %X/%X"
-                         " eq %X | z test %u func %X mask %u | tris %u px %llu\n",
-                         (g_gpu.xf_mode & 3) == 2 ? "PRG" : "FIX", g_gpu.prim,
-                         g_gpu.idx_count, g_gpu.color_offset, g_gpu.clip_w,
-                         g_gpu.clip_h, g_gpu.clip_x, g_gpu.clip_y, g_gpu.pitch,
-                         g_gpu.texs[0].valid ? "on" : "off", g_gpu.texs[0].offset,
-                         g_gpu.texs[0].width, g_gpu.texs[0].height, g_gpu.texs[0].color,
-                         g_gpu.blend_enable, g_gpu.blend_sfactor,
-                         g_gpu.blend_dfactor, g_gpu.blend_equation,
-                         g_gpu.depth_test, g_gpu.depth_func, g_gpu.depth_mask,
-                         g_gpu.tris_drawn - t0,
-                         (unsigned long long)(g_gpu.pixels - p0));
-            if (g_gpu.rc_seen) {
-                int st;
-                xbox_HostLog("[FTRACE]     rc stages %u ctl %08X prog %05X fin %08X %08X",
-                             g_gpu.rc.control & 0xFF, g_gpu.rc.control,
-                             g_gpu.rc.stage_program, g_gpu.rc.final0, g_gpu.rc.final1);
-                for (st = 0; st < 4; st++)
-                    if ((g_gpu.rc.stage_program >> (st * 5)) & 0x1F)
-                        xbox_HostLog(" | t%d %08X %ux%u fmt %02X%s", st,
-                                     g_gpu.texs[st].offset, g_gpu.texs[st].width,
-                                     g_gpu.texs[st].height, g_gpu.texs[st].color,
-                                     g_gpu.texs[st].valid ? "" : " (invalid)");
-                fputc(10, stderr);
-                for (st = 0; st < (int)(g_gpu.rc.control & 0xFF) && st < 8; st++)
-                    xbox_HostLog("[FTRACE]       s%d icw %08X %08X ocw %08X %08X c %08X %08X%c",
-                                 st, g_gpu.rc.color_icw[st], g_gpu.rc.alpha_icw[st],
-                                 g_gpu.rc.color_ocw[st], g_gpu.rc.alpha_ocw[st],
-                                 g_gpu.rc.factor0[st], g_gpu.rc.factor1[st], 10);
-            }
-            if ((g_gpu.xf_mode & 3) == 2) {
-                uint32_t r;
-                for (r = 112; r < 116; r++) {
-                    const float *c = nv2a_vsh_constant(r);
-                    xbox_HostLog("[FTRACE]     c[%u] %g %g %g %g%c", r,
-                                 c[0], c[1], c[2], c[3], 10);
-                }
-            }
-        }
-    }
-
-    if (exec_verbose()) {
-        static int shown;
-        if (shown++ < 6) {
-            xbox_HostLog("  [GPU] prim %u, %u indices, pos attr:"
-                         " off 0x%08X type %u size %u stride %u\n",
-                         g_gpu.prim, g_gpu.idx_count, g_gpu.attr[0].offset,
-                         g_gpu.attr[0].type, g_gpu.attr[0].size, g_gpu.attr[0].stride);
-            /* The texture stage, for either kind of batch. This used to print
-             * only for inline batches, which meant a title drawing through
-             * vertex arrays -- Half-Life 2's menu, for one -- showed no
-             * texture state at all, and the reason a quad sampled flat was
-             * invisible. */
-            xbox_HostLog("  [GPU]   tex: off 0x%08X %ux%u pitch %u"
-                         " colour 0x%02X swizzled %d valid %d\n",
-                         g_gpu.texs[0].offset, g_gpu.texs[0].width, g_gpu.texs[0].height,
-                         g_gpu.texs[0].pitch, g_gpu.texs[0].color,
-                         d3d8_format_is_swizzled(g_gpu.texs[0].color), g_gpu.texs[0].valid);
-            {
-                uint32_t k;
-                for (k = 0; k < g_gpu.idx_count && k < 3; k++) {
-                    float t[2];
-                    if (nv2a_fetch_texcoord(g_gpu.idx[k], t))
-                        xbox_HostLog("  [GPU]   uv[%u] = %.3f %.3f\n",
-                                     k, t[0], t[1]);
-                }
-            }
-            /* An inline batch has no guest buffer to go and look at -- the
-             * vertices are the payload -- so print the payload too. */
-            if (g_gpu.inline_active) {
-                uint32_t k;
-                xbox_HostLog("  [GPU]   inline %u dwords:", g_gpu.inline_count);
-                for (k = 0; k < g_gpu.inline_count && k < 16; k++)
-                    xbox_HostLog(" %08X", g_gpu.inline_buf[k]);
-                xbox_HostLog("\n");
-                for (k = 0; k < g_gpu.idx_count && k < 4; k++) {
-                    float t[2];
-                    if (nv2a_fetch_texcoord(g_gpu.idx[k], t))
-                        xbox_HostLog("  [GPU]   uv[%u] = %.3f %.3f\n",
-                                     k, t[0], t[1]);
-                }
-                xbox_HostLog("  [GPU]   tex: off 0x%08X %ux%u pitch %u"
-                             " colour 0x%02X valid %d\n",
-                             g_gpu.texs[0].offset, g_gpu.texs[0].width, g_gpu.texs[0].height,
-                             g_gpu.texs[0].pitch, g_gpu.texs[0].color, g_gpu.texs[0].valid);
-            }
-            {
-                /* Every attribute the batch has, not just position. If the
-                 * other streams carry data and position does not, the problem
-                 * is one buffer rather than the whole vertex path. */
-                const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
-                uint32_t a, k;
-                for (a = 0; a < NV_VERTEX_ATTRS; a++) {
-                    const VertexAttr *at = &g_gpu.attr[a];
-                    uint32_t nz = 0;
-                    if (!at->offset || !at->size)
-                        continue;
-                    for (k = 0; k < 64; k++)
-                        if (mem[at->offset + k]) nz++;
-                    xbox_HostLog("  [GPU]   attr%-2u off 0x%08X type %u"
-                                 " size %u stride %-3u  %u/64 bytes set\n",
-                                 a, at->offset, at->type, at->size, at->stride, nz);
-                }
-            }
-            {
-                /* Raw bytes at the array, in case the values read as zero:
-                 * that looks the same whether the offset is wrong or the
-                 * buffer genuinely has not been filled yet. */
-                const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
-                uint32_t k;
-                xbox_HostLog("  [GPU]   bytes @0x%08X:", g_gpu.attr[0].offset);
-                for (k = 0; k < 32; k++)
-                    xbox_HostLog(" %02X", mem[g_gpu.attr[0].offset + k]);
-                xbox_HostLog("\n");
-                xbox_HostLog("  [GPU]   indices:");
-                for (k = 0; k < g_gpu.idx_count && k < 8; k++)
-                    xbox_HostLog(" %u", g_gpu.idx[k]);
-                xbox_HostLog("\n");
-            }
-            for (i = 0; i < g_gpu.idx_count && i < 3; i++) {
-                if (nv2a_fetch_attr(&g_gpu.attr[0], g_gpu.idx[i], v))
-                    xbox_HostLog("  [GPU]   v[%u] = %.3f %.3f %.3f %.3f\n",
-                                 g_gpu.idx[i], v[0], v[1], v[2], v[3]);
-            }
-        }
-    }
+    raster_batch();
 }
 
 /* Draw the vertices the title wrote straight into the pushbuffer.
@@ -1235,7 +991,7 @@ static void imm_emit_vertex(void)
     if (!g_gpu.prim)
         return;
     if (!g_gpu.imm_count) {
-        g_gpu.imm_compact = !s_be->reads_executor && g_ftrace != 2;
+        g_gpu.imm_compact = !s_be->reads_executor;
         imm_layout(g_gpu.imm_compact ? (uint16_t)(g_gpu.imm_used | 1u) : 0xFFFFu);
     }
     at = g_gpu.imm_count * g_gpu.imm_stride;
@@ -1537,8 +1293,6 @@ static void tex_stage_method(uint32_t method, uint32_t param)
         break;
     }
     tex_update_valid(t);
-    if (stage == 0)
-        record_tex_reg(method, param);
 }
 
 /* RECOMP_FLIP_INTERVAL, the settings menu, or the title's own code while it
@@ -1667,7 +1421,7 @@ int nv2a_pb_exec_imm_span(uint32_t method, uint32_t count)
 {
     uint32_t last = method + 4 * (count - 1);
 
-    if (!s_exec_inited || g_ftrace == 2 || !count)
+    if (!s_exec_inited || !count)
         return 0;
     return (method >= NV097_SET_VERTEX_DATA2F_M && last < NV_TEX_FIRST)
         || (method >= NV097_SET_VERTEX3F && last < NV097_SET_VERTEX3F + 12)
@@ -1682,7 +1436,7 @@ uint32_t nv2a_pb_exec_imm_run(uint32_t method, const uint32_t *p, uint32_t n)
     uint32_t i;
     int hook;
 
-    if (!s_exec_inited || g_ftrace == 2)
+    if (!s_exec_inited)
         return 0;
     /* These words set no state a capture keeps: only a saved frame needs them. */
     hook = s_capture && s_capture->saving();
@@ -1966,47 +1720,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         /* Attributes nobody has written read 0,0,0,0 on the console,
          * position included (gpu lab v14-v19, attr.fresh): imm_attr
          * starts zeroed. */
-        g_gpu.min_x = g_gpu.min_y = 1e30f;
-        g_gpu.max_x = g_gpu.max_y = -1e30f;
     }
     if (subch == 0)                        /* the 3D class's register file */
         g_gpu_reg[(method & 0x1FFCu) / 4] = param;
     /* Immediate vertex data, a method per attribute: straight on, past the
      * checks below, none of which handles these. */
-    if (subch == 0 && g_ftrace != 2 && imm_register(method) && imm_vertex_method(method, param))
+    if (subch == 0 && imm_register(method) && imm_vertex_method(method, param))
         return;
-    /* Bring-up: the first parameters each surface method carries. A wrong
-     * pitch or clip is indistinguishable from a method never arriving unless
-     * the values are visible. */
-    if (exec_verbose()) {
-        static int shown[8];
-        int slot = -1;
-        switch (method) {
-        case NV097_SET_SURFACE_CLIP_HORIZONTAL: slot = 0; break;
-        case NV097_SET_SURFACE_CLIP_VERTICAL:   slot = 1; break;
-        case NV097_SET_SURFACE_FORMAT:          slot = 2; break;
-        case NV097_SET_SURFACE_PITCH:           slot = 3; break;
-        case NV097_SET_SURFACE_COLOR_OFFSET:    slot = 4; break;
-        case NV097_SET_COLOR_CLEAR_VALUE:       slot = 5; break;
-        case NV097_CLEAR_SURFACE:               slot = 6; break;
-        default: break;
-        }
-        if (slot >= 0 && shown[slot]++ < 4)
-            xbox_HostLog("  [GPU] subch %u method 0x%04X param 0x%08X\n",
-                         subch, method, param);
-    }
-
-    if (g_ftrace == 2) {
-        /* RECOMP_FRAME_TRACE_METHODS: every method of the traced frame,
-         * less the bulk (vertex data, program and constant uploads). */
-        static int all = -1;
-        if (all < 0)
-            all = getenv("RECOMP_FRAME_TRACE_METHODS") != NULL;
-        if (all && !(method >= 0x1800 && method < 0x1A00)
-            && !(method >= 0x0B00 && method < 0x0C00))
-            xbox_HostLog("[FTRACE]   m %u:%04X = %08X%c", subch, method,
-                         param, 10);
-    }
     if (subch == 0 && method >= NV_TEX_FIRST && method <= NV_TEX_LAST) {
         tex_stage_method(method, param);
         return;
@@ -2042,7 +1762,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     if (subch != 0) {                      /* 3D class lives on subchannel 0 */
         if (blit_method(s_subch_class[subch & 7u], method, param))
             return;
-        note_unhandled(method, param);
+        note_unhandled(subch, method, param);
         return;
     }
     switch (method) {
@@ -2070,8 +1790,6 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         g_gpu.pitch = param & 0xFFFF;      /* colour pitch; zeta is the top half */
         break;
     case NV097_SET_SURFACE_COLOR_OFFSET:
-        if (g_ftrace == 2)
-            xbox_HostLog("[FTRACE] color offset -> %08X%c", param, 10);
         g_gpu.color_offset = param;
         break;
     case NV097_SET_COLOR_CLEAR_VALUE: {
@@ -2151,10 +1869,6 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         g_gpu.blend_dfactor = param;
         break;
     case NV097_CLEAR_SURFACE:
-        if (g_ftrace == 2)
-            xbox_HostLog("[FTRACE] clear %X surf %08X %ux%u colour %08X%c",
-                         param, g_gpu.color_offset, g_gpu.clip_w, g_gpu.clip_h,
-                         g_gpu.clear_color, 10);
         if (s_capture) {
             Nv2aTarget target;
             current_target(&target);
@@ -2268,18 +1982,14 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             g_gpu.swap_named = 1;
         }
         if (!imm_vertex_method(method, param))
-            note_unhandled(method, param);
+            note_unhandled(subch, method, param);
         break;
 
     case NV097_SET_FLIP_READ:
-        if (g_ftrace == 2)
-            xbox_HostLog("[FTRACE] P_READ %u%c", param, 10);
         xbox_Nv2aFlipMethod(method, param);
         return;
 
     case NV097_SET_FLIP_WRITE:
-        if (g_ftrace == 2)
-            xbox_HostLog("[FTRACE] P_WRITE %u%c", param, 10);
         xbox_Nv2aFlipMethod(method, param);
         return;
 
@@ -2290,26 +2000,16 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     case NV097_FLIP_INCREMENT_WRITE:
         g_gpu.flips++;
         xbox_Nv2aFlipMethod(method, param);
-        frame_trace_flip();
         return;
 
     case NV097_FLIP_STALL: {
         uint64_t stall_ns;
         flip_pick_drawn();
-        if (g_ftrace == 2)
-            xbox_HostLog("[FTRACE] FLIP_STALL presenting %08X (color now %08X)%c",
-                         g_gpu.drawn_offset, g_gpu.color_offset, 10);
         flip_hand_over();
         flip_dump();
         g_gpu.drawn_stale = 1;
         nv2a_perf_frame();
 
-        if (exec_verbose()) {
-            static unsigned n;
-            if (n++ < 8) {
-                xbox_HostLog("  [GPU] flip %u\n", g_gpu.flips);
-            }
-        }
         /* The GPU waits here while the flip indices are equal, until the
          * title's vblank interrupt completes a flip (xbox_Nv2aFlipStall).
          * Both walks stop with it, so a second swap in the segment reaches
@@ -2427,8 +2127,6 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             nv2a_vsh_constant_word(param);
             break;
         }
-        if (method >= NV_TEX_FIRST && method <= NV_TEX_LAST)
-            record_tex_reg(method, param);
         if (method >= NV097_SET_VERTEX_DATA_ARRAY_OFFSET
                 && method < NV097_SET_VERTEX_DATA_ARRAY_OFFSET + NV_VERTEX_ATTRS * 4) {
             /* Resolved here, once, so every consumer -- the rasteriser's
@@ -2447,300 +2145,85 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                 a->size = 3;
             a->stride = (param >> 8)  & 0xFF;
         } else if (!imm_vertex_method(method, param)) {
-            note_unhandled(method, param);
+            note_unhandled(subch, method, param);
         }
         break;
     }
 }
 
-/* Find where the title actually wrote its quad.
- *
- * The GPU is pointed at a buffer that stays zero, which says the data went
- * somewhere else -- and the only way to find somewhere else is to look for the
- * data. A screen-space quad for a 640x480 target contains 640.0f and 480.0f as
- * floats, which is a distinctive enough pair to search guest RAM for. Whatever
- * address that turns up is where the title's writes are landing, and the
- * difference from the programmed offset is the bug. */
-static void find_quad_vertices(void)
-{
-    const uint32_t W = 0x44200000u;   /* 640.0f */
-    const uint32_t H = 0x43F00000u;   /* 480.0f */
-    const uint32_t *ram = (const uint32_t *)xbox_GetMemoryOffset();
-    uint32_t i, hits = 0;
+/* What the title sends that nothing here uses: methods the executor does not
+ * handle, less these, which a back end, the transform or a shader reads from
+ * the register file, or which ask for nothing (NO_OPERATION, WAIT_FOR_IDLE,
+ * the vertex cache's invalidation). */
+static const struct { uint16_t first, last; } s_used[] = {
+    { 0x0000, 0x0000 }, { 0x0100, 0x0100 }, { 0x0110, 0x0110 }, { 0x0290, 0x02A0 },
+    { 0x02B4, 0x02B4 }, { 0x02C0, 0x02FC }, { 0x0308, 0x0308 }, { 0x0310, 0x0320 },
+    { 0x0328, 0x0338 }, { 0x0360, 0x03FC }, { 0x0420, 0x042C }, { 0x043C, 0x043C },
+    { 0x0480, 0x07BC }, { 0x09FC, 0x09FC }, { 0x0A10, 0x0A18 }, { 0x0C00, 0x0DFC },
+    { 0x1000, 0x13FC }, { 0x1710, 0x1710 }, { 0x17A0, 0x17C4 }, { 0x181C, 0x1824 },
+    { 0x1D78, 0x1D7C }, { 0x1E6C, 0x1E6C }, { 0x1E74, 0x1E78 },
+};
 
-    xbox_HostLog("[GPU] searching guest RAM for 640.0f/480.0f pairs...\n");
-    for (i = 0x1000 / 4; i < (0x04000000u / 4) - 8 && hits < 12; i++) {
-        if (ram[i] != W && ram[i] != H)
-            continue;
-        /* Both values within a few words of each other: a lone 640.0f is
-         * common, the pair much less so. */
-        {
-            int has_w = 0, has_h = 0;
-            uint32_t k;
-            for (k = 0; k < 8; k++) {
-                if (ram[i + k] == W) has_w = 1;
-                if (ram[i + k] == H) has_h = 1;
-            }
-            if (!has_w || !has_h)
-                continue;
-        }
-        hits++;
-        xbox_HostLog("  [GPU]   0x%08X:", i * 4);
-        {
-            uint32_t k;
-            for (k = 0; k < 8; k++)
-                xbox_HostLog(" %08X", ram[i + k]);
-        }
-        xbox_HostLog("\n");
-        i += 8;
-    }
-    if (!hits)
-        xbox_HostLog("  [GPU]   none found -- the quad is not in RAM in"
-                     " that form\n");
+static int unhandled_used(const PbUnhandled *u)
+{
+    size_t i;
+
+    if (u->subch)
+        return 0;
+    for (i = 0; i < sizeof s_used / sizeof s_used[0]; i++)
+        if (u->method >= s_used[i].first && u->method <= s_used[i].last)
+            return 1;
+    return 0;
 }
 
-/* Locate NaN-filled transform matrices in guest RAM.
- *
- * A matrix arriving as NaN says the maths went wrong somewhere upstream, and
- * the only way to find where is to find the matrix and watch who writes it.
- * Three consecutive real-indefinite values is a distinctive enough signature:
- * ordinary data does not contain runs of 0xFFC00000. */
-static void find_nan_matrices(void)
+/* The executor's part of the report: the methods first seen since the last
+ * one, each with a value, which tells a coordinate from a colour. */
+static void bringup_report(void)
 {
-    const uint32_t NAN_NEG = 0xFFC00000u;
-    const uint32_t *ram = (const uint32_t *)xbox_GetMemoryOffset();
-    uint32_t i, hits = 0;
+    static uint32_t flips, draws, clears;
+    static uint64_t last_ns;
+    static int said;
+    uint64_t now = xbox_HostNowNs();
 
-    xbox_HostLog("[GPU] searching guest RAM for NaN matrices...\n");
-    for (i = 0x1000 / 4; i < (0x04000000u / 4) - 20 && hits < 10; i++) {
-        if (ram[i] != NAN_NEG || ram[i + 1] != NAN_NEG || ram[i + 2] != NAN_NEG)
-            continue;
-        hits++;
-        xbox_HostLog("  [GPU]   0x%08X:", i * 4);
-        {
-            uint32_t k;
-            for (k = 0; k < 16; k++)
-                xbox_HostLog(" %08X", ram[i + k]);
-        }
-        xbox_HostLog("\n");
-        i += 16;
-    }
-    if (!hits)
-        xbox_HostLog("  [GPU]   none in RAM -- the NaNs are computed into"
-                     " registers, not stored\n");
-}
-
-/* Print guest dwords named by RECOMP_PEEK, as hex and as float.
- *
- * Chasing a value backwards means reading it, and a value that is only wrong
- * for one frame in a thousand cannot be caught by stopping. Both
- * interpretations are printed because the question is usually "is this a
- * pointer or a number", and guessing wrong costs a run. */
-static void peek_addresses(void)
-{
-    const char *spec = getenv("RECOMP_PEEK");
-    const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
-    char buf[256];
-    char *tok, *ctx = NULL;
-
-    if (!spec)
-        return;
-    strncpy(buf, spec, sizeof(buf) - 1);
-    buf[sizeof(buf) - 1] = 0;
-    for (tok = strtok_s(buf, ",", &ctx); tok; tok = strtok_s(NULL, ",", &ctx)) {
-        uint32_t va = (uint32_t)strtoul(tok, NULL, 0);
-        uint32_t v;
+    if (last_ns)
+        xbox_HostLog("[GPU] %.1f fps; %u flips, %u draws, %u clears; drawing to 0x%08X,"
+                     " pitch %u, %ux%u+%u+%u\n",
+                     (g_gpu.flips - flips) * 1e9 / (double)(now - last_ns),
+                     g_gpu.flips - flips, g_gpu.draws - draws, g_gpu.clears - clears,
+                     g_gpu.color_offset, g_gpu.pitch, g_gpu.clip_w, g_gpu.clip_h,
+                     g_gpu.clip_x, g_gpu.clip_y);
+    last_ns = now;
+    flips = g_gpu.flips;
+    draws = g_gpu.draws;
+    clears = g_gpu.clears;
+    flip_stall_report();
+    while (said < s_unhandled_count) {
+        const PbUnhandled *u = &s_unhandled[said++];
+        uint32_t last = u->method;
         float f;
-        if (va < 0x1000u || va >= 0x04000000u)
+
+        if (unhandled_used(u))
             continue;
-        v = *(const uint32_t *)(mem + va);
-        memcpy(&f, &v, 4);
-        xbox_HostLog("  [PEEK] 0x%08X = %08X  (%g)\n", va, v, f);
+        /* A block of registers sent in order is one line. */
+        for (; said < s_unhandled_count && s_unhandled[said].subch == u->subch
+               && s_unhandled[said].method == last + 4
+               && !unhandled_used(&s_unhandled[said]); said++)
+            last += 4;
+        memcpy(&f, &u->last_param, 4);
+        if (last != u->method)
+            xbox_HostLog("[GPU]   not used: subch %u methods 0x%04X to 0x%04X, x%u\n",
+                         u->subch, u->method, last, u->count);
+        else
+            xbox_HostLog("[GPU]   not used: subch %u method 0x%04X, x%u, last 0x%08X (%g)\n",
+                         u->subch, u->method, u->count, u->last_param, f);
     }
 }
 
-/* Walk a pointer chain and print every step.
- *
- * RECOMP_PEEK_CHAIN="0x1315A8,8,0x10,0" starts at that address, and for each
- * offset dereferences the current pointer and adds it. Following a chain by
- * hand costs one run per level; this costs one run for the whole chain, and
- * prints where it goes wrong when a level is null.
- */
-static void peek_chain(void)
-{
-    const char *spec = getenv("RECOMP_PEEK_CHAIN");
-    const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
-    char buf[256], *tok, *ctx = NULL;
-    uint32_t cur = 0;
-    int step = 0;
-
-    if (!spec)
-        return;
-    strncpy(buf, spec, sizeof(buf) - 1);
-    buf[sizeof(buf) - 1] = 0;
-
-    for (tok = strtok_s(buf, ",", &ctx); tok; tok = strtok_s(NULL, ",", &ctx)) {
-        uint32_t off = (uint32_t)strtoul(tok, NULL, 0);
-        if (step == 0) {
-            cur = off;
-            xbox_HostLog("  [CHAIN] start 0x%08X\n", cur);
-        } else {
-            if (cur < 0x1000u || cur + 4 >= 0x04000000u) {
-                xbox_HostLog("  [CHAIN] step %d: 0x%08X is not a guest"
-                             " pointer -- chain ends\n", step, cur);
-                return;
-            }
-            cur = *(const uint32_t *)(mem + cur) + off;
-            xbox_HostLog("  [CHAIN] step %d: deref +0x%X -> 0x%08X\n",
-                         step, off, cur);
-        }
-        step++;
-    }
-    if (cur >= 0x1000u && cur + 4 < 0x04000000u)
-        xbox_HostLog("  [CHAIN] final value at 0x%08X = 0x%08X\n",
-                     cur, *(const uint32_t *)(mem + cur));
-}
-
+/* Every report interval: RECOMP_GPU_BRINGUP's lines, RECOMP_FB_DUMP's picture. */
 void nv2a_pb_exec_report(void)
 {
-    peek_addresses();
-    peek_chain();
-    if (getenv("RECOMP_FIND_NAN")) {
-        /* Every report, not once: the matrix is fine early on and only turns
-         * to NaN later, so a single scan at startup finds nothing and says
-         * nothing. */
-        find_nan_matrices();
-    }
-    if (getenv("RECOMP_FIND_QUAD")) {
-        static int done;
-        if (!done) { done = 1; find_quad_vertices(); }
-    }
-    int i, j;
-
-    {
-        /* Frames per second of guest time, from flips between reports. */
-        static uint32_t last_flips;
-        static unsigned long last_ms;
-        unsigned long now = (unsigned long)(clock() * 1000.0 / CLOCKS_PER_SEC);
-        if (last_ms && now > last_ms)
-            xbox_HostLog("[GPU] %.2f fps (%u flips)%c",
-                         (g_gpu.flips - last_flips) * 1000.0 / (now - last_ms),
-                         g_gpu.flips, 10);
-        last_flips = g_gpu.flips;
-        last_ms = now;
-    }
-    flip_stall_report();
-    xbox_HostLog("[GPU] surface 0x%08X pitch %u clip %ux%u+%u+%u"
-                 " clears %u | %u unhandled methods (%d distinct)\n",
-                 g_gpu.color_offset, g_gpu.pitch, g_gpu.clip_w, g_gpu.clip_h,
-                 g_gpu.clip_x, g_gpu.clip_y, g_gpu.clears,
-                 g_gpu.unhandled_total, s_unhandled_count);
-    xbox_HostLog("[GPU] draws %u (%u with coordinates), %u indices;"
-                 " x %.1f..%.1f  y %.1f..%.1f\n",
-                 g_gpu.draws, g_gpu.nonzero_draws, g_gpu.verts,
-                 g_gpu.min_x, g_gpu.max_x, g_gpu.min_y, g_gpu.max_y);
-    /* One picture per report rather than per clear: a title clears hundreds of
-     * times a second and nobody wants that many files. */
+    if (nv2a_bringup_ms())
+        bringup_report();
     if (!g_flip_dumping)
         nv2a_dump_surface_bmp();
-
-    /* Drawn and skipped separately: "nothing appeared" and "every batch needed
-     * a vertex program we do not run" look identical on screen, and only one
-     * of them means the rasteriser is broken. */
-    xbox_HostLog("[GPU] brightest pixel written 0x%08X\n", g_gpu.pixel_max);
-    xbox_HostLog("[GPU] %llu pixels written; draw surface 0x%08X"
-                 " -> 0x%08X, clear surface 0x%08X -> 0x%08X\n",
-                 (unsigned long long)g_gpu.pixels, g_gpu.drawn_offset,
-                 nv2a_dma_resolve(g_gpu.drawn_offset), g_gpu.color_offset,
-                 nv2a_dma_resolve(g_gpu.color_offset));
-    xbox_HostLog("[GPU] rasterised %u triangles; %u batches skipped as not"
-                 " screen-space, %u triangles fully off-surface\n",
-                 g_gpu.tris_drawn, g_gpu.batches_untransformed,
-                 g_gpu.tris_skipped_offscreen);
-    xbox_HostLog("[GPU] vertex programs: %u batches, %u vertices;"
-                 " %u triangles dropped behind the eye\n",
-                 g_gpu.batches_program, g_gpu.verts_program, g_gpu.tris_behind);
-    if (g_gpu.batches_ffp)
-        xbox_HostLog("[GPU] fixed-function transform: %u batches\n",
-                     g_gpu.batches_ffp);
-    xbox_HostLog("[GPU]   of the rest: %u degenerate/NaN, %u off-surface,"
-                 " %u drawn; pixels %llu written, %llu depth-failed;"
-                 " x %.0f..%.0f y %.0f..%.0f z %g..%g\n",
-                 g_gpu.xf_degenerate, g_gpu.xf_offscreen, g_gpu.xf_drawn,
-                 (unsigned long long)g_gpu.xf_pixels,
-                 (unsigned long long)g_gpu.xf_depth_fail,
-                 g_gpu.xf_min[0], g_gpu.xf_max[0], g_gpu.xf_min[1], g_gpu.xf_max[1],
-                 g_gpu.xf_min[2], g_gpu.xf_max[2]);
-    {
-        xbox_HostLog("[GPU]   blend pairs (src/dst):");
-        for (j = 0; j < g_gpu.blend_npairs; j++)
-            xbox_HostLog(" %X/%X", g_gpu.blend_pairs[j] >> 16,
-                         g_gpu.blend_pairs[j] & 0xFFFF);
-        fputc(10, stderr);
-        xbox_HostLog("[GPU]   program attribute formats (slot:type/size):");
-        for (j = 0; j < g_gpu.xf_nfmt; j++)
-            xbox_HostLog(" v%u:%u/%u", g_gpu.xf_fmt[j] >> 8,
-                         g_gpu.xf_fmt[j] & 15, (g_gpu.xf_fmt[j] >> 4) & 15);
-        xbox_HostLog("\n");
-    }
-
-    /* And of the batches that did rasterise, how many sampled anything. A menu
-     * that draws its background from one texture and its text from another
-     * shows both as flat colour if either half is missing, so the split is
-     * what says which half. */
-    xbox_HostLog("[GPU] batches: %u textured, %u with no texcoords,"
-                 " %u with texcoords but no usable stage\n",
-                 g_gpu.batches_textured, g_gpu.batches_no_uv, g_gpu.batches_no_tex);
-    for (i = 0; i < g_tex_use_count; i++)
-        xbox_HostLog("  [TEXUSE] 0x%08X %ux%u fmt 0x%02X%s: %u batches\n",
-                     g_tex_use[i].offset, g_tex_use[i].width, g_tex_use[i].height,
-                     g_tex_use[i].color,
-                     d3d8_format_dxt_block_bytes(g_tex_use[i].color) ? " dxt"
-                    : d3d8_format_is_swizzled(g_tex_use[i].color) ? " swz" : " lin",
-                     g_tex_use[i].batches);
-
-    if (getenv("RECOMP_TEX_STATE")) {
-        uint32_t k;
-        for (k = 0; k < sizeof s_tex_set / sizeof s_tex_set[0]; k++)
-            if (s_tex_set[k])
-                xbox_HostLog("  [TEX] 0x%04X = 0x%08X\n",
-                             (unsigned)(NV_TEX_FIRST + k * 4), s_tex_reg[k]);
-    }
-
-    /* Top ten by frequency: selection sort over a small table, once every few
-     * seconds, is not worth a better algorithm.
-     *
-     * RECOMP_PB_UNHANDLED_ALL lists every one instead. Ten is the right
-     * default -- the tail is a long list of state registers nobody needs to
-     * read -- but when a title stops and the question is which method it
-     * stopped on, the answer is as likely to be the one seen twice as the
-     * one seen a thousand times, and ten hides it. */
-    {
-        int shown = getenv("RECOMP_PB_UNHANDLED_ALL") ? s_unhandled_count : 10;
-    for (i = 0; i < shown && i < s_unhandled_count; i++) {
-        int best = i;
-        for (j = i + 1; j < s_unhandled_count; j++)
-            if (s_unhandled[j].count > s_unhandled[best].count)
-                best = j;
-        if (best != i) {
-            PbUnhandled t = s_unhandled[i];
-            s_unhandled[i] = s_unhandled[best];
-            s_unhandled[best] = t;
-        }
-        {
-            /* The value as well as the count. A method nobody decoded is
-             * a guess until you see what it carried: screen coordinates,
-             * a 0..1 texcoord and a packed colour are told apart at a
-             * glance, and that is what says which vertex encoding a title
-             * is using. */
-            union { uint32_t u; float f; } v;
-            v.u = s_unhandled[i].last_param;
-            xbox_HostLog("  [GPU]   0x%04X x%-8u last=0x%08X (%.4f)\n",
-                         s_unhandled[i].method, s_unhandled[i].count,
-                         v.u, v.f);
-        }
-    }
-    }
-    for (i = 0; i < s_unhandled_count; i++)       /* the sort moved them */
-        s_unhandled_slot[(s_unhandled[i].method & 0x1FFC) / 4] = (uint16_t)(i + 1);
 }

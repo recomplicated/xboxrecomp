@@ -5,6 +5,7 @@
  *   play.c     one pass over the file; --skip; the walk and transform modes
  *   picture.c  the surface shown: its size, colour format and pictures
  *   watch.c    --watch: which draws made a region's pixels
+ *   list.c     --list: what each draw of a frame was given
  *   textures.c --textures (vulkan)
  *   main.c     the options, and what is written after the passes
  */
@@ -117,5 +118,16 @@ void watch_after(void);
 void watch_frame(uint32_t frame, int pass);
 void watch_shown(void);
 void watch_report(void);
+
+/* ---- list.c ------------------------------------------------------------- */
+
+int list_frame_arg(const char *s);      /* 0 if it does not parse */
+void list_methods(void);
+int list_methods_on(void);
+int list_on(void);
+void list_frame(uint32_t frame, int last_pass);
+void list_word(uint32_t subch, uint32_t method, uint32_t param);
+void list_clear(const Nv2aTarget *t);
+void list_batch(const Nv2aRawBatch *b);
 
 #endif

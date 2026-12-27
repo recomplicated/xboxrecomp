@@ -1080,7 +1080,6 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         if (!g_nv2a_memory)
 #endif
         g_nv2a_memory = layout_commit_at((LPVOID)nv2a_native, XBOX_NV2A_SIZE);
-        g_nv2a_trace = getenv("RECOMP_NV2A_TRACE") != NULL;
         nv2a_capture_init();
         if (g_nv2a_memory) {
             fprintf(stderr, "  NV2A register aperture: %u MB at Xbox VA "

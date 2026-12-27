@@ -25,7 +25,7 @@ thread does: packets, jumps and runs as the title sent them. Memory saved
 in the middle of a walk that changes what the walk saved earlier stops the
 walk at the word under way first; the summary counts those as "walks cut
 short". `--words` plays the executed commands one by one instead, as for
-captures made before the ring was saved; `--skip` and `--watch` imply it.
+captures made before the ring was saved; `--skip`, `--watch` and `--list` imply it.
 
 ## Building
 
@@ -53,12 +53,13 @@ cmake --build build-replay --target nv2a-replay
 | `--mem VA BYTES F` | guest memory at `VA` (hex) after the last pass: a target the frame drew into and sampled |
 | `--skip F:A[-B],...` | leaves out draws A to B of frame F (`*`: every frame), up to 64 ranges; may be given again |
 | `--watch X,Y,W,H[,VA]` with `--watch-frames N,...` | which draws made each pixel of the region, in up to 16 frames |
+| `--list N`, `--list-methods` | what each draw and clear of frame N was given: surface, vertex arrays, textures, blending, depth, stencil, combiners; and every command between them, less vertex data and program constants |
 | `--words` | the executed commands one by one, not the ring through the game's walk |
 | `--textures D` | the title's textures into the folder `D`, and how they are sampled into `D/textures.txt` (vulkan only; [below](#the-titles-textures)) |
 | `--sample F` | where the replay is, 4000 times a second over all passes, as lines of a count and an address relative to the exe, or a DLL's name and an address in it (x64 Windows): a profile without a profiler. Look the addresses up in the replay's `.pdb`; its sampling thread spins a core of its own |
 
 Frames count flips from 0, draws count `SET_BEGIN_END` from 0 in each
-frame: `--frames`, `--skip` and `--watch` use the same numbers. With
+frame: `--frames`, `--skip`, `--watch` and `--list` use the same numbers. With
 `--repeat`, the pictures and `--watch` come from the last pass. Both wait
 for the GPU in the middle of a pass, so time a capture without them.
 
@@ -68,7 +69,7 @@ a pixel differs, 2 bad arguments (named on stderr) or an unreadable file,
 
 The code is in parts, each a file of `tools/nv2a_replay` (`replay.h` lists
 them): the runtime the executor links against, the capture file, a pass,
-the shown picture, `--watch`, and the options.
+the shown picture, `--watch`, `--list`, and the options.
 
 ## The title's textures
 
@@ -101,6 +102,8 @@ what the GPU drew. Numbers are 32-bit, little-endian; the files are game data.
   first frame, it lists the draws they came from in each frame and how many
   pixels each changed. Colours only: depths stay on the card. Each read
   waits for the GPU; a frame of about 1,100 draws takes a second or two.
+- **What was it given?** `--list` with that frame: the state of each draw, by the
+  same numbers.
 - **Confirm it:** `--skip` that draw, with `--frames`, and look.
 
 ```

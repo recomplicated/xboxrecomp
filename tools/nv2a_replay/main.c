@@ -20,7 +20,11 @@ static int s_full;                      /* --full: pictures at the drawing scale
 static int s_last;                      /* in the last pass: pictures and --watch */
 static int s_failed;                    /* a frame's picture could not be saved */
 
-static void frame_start(uint32_t frame) { watch_frame(frame, !s_last); }
+static void frame_start(uint32_t frame)
+{
+    watch_frame(frame, !s_last);
+    list_frame(frame, s_last);
+}
 static void frame_shown(uint32_t frame)
 {
     watch_shown();
@@ -30,21 +34,23 @@ static void frame_shown(uint32_t frame)
 static const PlayHooks s_play = { frame_start, frame_shown, watch_after };
 
 /* The executor's capture hooks: the targets of draws and clears, for the
- * pictures and --watch. Installed only when one is asked for, so timings are
+ * pictures, --watch and --list. Installed only when one is asked for, so timings are
  * as before. */
 static void hook_word(uint32_t subch, uint32_t method, uint32_t param)
 {
-    (void)subch; (void)method; (void)param;
+    list_word(subch, method, param);
 }
 static void hook_resolved(uint32_t offset, uint32_t va) { (void)offset; (void)va; }
 static void hook_batch(const Nv2aRawBatch *b)
 {
     picture_target(b->target);
+    list_batch(b);
     watch_before(b->target, b->regs[0x0304 / 4] & 1 ? 3 : 1);  /* SET_BLEND_ENABLE */
 }
 static void hook_clear(const Nv2aTarget *t)
 {
     picture_target(t);
+    list_clear(t);
     watch_before(t, 2);
 }
 static void hook_flip(void) {}
@@ -295,6 +301,18 @@ static int take_watch_frames(Options *o, char **v)
     return 0;
 }
 
+static int take_list(Options *o, char **v)
+{
+    (void)o;
+    g_play_words = 1;
+    if (list_frame_arg(v[0]))
+        return 1;
+    fprintf(stderr, "--list: a frame number, not %s\n", v[0]);
+    return 0;
+}
+
+static int take_list_methods(Options *o, char **v) { (void)o; (void)v; list_methods(); return 1; }
+
 static const struct {
     const char *name;
     int values;
@@ -335,6 +353,12 @@ static const struct {
       "--watch-frames; of the surface shown, or the one at\n"
       "VA (hex)" },
     { "--watch-frames", 1, take_watch_frames, "N,...", "the frames to --watch, 16 at most" },
+    { "--list", 1, take_list, "N",
+      "what each draw and clear of frame N was given: the\n"
+      "surface, textures, blending, depth, combiners" },
+    { "--list-methods", 0, take_list_methods, "",
+      "with --list: every command too, less vertex data and\n"
+      "program constants" },
 #if defined(XBOXRECOMP_NV2A_VK)
     { "--textures", 1, take_textures, "D",
       "the title's textures into the folder D, and how they\n"
@@ -410,6 +434,10 @@ static int parse(int argc, char **argv, Options *o)
     }
     if (watch_on() != watch_frames_given()) {
         fprintf(stderr, "--watch and --watch-frames go together\n");
+        return 0;
+    }
+    if (list_methods_on() && !list_on()) {
+        fprintf(stderr, "--list-methods goes with --list\n");
         return 0;
     }
     if (s_full && strcmp(o->mode, "vulkan")) {
@@ -522,7 +550,7 @@ int main(int argc, char **argv)
         return 77;
 #endif
     }
-    if (o.bmp || o.raw || o.expect || s_frames || watch_on())
+    if (o.bmp || o.raw || o.expect || s_frames || watch_on() || list_on())
         nv2a_pb_exec_set_capture(&s_hooks);
     nv2a_perf_phase(NV2A_PERF_WORK);    /* RECOMP_PERF_LOG: there is no title */
     if (!sample_start(o.sample)) {

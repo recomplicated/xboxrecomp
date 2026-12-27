@@ -314,7 +314,7 @@ Wreckless did exactly this and reached its main loop with no renderer set up.
   the emulated APU. If behaviour changes with it, the audio probe was the gate.
 - NV2A register space has no semantics by default and nothing raises a GPU
   interrupt, so a D3D callback driven by one (swap, fence, notifier) never
-  fires. `RECOMP_NV2A_TRACE=1` shows whether `DMA_PUT` moves at all;
+  fires. `RECOMP_GPU_BRINGUP=1` shows whether `DMA_PUT` moves at all;
   `RECOMP_PB_EXEC=1` (with `RECOMP_NV2A_VK=1` or `0`) actually consumes the
   pushbuffer.
 - `RECOMP_WATCHDOG_SECS=N` dumps registers, PUT/GET and the guest stack when

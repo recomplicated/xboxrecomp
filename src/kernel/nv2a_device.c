@@ -8,6 +8,7 @@
 #include "memory_layout_private.h"
 #include "kernel.h"
 #include "guest_guard.h"
+#include "nv2a_bringup.h"
 #include "nv2a_perf.h"
 #include "nv2a_late.h"
 #include "nv2a_wait_stats.h"    /* RECOMP_GPU_WAIT_LOG */
@@ -261,15 +262,8 @@ static int fence_readable(uint32_t va, uint32_t bytes)
     return xbox_GuestMapped(va, bytes);
 }
 
-/* RECOMP_NV2A_TRACE: DMA_PUT at each kick, PCRTC_START at each flip and the
- * displayed framebuffer's checksum. */
-int g_nv2a_trace = 0;
-
-/* The display framebuffer, as reported by AvSetDisplayMode. Checksummed once a
- * second so a run can answer the only question that matters before building a
- * presenter: is the guest putting pixels anywhere at all, and do they change
- * from frame to frame. */
-static uint32_t s_fb_va, s_fb_pitch, s_fb_height = 480;
+/* The display framebuffer, as reported by AvSetDisplayMode. */
+static uint32_t s_fb_va, s_fb_pitch;
 
 void xbox_SetDisplayFramebuffer(uint32_t fb_va, uint32_t pitch)
 {
@@ -286,42 +280,12 @@ void xbox_SetDisplayFramebuffer(uint32_t fb_va, uint32_t pitch)
  *
  * This is the resolved address, not the physical one AvSetDisplayMode states:
  * the caller resolves before storing, because a physical framebuffer address
- * read directly lands in the loaded image. Getting that wrong is the same bug
- * twice over -- once in the probe below, once in a caller of this. */
+ * read directly lands in the loaded image. */
 uint32_t xbox_GetDisplayFramebuffer(uint32_t *pitch)
 {
     if (pitch)
         *pitch = s_fb_pitch;
     return s_fb_va;
-}
-
-static void framebuffer_probe_tick(void)
-{
-    static DWORD last_ms;
-    static uint32_t last_sum;
-    DWORD now = GetTickCount();
-    uint32_t sum = 0, nonzero = 0, i, n;
-    const uint32_t *p;
-
-    if (!g_nv2a_trace || !s_fb_va || !s_fb_pitch)
-        return;
-    if (last_ms && (now - last_ms) < 1000)
-        return;
-    last_ms = now;
-    /* RAM only: a framebuffer in the window would be hashed every second on
-     * this thread, and the GPU renderer never writes it there anyway. */
-    if ((size_t)s_fb_va + s_fb_pitch * s_fb_height > g_xbox_total_ram)
-        return;
-    p = (const uint32_t *)((uintptr_t)s_fb_va + g_memory_offset);
-    n = (s_fb_pitch * s_fb_height) / 4;
-    for (i = 0; i < n; i++) {
-        sum = sum * 33u + p[i];
-        if (p[i]) nonzero++;
-    }
-    xbox_HostLog("  [FB] 0x%08X sum=%08X nonzero=%u/%u %s\n",
-                 s_fb_va, sum, nonzero, n,
-                 sum != last_sum ? "CHANGED" : "same");
-    last_sum = sum;
 }
 
 /* The PFB flush kick (NV2A_ACK above), which D3D's KickOff waits on. */
@@ -505,7 +469,6 @@ static void nv2a_thread_duties(void)
     }
     dsp_ack_tick();
     poke_tick();
-    framebuffer_probe_tick();
     if (g_mcpx_regs && !g_apu_mmio_trapped) {
         for (size_t i = 0; i < sizeof(MCPX_COUNTERS) / sizeof(MCPX_COUNTERS[0]); i++) {
             volatile uint32_t *c =
@@ -1022,40 +985,39 @@ extern void nv2a_pb_scan_report(void);
 extern void nv2a_pb_exec_idle(void);
 extern void nv2a_pb_exec_idle_poll(void);
 
-/* The walk's and the executor's report, off unless RECOMP_PB_REPORT_MS gives
- * its interval (at least 100 ms) or something is on that comes with it: then
- * every 10 s. */
-static long report_interval(void)
-{
-    static const char *const with[] = {
-        "RECOMP_NV2A_TRACE", "RECOMP_PB_SCAN", "RECOMP_PB_UNHANDLED_ALL", "RECOMP_FB_DUMP",
-        "RECOMP_PEEK", "RECOMP_PEEK_CHAIN", "RECOMP_FIND_NAN", "RECOMP_FIND_QUAD",
-        "RECOMP_TEX_STATE" };
-    const char *e = getenv("RECOMP_PB_REPORT_MS");
-    size_t i;
-
-    if (e) {
-        long ms = atol(e);
-
-        return ms <= 0 ? 0 : ms < 100 ? 100 : ms;
-    }
-    for (i = 0; i < sizeof with / sizeof with[0]; i++)
-        if (getenv(with[i]))
-            return 10000;
-    return 0;
-}
-
-static void nv2a_walk_report(DWORD now_ms)
+/* RECOMP_GPU_BRINGUP's report (nv2a_bringup.h): whether the title submits at
+ * all, whether the GPU keeps up (GET stuck behind PUT is the shape of a
+ * pushbuffer-full hang), and the frame buffer on screen. RECOMP_FB_DUMP saves a
+ * picture at the same interval, every 10 s without the report. */
+static void nv2a_walk_report(uint32_t put, DWORD now_ms)
 {
     static long report_ms = -1;
     static DWORD last_report;
+    static uint32_t last_put, submissions;
 
     if (report_ms < 0)
-        report_ms = report_interval();
-    if (report_ms && now_ms - last_report > (uint64_t)report_ms) {
-        last_report = now_ms;
-        nv2a_pb_scan_report();
+        report_ms = nv2a_bringup_ms() ? nv2a_bringup_ms()
+                  : getenv("RECOMP_FB_DUMP") ? 10000 : 0;
+    if (!report_ms)
+        return;
+    submissions += put != last_put;
+    last_put = put;
+    if (!last_report)
+        last_report = now_ms;               /* the first one a whole interval in */
+    if (now_ms - last_report <= (DWORD)report_ms)
+        return;
+    last_report = now_ms;
+    if (nv2a_bringup_ms()) {
+        volatile uint32_t *get = xbox_Nv2aRegPtr(NV2A_USER_DMA_GET);
+        volatile uint32_t *start = xbox_Nv2aRegPtr(0x600800);
+
+        xbox_HostLog("[NV2A] %u submissions, DMA_PUT 0x%08X, DMA_GET 0x%08X%s;"
+                     " on screen (PCRTC_START) 0x%08X\n", submissions, put,
+                     get ? *get : 0, get && *get != put ? " (GPU behind)" : "",
+                     start ? *start : 0);
     }
+    submissions = 0;
+    nv2a_pb_scan_report();
 }
 
 /* Execute what the title submitted up to `put`. The walk moves DMA_GET
@@ -1063,7 +1025,7 @@ static void nv2a_walk_report(DWORD now_ms)
 static void nv2a_walk_to(uint32_t put, DWORD now_ms)
 {
     nv2a_pb_scan(put);
-    nv2a_walk_report(now_ms);
+    nv2a_walk_report(put, now_ms);
 }
 
 /* The GPU thread: its duties to the title, then whatever the title has
@@ -1094,31 +1056,12 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             nv2a_perf_phase(NV2A_PERF_TITLE);
             last_put = put;
             last_put_ms = now_ms;
-            /* GET stuck behind PUT is the shape of a pushbuffer-full
-             * hang. */
-            if (g_nv2a_trace) {
-                uint32_t g = *(volatile uint32_t *)
-                             ((char *)regs + NV2A_USER_DMA_GET);
-                xbox_HostLog("  [NV2A] DMA_PUT = 0x%08X  DMA_GET = "
-                             "0x%08X%s\n", put, g,
-                             g == put ? "" : "  (GPU behind)");
-            }
         } else {
             uint64_t t = ws_on() ? xbox_HostNowNs() : 0;
 
             nv2a_pb_exec_idle_poll();
             ws_poll(t);
         }
-        /* PCRTC_START: the frame buffer the title has put on screen. */
-        if (g_nv2a_trace) {
-            static uint32_t last_start = 0xFFFFFFFFu;
-            uint32_t start = *(volatile uint32_t *)((char *)regs + 0x600800);
-            if (start != last_start) {
-                last_start = start;
-                xbox_HostLog("  [NV2A] PCRTC_START = 0x%08X\n", start);
-            }
-        }
-
         Sleep(0);  /* yield; the waiter is spinning on another core */
     }
     return 0;

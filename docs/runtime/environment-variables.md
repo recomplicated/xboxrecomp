@@ -40,8 +40,7 @@ Start here when a title does not run. See [Step 6: Iterative Debugging](../pipel
 | `RECOMP_CS_TRACE_CRT[=all]` | off | Traces critical-section activity (CRT sections only, or all). | `kernel_rtl.c` |
 | `RECOMP_CS_WATCH=<va>` | off | Traces one critical section by address. | `kernel_rtl.c` |
 | `RECOMP_POKE=va[:val][,...]` | off | Holds guest globals at a value. A bring-up probe, not a fix. | `nv2a_device.c` |
-| `RECOMP_PEEK=<va>[,...]` | off | Prints guest words at each report, both as a number and as a pointer. | `nv2a_pb_exec.c` |
-| `RECOMP_PEEK_CHAIN` | off | Follows a pointer chain level by level and says where a null breaks it. | `nv2a_pb_exec.c` |
+| `RECOMP_PEEK=<va>[,...]` | off | Prints guest words when the title hangs or ends early. | `guest_watch.c` |
 | `RECOMP_TRAP_NULL` | off | Protects the null page so a null dereference faults. | `xbox_memory_layout.c` |
 | `RECOMP_FORCE_RETURN` | off | Turns on the early return of functions generated with `--force-return`; without it they behave normally. | `xbox_memory_layout.c` |
 | `RECOMP_MISSING_FILES` | list | `0` turns the missing-file report off, `all` lists every miss, otherwise the default report. | `kernel_missing.c` |
@@ -76,11 +75,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | Variable | Default | What it does | Where |
 |---|---|---|---|
 | `RECOMP_PB_EXEC` | off | Executes the title's pushbuffer. Needs `RECOMP_NV2A_VK` to say who draws. | `nv2a_pb_walk.c`, `xbox_memory_layout.c` |
-| `RECOMP_PB_SCAN` | off | Read-only survey of the pushbuffer; ranks what is not implemented. | `nv2a_pb_walk.c`, `xbox_memory_layout.c` |
-| `RECOMP_NV2A_TRACE` | off | `DMA_PUT` at every kick (whether it moves at all), `PCRTC_START` at every flip, and the `[GPU]` report. | `nv2a_device.c`, `xbox_memory_layout.c` |
-| `RECOMP_PB_REPORT_MS=N` | off | A `[GPU]` report every N milliseconds (minimum 100; `0` is off). What comes with the report turns it on too, every 10 s: `RECOMP_NV2A_TRACE`, `_PB_SCAN`, `_PB_UNHANDLED_ALL`, `_FB_DUMP`, `_PEEK`, `_PEEK_CHAIN`, `_FIND_NAN`, `_FIND_QUAD`, `_TEX_STATE`. | `nv2a_device.c` |
-| `RECOMP_PB_EXEC_VERBOSE` | off | Per-batch trace, the clear colours and a line every 100 clears. | `nv2a_pb_exec.c` |
-| `RECOMP_PB_UNHANDLED_ALL` | top 10 | Lists every method the executor does not model, not only the top ten. | `nv2a_pb_exec.c` |
+| `RECOMP_GPU_BRINGUP=1\|<ms>` | off | What a new title does with the GPU: a report every 10 s, or every so many milliseconds (100 or more). Submissions, whether `DMA_PUT` moves and `DMA_GET` follows, the frame buffer on screen (`PCRTC_START`), what the walk read, fps, draws and clears; and, once each, every method seen and every one nothing here uses. Without `RECOMP_PB_EXEC` it only reads the pushbuffer. | `nv2a_bringup.h` |
 | `RECOMP_VBLANK[=paced]` | no vblanks | Raises vblanks at the display mode's rate, as measured on a console: 60/1.001 Hz in 480i and 480p, 60 Hz in 720p and 1080i (and, unmeasured, the 50 Hz and VGA modes). `0` or empty is off; any other value is on (the ~50 Hz tick `1` once selected is gone). | `kernel_bridge.c` |
 | `RECOMP_VBLANK_SPIN_US=N` | 750 | With `RECOMP_VBLANK`: the timer thread polls the clock for the last N microseconds before each vblank (0 to 5000), so the vblank lands within microseconds of its time; `0` is the plain sleep, up to the host timer's step late (0.5 ms on Windows). Any other value is refused with a `[NV2A]` line and 750 is used. | `kernel_bridge.c`, `vblank_rate.c` |
 | `RECOMP_VBLANK_HZ=N` | the mode's | With the above: the vblank rate, 10 to 240 Hz to three decimals, whatever the display mode. For A/B runs. | `vblank_rate.c` |
@@ -101,12 +96,9 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_VSH_DUMP` | off | Vertex-program constant traffic. | `nv2a_vsh_interp.c` |
 | `RECOMP_VSH_DECODED=0`, `RECOMP_VSH_CHECK=1` | decoded | Vertex programs run from their decoded form; `RECOMP_VSH_DECODED=0` runs the instruction fields instead, `RECOMP_VSH_CHECK=1` runs both and compares them. | `nv2a_vsh_interp.c` |
 | `RECOMP_PGRAPH_DECODE=0` | on | The title's writes to a software-method trap's page are decoded; `0` single-steps them instead. | `nv2a_device.c` |
-| `RECOMP_FRAME_TRACE` | off | Traces one frame in detail. | `nv2a_pb_exec.c` |
-| `RECOMP_FRAME_TRACE_METHODS` | off | With the above: every method of the traced frame, less the bulk uploads. | `nv2a_pb_exec.c` |
-| `RECOMP_TEX_STATE` | off | Texture state per report. | `nv2a_pb_exec.c` |
 | `RECOMP_TEX_DUMP=<prefix>` | off | Writes each distinct texture as a BMP, first use only. | `nv2a_soft.c` |
 | `RECOMP_TEX_DUMP_EVERY=N` | 0 | Dumps every Nth texture bind instead. | `nv2a_soft.c` |
-| `RECOMP_FB_DUMP=<prefix>` | off | Writes the draw surface as a BMP at each report. | `nv2a_pb_exec.c`, `host_window.c` |
+| `RECOMP_FB_DUMP=<prefix>` | off | Writes the draw surface as a BMP every 10 s, or at `RECOMP_GPU_BRINGUP`'s interval. | `nv2a_pb_exec.c`, `host_window.c` |
 | `RECOMP_FB_DUMP_FLIPS` | off | `1` dumps every flip; any other value names a file whose existence turns dumping on. | `nv2a_pb_exec.c` |
 | `RECOMP_NV2A_VK` | none | Who draws: `1` Vulkan, `0` the CPU rasteriser (`nv2a_soft.c`; a build without it ends at start). With `RECOMP_PB_EXEC` set and this not, the process ends at start with a line that says so. Vulkan takes a build with `XBOXRECOMP_NV2A_VK` ([design](../technical/nv2a-vulkan.md)). Needs `RECOMP_PB_EXEC=1`. If Vulkan cannot start, the process ends with one `[NV2A-VK]` line that says why. Windows. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_STATS=1` | off | With the above: what a frame took, every 60 flips. Times every draw, which costs about 0.2 ms a frame of 1,300. Also lists why surfaces went to guest memory and why overlapping ones were not combined on the card, the draws and clears refused (into a target the card cannot draw: not drawn) since the start, the batches not drawn since the start because the card cannot transform their vertices, by reason, and the 2D copies done on the card and in guest memory since the start (why, for those over drawn surfaces: said once each), and each kind of pipeline drawn with, once, and whether it was compiled ahead. | `nv2a_vk.c` |
@@ -150,8 +142,6 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_LATE_LOG=1\|<folder>` | off | A text file for each stretch with late frames, into `late-frames` beside the executable or the folder: [which step made them late](../technical/nv2a-vulkan.md#which-step-made-a-frame-late). Pause saves the last 10 s. | `nv2a_late.c` |
 | `RECOMP_GPU_WAIT_LOG=<s>` | off | `[GPUWAIT]` lines every s seconds: how long the GPU thread waited for a submission, a flip and a trap, how long those waits last, whether D3D's PFB flush came just before a submission, and what its looks on every turn found. | `nv2a_wait_stats.h`, `nv2a_device.c` |
 | `RECOMP_GPU_SLEEP=0` | on | The GPU thread sleeps while it waits at a `FLIP_STALL` for the title to complete the flip, woken by that write; D3D's PFB flush is answered at the title's own poll meanwhile. `0`: it looks again without a pause, a host core for as long as the title runs. | `nv2a_device.c`, `kernel_guest_cpu.c` |
-| `RECOMP_FIND_NAN` | off | Scans for NaN matrices at every report. | `nv2a_pb_exec.c` |
-| `RECOMP_FIND_QUAD` | off | Scans once for quad vertices. | `nv2a_pb_exec.c` |
 
 ## Video output
 
