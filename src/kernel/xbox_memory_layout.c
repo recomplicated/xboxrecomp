@@ -16,9 +16,11 @@
 #define _GNU_SOURCE   /* glibc declares dladdr/Dl_info (RECOMP_WATCH) only under it */
 #endif
 #include "xbox_memory_layout.h"
+#include "memory_layout_private.h"
 #include "kernel.h"
 #include "guest_vmem.h"
 #include "kernel_missing.h"
+#include "apu/apu_wav.h"
 #include "guest_guard.h"
 #include "nv2a_capture.h"
 #if defined(XBOXRECOMP_NV2A_VK)
@@ -51,8 +53,8 @@
 #define SECTHDR_NAME_ADDR   0x14
 #define SECTHDR_SIZE        56
 
-static void *g_memory_base = NULL;
-static ptrdiff_t g_memory_offset = 0;  /* actual_base - XBOX_BASE_ADDRESS */
+void *g_memory_base = NULL;
+ptrdiff_t g_memory_offset = 0;  /* actual_base - XBOX_BASE_ADDRESS */
 
 /* Actual mapped RAM for this run; see the header. Default retail 64 MB. */
 size_t g_xbox_total_ram = XBOX_TOTAL_RAM;
@@ -61,7 +63,6 @@ void xbox_SetTotalRam(size_t bytes)
 {
     g_xbox_total_ram = bytes;
 }
-
 
 /* File mapping handle for the Xbox memory region: a section, so RAM can be
  * mapped a second time (the tiled aperture, the image's views in the
@@ -93,58 +94,34 @@ static int in_span(const void *addr, size_t size)
     return g_span_base && a >= lo && a + size <= lo + g_span_size;
 }
 #endif
-static void *g_tiled_view = NULL;
+void *g_tiled_view = NULL;
 
 /* Contiguous / physical memory window (see MemoryLayoutInit).
  * XBOX_CONTIG_BASE / XBOX_CONTIG_SIZE come from kernel.h - the bridges need
  * the same numbers for MmClaimGpuInstanceMemory. */
-static void *g_contig_memory = NULL;
+void *g_contig_memory = NULL;
 
-/* NV2A GPU register aperture (see MemoryLayoutInit). Backed as plain RAM so
- * that D3D8 code linked into the title can poke it without faulting. */
-#define XBOX_NV2A_BASE 0xFD000000u
-#define XBOX_NV2A_SIZE (16u * 1024u * 1024u)
-static void *g_nv2a_memory = NULL;
-static HANDLE g_nv2a_section;   /* set when the aperture is a section view */
+void *g_nv2a_memory = NULL;
+HANDLE g_nv2a_section;   /* set when the aperture is a section view */
 
 /* Software-method traps have their page writes decoded (pgraph_write_veh),
  * unless RECOMP_PGRAPH_DECODE=0 asks for the single-step path. */
-static int pgraph_decode_wanted(void)
+int pgraph_decode_wanted(void)
 {
     const char *d = getenv("RECOMP_PGRAPH_DECODE");
 
     return !(d && *d == '0');
 }
 
-/* MCPX southbridge register span: APU 0xFE800000 through NIC 0xFEF00000. */
-#define XBOX_MCPX_BASE 0xFE800000u
-#define XBOX_MCPX_SIZE (8u * 1024u * 1024u)
-static void *g_mcpx_memory = NULL;
+void *g_mcpx_memory = NULL;
 
-/* Flash ROM. The console's 256 KB flash is mirrored through the top of the
- * address space, and the MCPX span above stops one page short of it -- so a
- * title that touches it faulted on an address that is perfectly ordinary on
- * hardware.
- *
- * The Xbox Dashboard does, from two directions at once: its XIP workers hash
- * 64 KB from 0xFF000000 (it verifies archives against digests), and its render
- * path writes to 0xFF000040. Both are hard faults today, and they kill the
- * process a few dozen lines after its first frame clears.
- *
- * Plain memory, like the other two apertures, and mapped for the same stated
- * reason: a read of zero is survivable, a fault is not. Zeros are not the
- * console's BIOS, so a digest taken over this will not match one taken over
- * real flash -- that is a separate question from whether the access should
- * fault, and this is the half that has an obviously right answer. */
-#define XBOX_FLASH_BASE 0xFF000000u
-#define XBOX_FLASH_SIZE (1u * 1024u * 1024u)
-static void *g_flash_memory = NULL;
+void *g_flash_memory = NULL;
 /* The contiguous window's backing section. It is a file mapping rather than
  * plain committed memory for one reason: the tiled aperture has to be a
  * second view of the very same bytes, and only a mapping can be mapped
  * twice. See the tiled aperture below for why that matters.
  */
-static HANDLE g_contig_mapping = NULL;
+HANDLE g_contig_mapping = NULL;
 
 /* Windows: one reservation for the whole guest address space.
  *
@@ -343,8 +320,8 @@ static BOOL layout_failed(const char *what, uint32_t va)
     return FALSE;
 }
 
-static HANDLE g_nv2a_ack_thread = NULL;
-static volatile LONG g_nv2a_ack_stop = 0;
+HANDLE g_nv2a_ack_thread = NULL;
+volatile LONG g_nv2a_ack_stop = 0;
 
 /*
  * NV2A busy-bit acknowledgement.
@@ -407,63 +384,6 @@ static const struct { uint32_t offset; uint32_t idle_mask; } NV2A_IDLE[] = {
     { 0x002400, 0x00000010u },  /* PFIFO_RUNOUT_STATUS  LOW_MARK (empty) */
     { 0x003214, 0x00000010u },  /* PFIFO_CACHE1_STATUS  LOW_MARK (empty) */
 };
-
-/*
- * PFIFO channel DMA pointers. Software writes DMA_PUT and spins until the GPU
- * advances DMA_GET to match -- "you have consumed everything I submitted".
- * Halo's wait is at 0x001F3948:
- *
- *   L: call BusyLoop
- *      ecx = [[dev+0x2304] + 0x44]   ; DMA_GET
- *      edx = [dev]                   ; DMA_PUT
- *      test (edx ^ ecx), 0xfffffff
- *      jne L
- *
- * [dev+0x2304] is 0xFD800000, so the channel's USER area sits at aperture
- * offset 0x800000 and the two pointers are at +0x40 / +0x44. Copying PUT to
- * GET is the acknowledgement; the commands are not executed from the push
- * buffer here -- the D3D11 layer draws -- so reporting them consumed is the
- * truthful answer.
- *
- * This was written once, removed, and restored. It was removed because
- * [dev+0x2304] read as 0x0080F7FF, i.e. no register to acknowledge -- but that
- * garbage was a downstream symptom of ordinal 47 having no stdcall arg size,
- * which walked esp 8 bytes off and made D3D initialise the DMA channel with
- * `this` = 1. With that fixed the pointer is correct and so is this.
- */
-#define NV2A_USER_DMA_PUT 0x800040u
-#define NV2A_USER_DMA_GET 0x800044u
-
-/*
- * The same channel's pointers on the PFIFO side of the aperture.
- *
- * The USER area above is the window software writes through; PFIFO holds the
- * engine's own copy, and D3D reads it back on the path where the USER pointer
- * is not usable. The title's channel context switch saves and restores all
- * four of these as one block (DDS9 0x002FE2xx), which is what identifies them:
- *
- *   0x3240 CACHE1_DMA_PUT          0x3248 CACHE1_REF
- *   0x3244 CACHE1_DMA_GET          0x324C CACHE1_DMA_SUBROUTINE
- *
- * DMA_SUBROUTINE matters because it is not a flag: bits 31:1 are the offset
- * the engine returns to when a pushbuffer subroutine ends, and bit 0 says
- * whether one is running. DDS9's free-space calculation (sub_002F6CC0) reads
- * the USER GET first and falls back to this register's return offset when
- * that lands outside the ring -- i.e. "the GPU is off in a subroutine, so ask
- * where it will come back to". Zeroed RAM answers 0 to both, which is below
- * the ring base, and the free-space subtraction then goes negative and is
- * clamped to zero. The reserve wants 0x2000 bytes, gets 0, and spins.
- *
- * Not acknowledged here, only reported. DDS9 reads the USER pair and never
- * reaches the fallback, so every value in this block is zero for the one
- * title that was traced -- mirroring PUT to GET would be a guess dressed as
- * a handshake. The watchdog prints them so the next title to spin here is
- * diagnosed from data instead.
- */
-#define NV2A_PFIFO_DMA_PUT        0x003240u
-#define NV2A_PFIFO_DMA_GET        0x003244u
-#define NV2A_PFIFO_REF            0x003248u
-#define NV2A_PFIFO_DMA_SUBROUTINE 0x00324Cu
 
 /*
  * Free-running counters in the MCPX aperture.
@@ -664,7 +584,7 @@ int xbox_Ac97PosixFault(void *ucv, uintptr_t fault)
 /* Arm the trap. Called once the MCPX aperture exists, and only alongside the
  * rest of RECOMP_AC97_READY: a title that never gets as far as resetting a
  * channel has nothing to gain from it, and the page fault costs something. */
-static void ac97_arm_write_trap(void)
+void ac97_arm_write_trap(void)
 {
     DWORD old;
 
@@ -728,18 +648,17 @@ static void ac97_arm_write_trap(void)
  * crash. They only re-route: each model's own handler does the work.
  */
 #include "apu/apu.h"
-#include "apu/apu_wav.h"
 #include "usb/ohci.h"
 
 #define MMIO_APU_BASE 0xFE800000u   /* what MemoryLayoutInit unmaps for the APU */
 #define MMIO_APU_END  0xFE880000u
-/* The part of that window MemoryLayoutInit actually traps: registers and the
- * voice processor. The GP and EP DSP memories above stay RAM (see there).
- * tools/recomp/lifter.py APU_MMIO_TRAP_HI is the same bound. */
-#define APU_TRAP_BYTES 0x00030000u
 
 extern MCPXAPUState *g_apu_state;   /* apu_mmio_hook.c; NULL until audio is up */
-static int g_apu_mmio_trapped;      /* defined with the MCPX state below */
+/* Set when the APU's registers are unmapped so they can be routed to the
+ * emulated APU. Once that happens they are no longer plain memory, and the
+ * counter ticking below must leave them alone -- writing through the pointer
+ * faults, and the emulated APU owns those registers anyway. */
+int g_apu_mmio_trapped = 0;
 
 /* The guest VA a host fault address names. Only an address inside the 4 GB
  * guest window names one: truncating the offset to 32 bits would let a host
@@ -983,12 +902,7 @@ static const uint32_t MCPX_COUNTERS[] = {
     0x020010,   /* APU GP sample counter, DirectSound SetupVoiceProcessor */
 };
 
-static void *g_mcpx_regs = NULL;
-/* Set when the APU's registers are unmapped so they can be routed to the
- * emulated APU. Once that happens they are no longer plain memory, and the
- * counter ticking below must leave them alone -- writing through the pointer
- * faults, and the emulated APU owns those registers anyway. */
-static int g_apu_mmio_trapped = 0;   /* declared above, with xbox_MmioRead */
+void *g_mcpx_regs = NULL;
 
 /* A guest address is usable only once the window is mapped and it lands
  * inside it; the chain is followed fresh every poll because the title may not
@@ -1006,11 +920,11 @@ static int fence_readable(uint32_t va, uint32_t bytes)
     return xbox_GuestMapped(va, bytes);
 }
 
-static int s_nv2a_trace = 0;
+int g_nv2a_trace = 0;
 /* The per-kick DMA_PUT line, only on an explicit RECOMP_NV2A_TRACE. The
- * executor sets s_nv2a_trace too, and a line plus an fflush per kick is
+ * executor sets g_nv2a_trace too, and a line plus an fflush per kick is
  * hundreds of stderr writes a second on the thread the title waits on. */
-static int s_nv2a_trace_kicks = 0;
+int g_nv2a_trace_kicks = 0;
 
 /* The display framebuffer, as reported by AvSetDisplayMode. Checksummed once a
  * second so a run can answer the only question that matters before building a
@@ -1050,7 +964,7 @@ static void framebuffer_probe_tick(void)
     uint32_t sum = 0, nonzero = 0, i, n;
     const uint32_t *p;
 
-    if (!s_nv2a_trace || !s_fb_va || !s_fb_pitch)
+    if (!g_nv2a_trace || !s_fb_va || !s_fb_pitch)
         return;
     if (last_ms && (now - last_ms) < 1000)
         return;
@@ -1659,7 +1573,7 @@ static void nv2a_walk_report(DWORD now_ms)
         report_ms = e ? atol(e) : 10000;
         if (report_ms < 100) report_ms = 100;
     }
-    if (s_nv2a_trace && now_ms - last_report > (uint64_t)report_ms) {
+    if (g_nv2a_trace && now_ms - last_report > (uint64_t)report_ms) {
         last_report = now_ms;
         nv2a_pb_scan_report();
     }
@@ -1700,7 +1614,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             last_put_ms = now_ms;
             /* GET stuck behind PUT is the shape of a pushbuffer-full
              * hang. */
-            if (s_nv2a_trace_kicks) {
+            if (g_nv2a_trace_kicks) {
                 uint32_t g = *(volatile uint32_t *)
                              ((char *)regs + NV2A_USER_DMA_GET);
                 fprintf(stderr, "  [NV2A] DMA_PUT = 0x%08X  DMA_GET = "
@@ -1712,7 +1626,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             nv2a_pb_exec_idle_poll();
         }
         /* PCRTC_START: the frame buffer the title has put on screen. */
-        if (s_nv2a_trace) {
+        if (g_nv2a_trace) {
             static uint32_t last_start = 0xFFFFFFFFu;
             uint32_t start = *(volatile uint32_t *)((char *)regs + 0x600800);
             if (start != last_start) {
@@ -1727,7 +1641,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
     return 0;
 }
 
-static void xbox_Nv2aAckStart(void)
+void xbox_Nv2aAckStart(void)
 {
     dsp_ack_init();
     poke_init();
@@ -1766,7 +1680,7 @@ uint32_t g_xbox_image_hi = 0;
 /* Bytes of the image in its loaded sections (whole pages), and the part of
  * that in sections flagged preload; the console loads the others only when
  * the title asks (the [MEM] report names it). */
-static uint32_t g_image_bytes, g_image_preload_bytes;
+uint32_t g_image_bytes, g_image_preload_bytes;
 
 /* Toolkit region placement (xbox_memory_layout.h). Placeholders until
  * xbox_mem2_place puts the region at the foot of the arena. */
@@ -1785,7 +1699,7 @@ RECOMP_TLS uint32_t g_fs_base = XBOX_TIB_MAIN;
  * given one just like it: where the initialised image data starts, how
  * big the block is, and how big the per-thread structure slot 0 points
  * at is. Zero total means the image had no TLS directory. */
-static uint32_t g_tls_template_va, g_tls_total, g_tls_thread_size = 64;
+uint32_t g_tls_template_va, g_tls_total, g_tls_thread_size = 64;
 
 RECOMP_TLS uint32_t g_eax = 0, g_ecx = 0, g_edx = 0, g_esp = 0;
 RECOMP_TLS uint32_t g_ebx = 0, g_esi = 0, g_edi = 0;
@@ -1865,10 +1779,6 @@ RECOMP_TLS uint16_t g_fp_control_word = 0x037Fu;
 RECOMP_TLS uint32_t g_mxcsr = 0x1F80u;
 RECOMP_TLS int g_fp_cmp = 0;
 RECOMP_TLS uint16_t g_fp_cc = 0x4000;
-
-/* Defined below, with the other guest registers. */
-extern RECOMP_TLS uint32_t g_ebp;
-extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_ebx, g_esi, g_edi;
 
 /* ---- non-local jumps ---------------------------------------------------
  *
@@ -2017,10 +1927,6 @@ void recomp_cxx_eh_lost(uint32_t func_va, uint32_t resume_va)
  *
  * Off unless RECOMP_WATCHDOG_SECS is set, so it costs a getenv in normal runs.
  */
-/* Defined below, after the watchdog. */
-extern volatile uint32_t g_icall_trace[16];
-extern volatile uint32_t g_icall_trace_idx;
-extern volatile uint64_t g_icall_count;
 
 static uint32_t *s_watchdog_esp;
 /* The other guest registers are thread-local too, so the watchdog has to be
@@ -2672,8 +2578,6 @@ volatile uint32_t g_icall_trace[16] = {0};
 volatile uint32_t g_icall_trace_idx = 0;
 volatile uint64_t g_icall_count = 0;
 
-static void xbox_heap_reset_base(void);
-
 BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
 {
     g_force_return = getenv("RECOMP_FORCE_RETURN") != NULL;
@@ -3304,8 +3208,8 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         g_nv2a_memory = layout_commit_at((LPVOID)nv2a_native, XBOX_NV2A_SIZE);
         /* The pushbuffer survey rides on the same poll, so either
          * variable arms it. */
-        s_nv2a_trace_kicks = getenv("RECOMP_NV2A_TRACE") != NULL;
-        s_nv2a_trace = getenv("RECOMP_NV2A_TRACE") != NULL
+        g_nv2a_trace_kicks = getenv("RECOMP_NV2A_TRACE") != NULL;
+        g_nv2a_trace = getenv("RECOMP_NV2A_TRACE") != NULL
                     || getenv("RECOMP_PB_SCAN") != NULL
                     || getenv("RECOMP_PB_EXEC") != NULL;
         nv2a_capture_init();
@@ -3395,7 +3299,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                  * rep movsd, which the lifter lowers to a host memcpy, and
                  * that faulted at 0xFE830B78 with no way to resume. Plain
                  * memory keeps what the title writes. APU_TRAP_BYTES is
-                 * defined above, with xbox_MmioRead. */
+                 * defined in memory_layout_private.h. */
                 DWORD old_protect;
                 if (VirtualProtect((char *)g_mcpx_memory, APU_TRAP_BYTES,
                                    PAGE_NOACCESS, &old_protect))
@@ -3783,7 +3687,7 @@ ptrdiff_t xbox_GetMemoryOffset(void)
  * loaded (xbox_heap_reset_base, from xbox_MemoryLayoutInit). */
 static uint32_t g_heap_next = 0;
 
-static void xbox_heap_reset_base(void)
+void xbox_heap_reset_base(void)
 {
     g_heap_next = XBOX_HEAP_BASE;
 }
@@ -4434,7 +4338,6 @@ uint32_t xbox_ContiguousInUseBytes(void)
 {
     return g_contig_pages_in_use * CONTIG_PAGE;
 }
-
 
 static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment);
 
