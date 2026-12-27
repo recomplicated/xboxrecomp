@@ -4,6 +4,7 @@ cmake_minimum_required(VERSION 3.20)
 # Replaces 147 Xbox kernel imports with Win32 equivalents.
 # Memory layout, file I/O, threading, synchronization, crypto, HAL.
 
+include(${CMAKE_CURRENT_SOURCE_DIR}/nv2a_exec.cmake)     # NV2A_EXEC_SOURCES
 set(KERNEL_SOURCES
     kernel_path.c
     kernel_pool.c
@@ -36,13 +37,10 @@ set(KERNEL_SOURCES
     recomp_trace.c
     recomp_diff.c
     nv2a_pb_walk.c
-    nv2a_pb_exec.c
     vblank_rate.c
-    nv2a_perf.c
-    nv2a_vsh_interp.c
-    nv2a_combiner.c
     guest_guard.c
     nv2a_capture.c
+    ${NV2A_EXEC_SOURCES}
 )
 
 add_library(xbox_kernel STATIC ${KERNEL_SOURCES})

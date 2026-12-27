@@ -1,21 +1,17 @@
 cmake_minimum_required(VERSION 3.20)
 project(nv2a_ffp_backend_regression C)
 enable_testing()
-set(NV2A_BACKEND_TEST_SOURCES
-    ../../src/kernel/nv2a_pb_exec.c
-    ../../src/kernel/nv2a_vsh_interp.c
-    ../../src/kernel/nv2a_combiner.c
-    ../../src/kernel/nv2a_perf.c)
+include(../../src/kernel/nv2a_exec.cmake)
 set(NV2A_BACKEND_FIXTURE nv2a_backend_fixture.c)
 add_executable(nv2a-ffp-backend-test nv2a_ffp_backend_test.c
-    ${NV2A_BACKEND_FIXTURE} ${NV2A_BACKEND_TEST_SOURCES})
+    ${NV2A_BACKEND_FIXTURE} ${NV2A_EXEC_SOURCES})
 add_executable(nv2a-dump-sync-test nv2a_dump_sync_test.c
-    ${NV2A_BACKEND_FIXTURE} ${NV2A_BACKEND_TEST_SOURCES})
+    ${NV2A_BACKEND_FIXTURE} ${NV2A_EXEC_SOURCES})
 add_executable(nv2a-backend-contract-test nv2a_backend_contract_test.c
-    ${NV2A_BACKEND_FIXTURE} ${NV2A_BACKEND_TEST_SOURCES})
+    ${NV2A_BACKEND_FIXTURE} ${NV2A_EXEC_SOURCES})
 add_executable(nv2a-batch-backend-test nv2a_batch_backend_test.c
-    ${NV2A_BACKEND_FIXTURE} ${NV2A_BACKEND_TEST_SOURCES})
-add_executable(nv2a-clear-present-test nv2a_clear_present_test.c ${NV2A_BACKEND_TEST_SOURCES})
+    ${NV2A_BACKEND_FIXTURE} ${NV2A_EXEC_SOURCES})
+add_executable(nv2a-clear-present-test nv2a_clear_present_test.c ${NV2A_EXEC_SOURCES})
 foreach(target nv2a-ffp-backend-test nv2a-dump-sync-test
         nv2a-backend-contract-test nv2a-batch-backend-test
         nv2a-clear-present-test)

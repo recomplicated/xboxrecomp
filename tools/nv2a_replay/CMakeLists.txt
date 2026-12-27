@@ -5,12 +5,9 @@ project(nv2a_replay C)
 # title's build does not need it.
 set(CMAKE_C_STANDARD 11)
 set(NV2A_REPLAY_KERNEL ${CMAKE_CURRENT_SOURCE_DIR}/../../src/kernel)
+include(${NV2A_REPLAY_KERNEL}/nv2a_exec.cmake)
 add_executable(nv2a-replay main.c runtime.c capture.c play.c picture.c watch.c
-    ${NV2A_REPLAY_KERNEL}/nv2a_pb_exec.c
-    ${NV2A_REPLAY_KERNEL}/nv2a_pb_walk.c
-    ${NV2A_REPLAY_KERNEL}/nv2a_vsh_interp.c
-    ${NV2A_REPLAY_KERNEL}/nv2a_combiner.c
-    ${NV2A_REPLAY_KERNEL}/nv2a_perf.c)
+    ${NV2A_REPLAY_KERNEL}/nv2a_pb_walk.c ${NV2A_EXEC_SOURCES})
 target_include_directories(nv2a-replay PRIVATE
     ${NV2A_REPLAY_KERNEL} ${NV2A_REPLAY_KERNEL}/..)
 if(MSVC)

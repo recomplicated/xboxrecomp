@@ -1,11 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(nv2a_zclamp_regression C)
 enable_testing()
-add_executable(nv2a-zclamp-test zclamp_test.c
-    ../../src/kernel/nv2a_pb_exec.c
-    ../../src/kernel/nv2a_vsh_interp.c
-    ../../src/kernel/nv2a_combiner.c
-    ../../src/kernel/nv2a_perf.c)
+include(../../src/kernel/nv2a_exec.cmake)
+add_executable(nv2a-zclamp-test zclamp_test.c ${NV2A_EXEC_SOURCES})
 target_include_directories(nv2a-zclamp-test PRIVATE ../../src/kernel ../../src)
 if(MSVC)
     target_compile_definitions(nv2a-zclamp-test PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -14,11 +11,7 @@ elseif(NOT WIN32)
 endif()
 add_test(NAME nv2a-zclamp COMMAND nv2a-zclamp-test)
 
-add_executable(nv2a-zclear-test zclear_test.c
-    ../../src/kernel/nv2a_pb_exec.c
-    ../../src/kernel/nv2a_vsh_interp.c
-    ../../src/kernel/nv2a_combiner.c
-    ../../src/kernel/nv2a_perf.c)
+add_executable(nv2a-zclear-test zclear_test.c ${NV2A_EXEC_SOURCES})
 target_include_directories(nv2a-zclear-test PRIVATE ../../src/kernel ../../src)
 if(MSVC)
     target_compile_definitions(nv2a-zclear-test PRIVATE _CRT_SECURE_NO_WARNINGS)

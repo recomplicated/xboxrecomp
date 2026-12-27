@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(nv2a_vk_test C)
 enable_testing()
+include(../../src/kernel/nv2a_exec.cmake)
 set(CMAKE_C_STANDARD 11)
 set(K ${CMAKE_CURRENT_SOURCE_DIR}/../../src/kernel)
 set(V ${CMAKE_CURRENT_SOURCE_DIR}/../../src/nv2a_vk)
@@ -38,8 +39,7 @@ add_test(NAME texture-files COMMAND texture-files-test)
 # performance panel with -DXBOXRECOMP_IMGUI=<Dear ImGui's folder>.
 include(${V}/nv2a_vk.cmake)
 if(XBOXRECOMP_NV2A_VK)
-    add_executable(nv2a-vk-draw-test nv2a_vk_draw_test.c ${K}/nv2a_pb_exec.c
-        ${K}/nv2a_vsh_interp.c ${K}/nv2a_combiner.c ${K}/nv2a_perf.c
+    add_executable(nv2a-vk-draw-test nv2a_vk_draw_test.c ${NV2A_EXEC_SOURCES}
         ${K}/guest_guard.c ${K}/nv2a_capture.c ${K}/../platform/recomp_exit_hook.c
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/texture_upscale/set.c)      # makes files to read
     nv2a_vk_add_to(nv2a-vk-draw-test)
