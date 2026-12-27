@@ -26,6 +26,7 @@ set(KERNEL_SOURCES
     kernel_bridge.c
     xbox_memory_layout.c
     guest_phys.c
+    guest_jumps.c
     guest_vmem.c
     icall_feedback.c
     recomp_trace.c

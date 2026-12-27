@@ -11,6 +11,7 @@ All 371 ordinals are routed: every export now has either a per-ordinal `bridge_*
 | `kernel.h` | 829 | Master public header — all types, constants, and function prototypes |
 | `xbox_memory_layout.h` | 204 | Memory layout constants and API |
 | `xbox_memory_layout.c` | 534 | Memory mapping (RAM, the arena, the device windows), heap, contiguous window |
+| `guest_jumps.c` | 147 | The title's setjmp, longjmp and C++ exceptions |
 | `kernel_bridge.c` | 8,390 | Core dispatcher — thunk table, ICALL resolution, all 371 per-ordinal bridges, kernel data exports |
 | `kernel_file.c` | 834 | File I/O — NtCreateFile, NtReadFile, path translation |
 | `kernel_thread.c` | 344 | Threading — PsCreateSystemThreadEx, thread priorities |
