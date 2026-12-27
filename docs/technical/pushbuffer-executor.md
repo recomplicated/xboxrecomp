@@ -99,6 +99,15 @@ survey's and the unhandled-method ranking) are indexed by method instead of
 searched: the survey's search was about 40% of the thread in a *X-Men Legends*
 level.
 
+## Log Lines
+
+The GPU thread writes no file and no stderr itself: a write there can block for
+tens of milliseconds, and the title waits with it. Its lines, the renderer's
+too, go through `xbox_HostLog` (`src/platform/host_log.h`), which keeps them in
+memory for a thread of its own to write. What repeats in normal play is behind a
+switch that is off by default; what is said once, or tells of a fault, is not.
+Dumps, traces and captures do write files there, when asked for.
+
 ## Fixed-Function Transform
 
 Batches drawn with `SET_TRANSFORM_EXECUTION_MODE` (`0x1E94`) on "fixed" used to

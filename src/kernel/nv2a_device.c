@@ -11,6 +11,8 @@
 #include "nv2a_perf.h"
 #include "nv2a_late.h"
 #include "nv2a_wait_stats.h"    /* RECOMP_GPU_WAIT_LOG */
+#include "platform/host_log.h"
+#include "platform/recomp_exit_hook.h"
 #include "platform/host_time.h"   /* xbox_HostNowNs */
 #include <stdio.h>
 #include <stdlib.h>
@@ -318,11 +320,10 @@ static void framebuffer_probe_tick(void)
         sum = sum * 33u + p[i];
         if (p[i]) nonzero++;
     }
-    fprintf(stderr, "  [FB] 0x%08X sum=%08X nonzero=%u/%u %s\n",
-            s_fb_va, sum, nonzero, n,
-            sum != last_sum ? "CHANGED" : "same");
+    xbox_HostLog("  [FB] 0x%08X sum=%08X nonzero=%u/%u %s\n",
+                 s_fb_va, sum, nonzero, n,
+                 sum != last_sum ? "CHANGED" : "same");
     last_sum = sum;
-    fflush(stderr);
 }
 
 /* The PFB flush kick (NV2A_ACK above), which D3D's KickOff waits on. */
@@ -731,8 +732,8 @@ static LONG regpage_fault(RegPage *p, PEXCEPTION_POINTERS ep, uint32_t off)
             return EXCEPTION_CONTINUE_EXECUTION;
         if (InterlockedIncrement(&p->undecoded) <= 3) {
             const uint8_t *ip = (const uint8_t *)ep->ContextRecord->Rip;
-            fprintf(stderr, "  [GPU] %s write not decoded (%02X %02X %02X %02X);"
-                    " stepped\n", p->name, ip[0], ip[1], ip[2], ip[3]);
+            xbox_HostLog("  [GPU] %s write not decoded (%02X %02X %02X %02X);"
+                         " stepped\n", p->name, ip[0], ip[1], ip[2], ip[3]);
         }
     }
     /* Held until the step: one write at a time, and none beside the GPU
@@ -826,11 +827,10 @@ static void pgraph_trap_init(void)
             on = 1;
             regpage_keep(&g_pc);
         }
-        fprintf(stderr, "  [GPU] software-method traps %s\n",
-                !on ? "could not be armed"
-                : g_pg.alias ? "on (PGRAPH_INTR write-1-to-clear, writes decoded)"
-                : "on (PGRAPH_INTR write-1-to-clear, writes stepped)");
-        fflush(stderr);
+        xbox_HostLog("  [GPU] software-method traps %s\n",
+                     !on ? "could not be armed"
+                     : g_pg.alias ? "on (PGRAPH_INTR write-1-to-clear, writes decoded)"
+                     : "on (PGRAPH_INTR write-1-to-clear, writes stepped)");
     }
     InterlockedExchange(&g_pgraph_trap_on, on);
 }
@@ -860,9 +860,8 @@ int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
     LeaveCriticalSection(&g_pgraph_cs);
     if (said < 3) {
         said++;
-        fprintf(stderr, "  [GPU] trap %08X data %08X: PGRAPH_INTR_EN %08X\n",
-                trapped_addr, data, PG_REG(PGRAPH_INTR_EN_OFF));
-        fflush(stderr);
+        xbox_HostLog("  [GPU] trap %08X data %08X: PGRAPH_INTR_EN %08X\n",
+                     trapped_addr, data, PG_REG(PGRAPH_INTR_EN_OFF));
     }
     return 1;
 }
@@ -901,10 +900,9 @@ void xbox_Nv2aPgraphTrapWait(void)
         }
         if ((now - start) / 1000000000u > said && said < 5) {
             said = (now - start) / 1000000000u;
-            fprintf(stderr, "  [GPU] trap: %u s with PGRAPH_FIFO closed by it"
-                    " (PGRAPH_INTR %08X, PGRAPH_INTR_EN %08X)\n", (unsigned)said,
-                    PG_REG(PGRAPH_INTR_OFF), PG_REG(PGRAPH_INTR_EN_OFF));
-            fflush(stderr);
+            xbox_HostLog("  [GPU] trap: %u s with PGRAPH_FIFO closed by it"
+                         " (PGRAPH_INTR %08X, PGRAPH_INTR_EN %08X)\n", (unsigned)said,
+                         PG_REG(PGRAPH_INTR_OFF), PG_REG(PGRAPH_INTR_EN_OFF));
         }
         YieldProcessor();
     }
@@ -990,10 +988,9 @@ int xbox_Nv2aFlipStall(void)
         nv2a_thread_duties();
         if (s > said && s <= 5) {
             said = s;
-            fprintf(stderr, "  [GPU] FLIP_STALL: %u s with no PGRAPH_INCREMENT"
-                    " from the title (PGRAPH_SURFACE %08X)\n", (unsigned)s,
-                    PG_REG(PGRAPH_SURFACE_OFF));
-            fflush(stderr);
+            xbox_HostLog("  [GPU] FLIP_STALL: %u s with no PGRAPH_INCREMENT"
+                         " from the title (PGRAPH_SURFACE %08X)\n", (unsigned)s,
+                         PG_REG(PGRAPH_SURFACE_OFF));
         }
         if (gpu_sleep_on())
             gpu_nap(flip_still_stalled);
@@ -1086,10 +1083,9 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             if (g_nv2a_trace_kicks) {
                 uint32_t g = *(volatile uint32_t *)
                              ((char *)regs + NV2A_USER_DMA_GET);
-                fprintf(stderr, "  [NV2A] DMA_PUT = 0x%08X  DMA_GET = "
-                        "0x%08X%s\n", put, g,
-                        g == put ? "" : "  (GPU behind)");
-                fflush(stderr);
+                xbox_HostLog("  [NV2A] DMA_PUT = 0x%08X  DMA_GET = "
+                             "0x%08X%s\n", put, g,
+                             g == put ? "" : "  (GPU behind)");
             }
         } else {
             uint64_t t = ws_on() ? xbox_HostNowNs() : 0;
@@ -1103,8 +1099,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             uint32_t start = *(volatile uint32_t *)((char *)regs + 0x600800);
             if (start != last_start) {
                 last_start = start;
-                fprintf(stderr, "  [NV2A] PCRTC_START = 0x%08X\n", start);
-                fflush(stderr);
+                xbox_HostLog("  [NV2A] PCRTC_START = 0x%08X\n", start);
             }
         }
 
@@ -1113,12 +1108,19 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
     return 0;
 }
 
+static void log_flush_at_exit(const char *why)
+{
+    (void)why;
+    xbox_HostLogFlush();
+}
+
 void xbox_Nv2aAckStart(void)
 {
     dsp_ack_init();
     poke_init();
     g_nv2a_ack_stop = 0;
     nv2a_late_ask = xbox_CpuLook;
+    recomp_exit_hook_add(log_flush_at_exit);
     g_nv2a_ack_thread = CreateThread(NULL, 0, nv2a_ack_thread,
                                      g_nv2a_memory, 0, NULL);
     if (g_nv2a_ack_thread) {

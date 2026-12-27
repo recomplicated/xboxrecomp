@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "nv2a_capture.h"
+#include "../platform/host_log.h"
 #include "xbox_memory_layout.h"
 #include "../d3d/d3d8_swizzle.h"
 
@@ -449,8 +450,8 @@ static Page *page_of(uint32_t offset)
         if (!s_leaf[top]) {
             static int said;
             if (!said++)
-                fprintf(stderr, "[CAPTURE] out of memory for the address table: a "
-                        "capture may miss addresses set before it\n");
+                xbox_HostLog("[CAPTURE] out of memory for the address table: a "
+                             "capture may miss addresses set before it\n");
             return NULL;
         }
     }
@@ -610,8 +611,8 @@ static void finish(void)
     s_file = NULL;
     s_left = 0;
     s_busy = 0;
-    fprintf(stderr, "[CAPTURE] %s-%u.nvcap: %ld bytes, %u ranges\n",
-            s_path, s_count - 1, bytes, s_ranges);
+    xbox_HostLog("[CAPTURE] %s-%u.nvcap: %ld bytes, %u ranges\n",
+                 s_path, s_count - 1, bytes, s_ranges);
 }
 
 /* A frame after a gap. The replay's memory holds what its own frames drew,
@@ -710,7 +711,7 @@ static void start(void)
         fclose(old);
     s_file = fopen(name, "wb");
     if (!s_file) {
-        fprintf(stderr, "[CAPTURE] cannot write %s\n", name);
+        xbox_HostLog("[CAPTURE] cannot write %s\n", name);
         return;
     }
     setvbuf(s_file, NULL, _IOFBF, 4u << 20);
@@ -730,8 +731,8 @@ static void start(void)
     snprintf(s_name[s_named == 1 ? 0 : 1], sizeof s_name[0], "%s", name);
     s_named = s_named == 1 ? 0 : 1;     /* the other one: the menu may be reading this */
     s_busy = 1;
-    fprintf(stderr, "[CAPTURE] %s: %d frame(s), one in every %d, over %d\n",
-            name, s_cover, s_step, s_frames);
+    xbox_HostLog("[CAPTURE] %s: %d frame(s), one in every %d, over %d\n",
+                 name, s_cover, s_step, s_frames);
 }
 
 static int saving(void) { return s_left; }
@@ -775,9 +776,9 @@ void nv2a_capture_init(void)
     }
     strcpy(s_path, e);
     s_on = 1;
-    fprintf(stderr, "[CAPTURE] on: the renderer's key or %s.go captures %d frame(s), one in"
-            " every %d; %s.boot before a relaunch captures the next start\n",
-            s_path, s_cover, s_every, s_path);
+    xbox_HostLog("[CAPTURE] on: the renderer's key or %s.go captures %d frame(s), one in"
+                 " every %d; %s.boot before a relaunch captures the next start\n",
+                 s_path, s_cover, s_every, s_path);
     if (taken("boot"))
         start();
 }
@@ -789,7 +790,7 @@ void nv2a_capture_switch(int on)
     if (!on == !s_on)
         return;
     s_on = on != 0;
-    fprintf(stderr, "[CAPTURE] %s: %s-<n>.nvcap\n", on ? "on" : "off", s_path);
+    xbox_HostLog("[CAPTURE] %s: %s-<n>.nvcap\n", on ? "on" : "off", s_path);
 }
 
 const char *nv2a_capture_path(void) { return s_path; }

@@ -15,6 +15,7 @@
 #ifndef NV2A_WAIT_STATS_H
 #define NV2A_WAIT_STATS_H
 
+#include "platform/host_log.h"
 #include "platform/host_time.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -72,8 +73,8 @@ static inline int ws_on(void)
         ws.period_ns = (uint64_t)(s * 1e9);
         ws.period_start = xbox_HostNowNs();
         if (ws.on)
-            fprintf(stderr, "  [GPUWAIT] counting the GPU thread's waits, a report"
-                            " every %.0f s (RECOMP_GPU_WAIT_LOG)\n", s);
+            xbox_HostLog("  [GPUWAIT] counting the GPU thread's waits, a report"
+                         " every %.0f s (RECOMP_GPU_WAIT_LOG)\n", s);
     }
     return ws.on;
 }
@@ -88,10 +89,10 @@ static void ws_hist(WsHist *h, uint64_t ns)
 
 static void ws_hist_line(const char *name, const WsHist *h)
 {
-    fprintf(stderr, "  [GPUWAIT] %s waits: <50us %u (%.1f ms), <200us %u (%.1f ms),"
-            " <1ms %u (%.1f ms), <4ms %u (%.1f ms), longer %u (%.1f ms)\n", name,
-            h->n[0], h->ns[0] / 1e6, h->n[1], h->ns[1] / 1e6, h->n[2], h->ns[2] / 1e6,
-            h->n[3], h->ns[3] / 1e6, h->n[4], h->ns[4] / 1e6);
+    xbox_HostLog("  [GPUWAIT] %s waits: <50us %u (%.1f ms), <200us %u (%.1f ms),"
+                 " <1ms %u (%.1f ms), <4ms %u (%.1f ms), longer %u (%.1f ms)\n", name,
+                 h->n[0], h->ns[0] / 1e6, h->n[1], h->ns[1] / 1e6, h->n[2], h->ns[2] / 1e6,
+                 h->n[3], h->ns[3] / 1e6, h->n[4], h->ns[4] / 1e6);
 }
 
 static void ws_report(uint64_t now)
@@ -104,33 +105,32 @@ static void ws_report(uint64_t now)
         ws.idle_counted = now;
     }
     waited = ws.time[WS_IDLE] + ws.time[WS_FLIP] + ws.time[WS_TRAP];
-    fprintf(stderr, "  [GPUWAIT] %.1f s: work %.0f ms, idle %.0f ms, flip wait %.0f ms,"
-            " trap wait %.0f ms\n", span / 1e9,
-            span > waited ? (span - waited) / 1e6 : 0.0, ws.time[WS_IDLE] / 1e6,
-            ws.time[WS_FLIP] / 1e6, ws.time[WS_TRAP] / 1e6);
+    xbox_HostLog("  [GPUWAIT] %.1f s: work %.0f ms, idle %.0f ms, flip wait %.0f ms,"
+                 " trap wait %.0f ms\n", span / 1e9,
+                 span > waited ? (span - waited) / 1e6 : 0.0, ws.time[WS_IDLE] / 1e6,
+                 ws.time[WS_FLIP] / 1e6, ws.time[WS_TRAP] / 1e6);
     ws_hist_line("idle", &ws.wait[WS_IDLE]);
     ws_hist_line("flip", &ws.wait[WS_FLIP]);
     ws_hist_line("trap", &ws.wait[WS_TRAP]);
-    fprintf(stderr, "  [GPUWAIT] submissions after a wait: quick %u, flush before %u"
-            " (gap avg %.1f us, max %.1f us), flush earlier %u, no flush %u;"
-            " flushes alone %u\n", ws.put_quick, after,
-            after ? ws.gap_sum / 1e3 / after : 0.0, ws.gap_max / 1e3,
-            ws.put_late_flush, ws.put_no_flush, ws.flush_alone);
-    fprintf(stderr, "  [GPUWAIT] flush answered: in the walk %u, idle %u, flip wait %u,"
-            " trap wait %u; turns: idle %llu, flip %llu, trap %llu\n",
-            ws.flush[WS_WALK], ws.flush[WS_IDLE], ws.flush[WS_FLIP], ws.flush[WS_TRAP],
-            (unsigned long long)ws.turns[WS_IDLE], (unsigned long long)ws.turns[WS_FLIP],
-            (unsigned long long)ws.turns[WS_TRAP]);
-    fprintf(stderr, "  [GPUWAIT] found set: ack table %u %u %u %u %u %u, empty bits"
-            " %u %u, guard %u, back end's poll busy %u (%.1f ms)\n",
-            ws.ack[0], ws.ack[1], ws.ack[2], ws.ack[3], ws.ack[4], ws.ack[5],
-            ws.idle_bit[0], ws.idle_bit[1], ws.guard, ws.poll_busy, ws.poll_ns / 1e6);
-    fprintf(stderr, "  [GPUWAIT] asleep %.0f ms in %u sleeps, %u ended by a wake"
-            " (running again avg %.1f us, max %.1f us after it); flush answered"
-            " at the title's poll %ld\n", ws.nap_ns / 1e6, ws.naps, ws.naps_woken,
-            ws.naps_woken ? ws.late_sum / 1e3 / ws.naps_woken : 0.0, ws.late_max / 1e3,
-            (long)InterlockedExchange(&ws_hook_flushes, 0));
-    fflush(stderr);
+    xbox_HostLog("  [GPUWAIT] submissions after a wait: quick %u, flush before %u"
+                 " (gap avg %.1f us, max %.1f us), flush earlier %u, no flush %u;"
+                 " flushes alone %u\n", ws.put_quick, after,
+                 after ? ws.gap_sum / 1e3 / after : 0.0, ws.gap_max / 1e3,
+                 ws.put_late_flush, ws.put_no_flush, ws.flush_alone);
+    xbox_HostLog("  [GPUWAIT] flush answered: in the walk %u, idle %u, flip wait %u,"
+                 " trap wait %u; turns: idle %llu, flip %llu, trap %llu\n",
+                 ws.flush[WS_WALK], ws.flush[WS_IDLE], ws.flush[WS_FLIP], ws.flush[WS_TRAP],
+                 (unsigned long long)ws.turns[WS_IDLE], (unsigned long long)ws.turns[WS_FLIP],
+                 (unsigned long long)ws.turns[WS_TRAP]);
+    xbox_HostLog("  [GPUWAIT] found set: ack table %u %u %u %u %u %u, empty bits"
+                 " %u %u, guard %u, back end's poll busy %u (%.1f ms)\n",
+                 ws.ack[0], ws.ack[1], ws.ack[2], ws.ack[3], ws.ack[4], ws.ack[5],
+                 ws.idle_bit[0], ws.idle_bit[1], ws.guard, ws.poll_busy, ws.poll_ns / 1e6);
+    xbox_HostLog("  [GPUWAIT] asleep %.0f ms in %u sleeps, %u ended by a wake"
+                 " (running again avg %.1f us, max %.1f us after it); flush answered"
+                 " at the title's poll %ld\n", ws.nap_ns / 1e6, ws.naps, ws.naps_woken,
+                 ws.naps_woken ? ws.late_sum / 1e3 / ws.naps_woken : 0.0, ws.late_max / 1e3,
+                 (long)InterlockedExchange(&ws_hook_flushes, 0));
 
     ws.naps = ws.naps_woken = 0;
     ws.nap_ns = ws.late_sum = ws.late_max = 0;

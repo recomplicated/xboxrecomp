@@ -107,6 +107,7 @@ int nv2a_vk_present_smooth_is(void) { return s_smooth; }
 #include "kernel.h"
 #include "nv2a_perf.h"
 #include "nv2a_late.h"
+#include "platform/host_log.h"
 #include "platform/host_time.h"
 #include "platform/recomp_exit_hook.h"
 #include "platform/win_dpi.h"
@@ -194,8 +195,8 @@ static void late(uint32_t frame)
     if (all < LATE_MS || (double)(s_step_at - said) / 1e6 < LATE_EACH_MS)
         return;
     said = s_step_at;
-    fprintf(stderr, "[NV2A-VK] a picture took %.0f ms to the window: %s; %u to compile\n", all,
-            line, st.specialized_due);
+    xbox_HostLog("[NV2A-VK] a picture took %.0f ms to the window: %s; %u to compile\n", all,
+                 line, st.specialized_due);
 }
 
 typedef struct {
@@ -317,6 +318,7 @@ static void stop(const char *why)
 {
     fprintf(stderr, "[NV2A-VK] cannot show the pictures: %s\n", why);
     recomp_exit_hook_run("vulkan window");
+    xbox_HostLogFlush();
     fflush(stdout);
     fflush(stderr);
     TerminateProcess(GetCurrentProcess(), 1);
@@ -840,7 +842,7 @@ static int over_draw(const Picture *pic)
         static int said;
 
         if (!said++)
-            fprintf(stderr, "[NV2A-VK] the video overlay is not shown: no memory\n");
+            xbox_HostLog("[NV2A-VK] the video overlay is not shown: no memory\n");
         xbox_FramebufferOverlay(unseen);        /* the title waits for its frames */
         return 0;
     }
@@ -941,7 +943,7 @@ static int palette_make(void)
     p.pal_made = -1;
     vkGetPhysicalDeviceQueueFamilyProperties(p.phys, &n, fam);
     if (p.family >= n || !(fam[p.family].queueFlags & VK_QUEUE_COMPUTE_BIT)) {
-        fprintf(stderr, "[NV2A-VK] the display palette is not applied: no compute on the queue\n");
+        xbox_HostLog("[NV2A-VK] the display palette is not applied: no compute on the queue\n");
         return 0;
     }
     memset(b, 0, sizeof b);
@@ -970,7 +972,7 @@ static int palette_make(void)
         || vkCreatePipelineLayout(p.dev, &pli, NULL, &p.pal_layout) != VK_SUCCESS
         || vkCreateDescriptorPool(p.dev, &dpi, NULL, &p.pal_pool) != VK_SUCCESS
         || vkCreateShaderModule(p.dev, &mi, NULL, &module) != VK_SUCCESS) {
-        fprintf(stderr, "[NV2A-VK] the display palette is not applied: no pipeline\n");
+        xbox_HostLog("[NV2A-VK] the display palette is not applied: no pipeline\n");
         return 0;
     }
     ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -981,7 +983,7 @@ static int palette_make(void)
     r = vkCreateComputePipelines(p.dev, VK_NULL_HANDLE, 1, &ci, NULL, &p.pal_pipe);
     vkDestroyShaderModule(p.dev, module, NULL);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "[NV2A-VK] the display palette is not applied: no pipeline\n");
+        xbox_HostLog("[NV2A-VK] the display palette is not applied: no pipeline\n");
         return 0;
     }
     p.pal_made = 1;
@@ -1017,7 +1019,7 @@ static int palette_slot(Slot *s)
     }
     s->rgb = NULL;
     p.pal_made = -1;
-    fprintf(stderr, "[NV2A-VK] the display palette is not applied: no memory\n");
+    xbox_HostLog("[NV2A-VK] the display palette is not applied: no memory\n");
     return 0;
 }
 
@@ -1103,7 +1105,7 @@ static int palette_now(Slot *s, const Picture *pic)
     vkUpdateDescriptorSets(p.dev, 3, w, 0, NULL);
     if (p.pal_made == 1) {
         p.pal_made = 2;
-        fprintf(stderr, "[NV2A-VK] the title set a display palette: applied\n");
+        xbox_HostLog("[NV2A-VK] the title set a display palette: applied\n");
     }
     return 1;
 }
@@ -1400,7 +1402,7 @@ static DWORD WINAPI present_thread(LPVOID unused)
         shot_poll();
         if (s_shot.pending && !p.can_read && p.chain) {
             if (!s_shot.said++)
-                fprintf(stderr, "[NV2A-VK] shot: the window's pictures cannot be read back\n");
+                xbox_HostLog("[NV2A-VK] shot: the window's pictures cannot be read back\n");
             s_shot.pending = 0;
         }
         shot = s_shot.pending ? 2 : 0;
@@ -1618,12 +1620,12 @@ static int surface_again(void)
     if (why) {
         p.format = format;
         if (!said++)
-            fprintf(stderr, "[NV2A-VK] the window's surface is lost, and no new one yet: %s\n",
-                    why);
+            xbox_HostLog("[NV2A-VK] the window's surface is lost, and no new one yet: %s\n",
+                         why);
         return 0;
     }
     p.lost = said = 0;
-    fprintf(stderr, "[NV2A-VK] the window's surface was lost: made again\n");
+    xbox_HostLog("[NV2A-VK] the window's surface was lost: made again\n");
     return 1;
 }
 
@@ -1743,8 +1745,8 @@ static const char *open_window(void)
     xbox_PadHoldHandler(pad_menu);
 #endif
     nv2a_vk_settings_window();
-    fprintf(stderr, "[NV2A-VK] presenting with Vulkan: %ux%u, %s, %s queue\n", p.size.width,
-            p.size.height, mode_name(p.mode), p.shared ? "the only" : "its own");
+    xbox_HostLog("[NV2A-VK] presenting with Vulkan: %ux%u, %s, %s queue\n", p.size.width,
+                 p.size.height, mode_name(p.mode), p.shared ? "the only" : "its own");
     return NULL;
 }
 

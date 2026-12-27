@@ -5,6 +5,7 @@
 
 #include "nv2a_vk_smooth.h"
 #include "nv2a_vk_present_spirv.h"
+#include "platform/host_log.h"
 #include "smaa/AreaTex.h"
 #include "smaa/SearchTex.h"
 
@@ -60,7 +61,7 @@ void nv2a_vk_smooth_start(VkPhysicalDevice phys, VkDevice dev, uint32_t family)
 static int cannot(const char *why)
 {
     s.made = -1;
-    fprintf(stderr, "[NV2A-VK] edges are not smoothed: %s\n", why);
+    xbox_HostLog("[NV2A-VK] edges are not smoothed: %s\n", why);
     return 0;
 }
 

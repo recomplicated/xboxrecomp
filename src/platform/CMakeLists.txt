@@ -36,9 +36,18 @@ target_include_directories(host_time PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
+# host_log: log lines written by a thread of their own (host_log.h), for the
+# GPU thread. Carried by platform, as host_time is.
+add_library(host_log STATIC host_log.c)
+target_include_directories(host_log PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+if(NOT WIN32)
+    find_package(Threads REQUIRED)
+    target_link_libraries(host_log PUBLIC Threads::Threads)
+endif()
+
 if(WIN32)
     add_library(platform INTERFACE)
-    target_link_libraries(platform INTERFACE host_time)
+    target_link_libraries(platform INTERFACE host_time host_log)
     target_include_directories(platform INTERFACE ${XBOXRECOMP_SRC_DIR})
     target_link_libraries(platform INTERFACE recomp_exit_hook)
 else()
@@ -48,7 +57,7 @@ else()
         ${CMAKE_CURRENT_SOURCE_DIR}
     )
     find_package(Threads REQUIRED)
-    target_link_libraries(platform PUBLIC Threads::Threads recomp_exit_hook host_time)
+    target_link_libraries(platform PUBLIC Threads::Threads recomp_exit_hook host_time host_log)
     if(NOT APPLE)
         target_link_libraries(platform PUBLIC m)   # feclearexcept etc.; libSystem has them on macOS
     endif()

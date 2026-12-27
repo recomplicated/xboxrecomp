@@ -17,6 +17,7 @@
 #include "nv2a_vk_present.h"
 #include "../kernel/nv2a_perf.h"
 #include "../kernel/nv2a_late.h"
+#include "../platform/host_log.h"
 #include "imgui.h"
 #include "backends/imgui_impl_vulkan.h"
 #include <windows.h>
@@ -526,7 +527,7 @@ void nv2a_vk_panel_draw(const Nv2aVkPanel *p, VkCommandBuffer cmd, uint32_t w, u
         ImGui::GetIO().Fonts->AddFontFromMemoryCompressedTTF(DroidSans_compressed_data,
                                                              DroidSans_compressed_size);
         if (!start(*p)) {
-            fprintf(stderr, "  [PERF] the panel cannot be drawn\n");
+            xbox_HostLog("  [PERF] the panel cannot be drawn\n");
             ImGui::DestroyContext(s_ctx);
             s_ctx = nullptr;
             ImGui::SetCurrentContext(was);

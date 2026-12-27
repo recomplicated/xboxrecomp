@@ -2,6 +2,7 @@
 #include "nv2a_perf.h"
 #include "nv2a_late.h"
 #include "platform/host_time.h"   /* xbox_HostNowNs */
+#include "platform/host_log.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -144,22 +145,22 @@ static void log_line(void)
     nv2a_perf_stats(s_log_ms, &s);
     if (!s.frames)
         return;
-    fprintf(stderr, "[PERF] %.1f fps over %.1f s: %.2f ms [%.2f %.2f], jitter %.2f, %u over"
-            " 1.5 x %.2f; work %.2f: commands %.2f, draws %.2f, vertices %.2f, textures %.2f;"
-            " once only: pipelines %.2f, new textures %.2f, worst %.2f, %u frames over 1 ms;"
-            " waits: title %.2f, flip stall %.2f, gpu %.2f, copying back %.2f, interrupt %.2f; gpu %.2f",
-            1000.0 / s.avg, s.ms / 1000.0, s.avg, s.lo, s.hi, s.jitter, s.hitches, s.target,
-            s.phase[NV2A_PERF_WORK], s.part[NV2A_PERF_COMMANDS], s.part[NV2A_PERF_DRAWS],
-            s.part[NV2A_PERF_VERTICES], s.part[NV2A_PERF_TEXTURES],
-            s.phase[NV2A_PERF_PIPELINES], s.phase[NV2A_PERF_NEW_TEXTURES], s.once_worst,
-            s.once_frames, s.phase[NV2A_PERF_TITLE], s.phase[NV2A_PERF_HOLD],
-            s.phase[NV2A_PERF_GPU], s.phase[NV2A_PERF_BACK],
-            s.phase[NV2A_PERF_TRAP], s.gpu);
+    xbox_HostLog("[PERF] %.1f fps over %.1f s: %.2f ms [%.2f %.2f], jitter %.2f, %u over"
+                 " 1.5 x %.2f; work %.2f: commands %.2f, draws %.2f, vertices %.2f, textures %.2f;"
+                 " once only: pipelines %.2f, new textures %.2f, worst %.2f, %u frames over 1 ms;"
+                 " waits: title %.2f, flip stall %.2f, gpu %.2f, copying back %.2f, interrupt %.2f; gpu %.2f",
+                 1000.0 / s.avg, s.ms / 1000.0, s.avg, s.lo, s.hi, s.jitter, s.hitches, s.target,
+                 s.phase[NV2A_PERF_WORK], s.part[NV2A_PERF_COMMANDS], s.part[NV2A_PERF_DRAWS],
+                 s.part[NV2A_PERF_VERTICES], s.part[NV2A_PERF_TEXTURES],
+                 s.phase[NV2A_PERF_PIPELINES], s.phase[NV2A_PERF_NEW_TEXTURES], s.once_worst,
+                 s.once_frames, s.phase[NV2A_PERF_TITLE], s.phase[NV2A_PERF_HOLD],
+                 s.phase[NV2A_PERF_GPU], s.phase[NV2A_PERF_BACK],
+                 s.phase[NV2A_PERF_TRAP], s.gpu);
     if (s.shown.n)
-        fprintf(stderr, "; shown: %.2f ms [%.2f %.2f], jitter %.2f, %u over 1.5 x %.2f,"
-                " %u skipped", s.shown.avg, s.shown.lo, s.shown.hi, s.shown.jitter,
-                s.shown.hitches, s.shown.target, s.skipped);
-    fprintf(stderr, "\n");
+        xbox_HostLog("; shown: %.2f ms [%.2f %.2f], jitter %.2f, %u over 1.5 x %.2f,"
+                     " %u skipped", s.shown.avg, s.shown.lo, s.shown.hi, s.shown.jitter,
+                     s.shown.hitches, s.shown.target, s.skipped);
+    xbox_HostLog("\n");
 }
 
 void nv2a_perf_frame(void)

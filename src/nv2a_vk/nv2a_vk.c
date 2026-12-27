@@ -34,6 +34,7 @@
 #include "nv2a_vk_settings.h"
 #include "nv2a_vk_tex.h"
 #include "nv2a_vk_vtx.h"
+#include "platform/host_log.h"
 #include "platform/win_dpi.h"
 #include "nv2a_vk_spirv.h"
 
@@ -338,7 +339,7 @@ static void say_once(uint32_t key, const char *what, uint32_t value)
             return;
     if (n < 64)
         seen[n++] = key;
-    fprintf(stderr, "[NV2A-VK] %s (0x%X)\n", what, value);
+    xbox_HostLog("[NV2A-VK] %s (0x%X)\n", what, value);
 }
 
 /* ---- device memory: blocks, each with a sorted list of free ranges ------ */
@@ -851,10 +852,10 @@ static void passes_end(void)                /* the frame is with the GPU */
                                     VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
         return;
     for (i = 0; i + 1 < n; i++)
-        fprintf(stderr, "[PASS] %llu %3u %7.3f ms %-8s %4ux%-4u %08X %08X %4u draws, ended at %d\n",
-                (unsigned long long)g.frame, i, (double)(t[i + 1] - t[i]) * g.props.limits.timestampPeriod / 1e6,
-                s_passes.m[i].what, s_passes.m[i].w, s_passes.m[i].h, s_passes.m[i].va,
-                s_passes.m[i].zeta_va, s_passes.m[i].draws, s_passes.m[i].line);
+        xbox_HostLog("[PASS] %llu %3u %7.3f ms %-8s %4ux%-4u %08X %08X %4u draws, ended at %d\n",
+                     (unsigned long long)g.frame, i, (double)(t[i + 1] - t[i]) * g.props.limits.timestampPeriod / 1e6,
+                     s_passes.m[i].what, s_passes.m[i].w, s_passes.m[i].h, s_passes.m[i].va,
+                     s_passes.m[i].zeta_va, s_passes.m[i].draws, s_passes.m[i].line);
 }
 
 /* ---- recording ---------------------------------------------------------- */
@@ -1803,12 +1804,12 @@ static void back_said(uint32_t va, uint64_t bytes, Surface *const *list, unsigne
         || (cause != NV2A_VK_BACK_TEXTURE && cause != NV2A_VK_BACK_SURFACE))
         return;
     said++;
-    fprintf(stderr, "[NV2A-VK] back for a %s at %08X+%llX:", nv2a_vk_back_name((unsigned)cause),
-            va, (unsigned long long)bytes);
+    xbox_HostLog("[NV2A-VK] back for a %s at %08X+%llX:", nv2a_vk_back_name((unsigned)cause),
+                 va, (unsigned long long)bytes);
     for (i = 0; i < n; i++)
-        fprintf(stderr, " %08X %ux%u %s %u bytes;", list[i]->va, list[i]->w, list[i]->h,
-                list[i]->swizzled ? "swizzled" : "rows", list[i]->bpp);
-    fprintf(stderr, "\n");
+        xbox_HostLog(" %08X %ux%u %s %u bytes;", list[i]->va, list[i]->w, list[i]->h,
+                     list[i]->swizzled ? "swizzled" : "rows", list[i]->bpp);
+    xbox_HostLog("\n");
 }
 
 /* Copy every dirty surface that meets [va, va + bytes) into guest memory, for
@@ -1935,9 +1936,9 @@ static void check_said(const char *what, const Surface *layout, uint32_t va, con
     if (!wrong)
         return;
     if (!s_stats.check_differ++)
-        fprintf(stderr, "[NV2A-VK] check: %u pixels of %s %08X %ux%u %s differ from the way"
-                " through guest memory\n", wrong, what, va, layout->w, layout->h,
-                layout->swizzled ? "swizzled" : "rows");
+        xbox_HostLog("[NV2A-VK] check: %u pixels of %s %08X %ux%u %s differ from the way"
+                     " through guest memory\n", wrong, what, va, layout->w, layout->h,
+                     layout->swizzled ? "swizzled" : "rows");
 }
 
 /* s, just placed: its pixels against `want`, overlay() before the pass. */
@@ -2271,8 +2272,8 @@ static int refuse(unsigned reason, uint32_t va, uint32_t owner)
     s_stats.refused_by[reason]++;
     if (s_draw_clock && !(said & 1u << reason)) {
         said |= 1u << reason;
-        fprintf(stderr, "[NV2A-VK] overlapping surfaces through guest memory: %s"
-                " (%08X over %08X)\n", nv2a_vk_refusal_name(reason), owner, va);
+        xbox_HostLog("[NV2A-VK] overlapping surfaces through guest memory: %s"
+                     " (%08X over %08X)\n", nv2a_vk_refusal_name(reason), owner, va);
     }
     return 0;
 }
@@ -3352,7 +3353,7 @@ static void larger_open(void)
 
     s_upscaled = (LONG)nv2a_vk_upscaled_open();
     if (s_upscale)
-        fprintf(stderr, "[NV2A-VK] larger textures on disk: %u\n", (unsigned)s_upscaled);
+        xbox_HostLog("[NV2A-VK] larger textures on disk: %u\n", (unsigned)s_upscaled);
     for (i = 0; i < LARGER_BUCKETS; i++)
         for (l = s_larger[i]; l; l = l->next)
             if (l->state == LARGER_NOT)         /* its file may be another now */
@@ -6268,69 +6269,69 @@ static void report(void)
     if (!on || ++flips % 60)
         return;
     if (s_upscale) {
-        fprintf(stderr, "[NV2A-VK] larger textures since the start: %u read, %u files no good;"
-                " %u still to come, %u MB on the card\n",
-                s_larger_all.read, s_larger_all.bad, s_larger_all.waiting,
-                (unsigned)(s_larger_all.bytes >> 20));
+        xbox_HostLog("[NV2A-VK] larger textures since the start: %u read, %u files no good;"
+                     " %u still to come, %u MB on the card\n",
+                     s_larger_all.read, s_larger_all.bad, s_larger_all.waiting,
+                     (unsigned)(s_larger_all.bytes >> 20));
     }
-    fprintf(stderr, "[NV2A-VK] refused draws and clears since the start: %u\n",
-            s_stats.refused);
-    fprintf(stderr, "[NV2A-VK] batches not drawn since the start, vertices the card"
-            " cannot transform: %u program writes constants, %u no plan, %u outside"
-            " memory, %u no transform\n",
-            s_stats.dropped_by[NV2A_VK_DROPPED_CONSTANTS],
-            s_stats.dropped_by[NV2A_VK_DROPPED_PLAN],
-            s_stats.dropped_by[NV2A_VK_DROPPED_SPAN],
-            s_stats.dropped_by[NV2A_VK_DROPPED_NONE]);
+    xbox_HostLog("[NV2A-VK] refused draws and clears since the start: %u\n",
+                 s_stats.refused);
+    xbox_HostLog("[NV2A-VK] batches not drawn since the start, vertices the card"
+                 " cannot transform: %u program writes constants, %u no plan, %u outside"
+                 " memory, %u no transform\n",
+                 s_stats.dropped_by[NV2A_VK_DROPPED_CONSTANTS],
+                 s_stats.dropped_by[NV2A_VK_DROPPED_PLAN],
+                 s_stats.dropped_by[NV2A_VK_DROPPED_SPAN],
+                 s_stats.dropped_by[NV2A_VK_DROPPED_NONE]);
     {
         unsigned over = 0, k;
 
         for (k = 0; k < NV2A_VK_BLIT_REASONS; k++)
             over += s_stats.blit_by[k];
-        fprintf(stderr, "[NV2A-VK] 2D copies since the start: %u on the card, %u in guest"
-                " memory (%u of them over drawn surfaces)\n", s_stats.blits_card,
-                s_stats.blits_memory, over);
+        xbox_HostLog("[NV2A-VK] 2D copies since the start: %u on the card, %u in guest"
+                     " memory (%u of them over drawn surfaces)\n", s_stats.blits_card,
+                     s_stats.blits_memory, over);
     }
-    fprintf(stderr, "[NV2A-VK] a frame: %.0f draws (%.0f programs, %.0f specialized),"
-            " %.0f vertices (%.0f KB),"
-            " %.1f flushes, %.1f surfaces"
-            " back (%.1f mid-frame), %.1f up, %.1f sampled (%.1f copies, %.1f rearranged),"
-            " %.1f textures (%.0f KB, %.0f KB hashed), %.1f touched,"
-            " %.1f reports (%.1f early);"
-            " ms: vertex copy %.2f, textures %.2f, gpu wait %.2f"
-            " (%.2f for an earlier frame), copying back %.2f; gpu %.2f\n",
-            (s_stats.draws - was.draws) / n, (s_stats.programs - was.programs) / n,
-            (s_stats.specialized_draws - was.specialized_draws) / n,
-            (s_stats.vertices - was.vertices) / n,
-            (double)(s_stats.vertex_bytes - was.vertex_bytes) / n / 1024.0,
-            (s_stats.flushes - was.flushes) / n, (s_stats.readbacks - was.readbacks) / n,
-            (s_stats.mid_frame - was.mid_frame) / n,
-            (s_stats.surface_uploads - was.surface_uploads) / n,
-            (s_stats.sampled - was.sampled) / n, (s_stats.card_copies - was.card_copies) / n,
-            (s_stats.rearranged - was.rearranged) / n,
-            (s_stats.texture_uploads - was.texture_uploads) / n,
-            (double)(s_stats.texture_bytes - was.texture_bytes) / n / 1024.0,
-            (double)(s_stats.hashed_bytes - was.hashed_bytes) / n / 1024.0,
-            (s_stats.touches - was.touches) / n,
-            (s_stats.reports - was.reports) / n, (s_stats.early - was.early) / n,
-            (s_stats.vertex_ms - was.vertex_ms) / n,
-            (s_stats.texture_ms - was.texture_ms) / n, (s_stats.wait_ms - was.wait_ms) / n,
-            (s_stats.frame_wait_ms - was.frame_wait_ms) / n,
-            (s_stats.readback_ms - was.readback_ms) / n, (s_stats.gpu_ms - was.gpu_ms) / n);
+    xbox_HostLog("[NV2A-VK] a frame: %.0f draws (%.0f programs, %.0f specialized),"
+                 " %.0f vertices (%.0f KB),"
+                 " %.1f flushes, %.1f surfaces"
+                 " back (%.1f mid-frame), %.1f up, %.1f sampled (%.1f copies, %.1f rearranged),"
+                 " %.1f textures (%.0f KB, %.0f KB hashed), %.1f touched,"
+                 " %.1f reports (%.1f early);"
+                 " ms: vertex copy %.2f, textures %.2f, gpu wait %.2f"
+                 " (%.2f for an earlier frame), copying back %.2f; gpu %.2f\n",
+                 (s_stats.draws - was.draws) / n, (s_stats.programs - was.programs) / n,
+                 (s_stats.specialized_draws - was.specialized_draws) / n,
+                 (s_stats.vertices - was.vertices) / n,
+                 (double)(s_stats.vertex_bytes - was.vertex_bytes) / n / 1024.0,
+                 (s_stats.flushes - was.flushes) / n, (s_stats.readbacks - was.readbacks) / n,
+                 (s_stats.mid_frame - was.mid_frame) / n,
+                 (s_stats.surface_uploads - was.surface_uploads) / n,
+                 (s_stats.sampled - was.sampled) / n, (s_stats.card_copies - was.card_copies) / n,
+                 (s_stats.rearranged - was.rearranged) / n,
+                 (s_stats.texture_uploads - was.texture_uploads) / n,
+                 (double)(s_stats.texture_bytes - was.texture_bytes) / n / 1024.0,
+                 (double)(s_stats.hashed_bytes - was.hashed_bytes) / n / 1024.0,
+                 (s_stats.touches - was.touches) / n,
+                 (s_stats.reports - was.reports) / n, (s_stats.early - was.early) / n,
+                 (s_stats.vertex_ms - was.vertex_ms) / n,
+                 (s_stats.texture_ms - was.texture_ms) / n, (s_stats.wait_ms - was.wait_ms) / n,
+                 (s_stats.frame_wait_ms - was.frame_wait_ms) / n,
+                 (s_stats.readback_ms - was.readback_ms) / n, (s_stats.gpu_ms - was.gpu_ms) / n);
     {
         static const char *const names[NV2A_VK_SLOW_KINDS] = { "lock", "submit", "wait", "pipeline" };
         int k;
 
-        fprintf(stderr, "[NV2A-VK] slow calls a frame (count, ms, kickoff pending after):");
+        xbox_HostLog("[NV2A-VK] slow calls a frame (count, ms, kickoff pending after):");
         for (k = 0; k < NV2A_VK_SLOW_KINDS; k++)
-            fprintf(stderr, " %s %.1f %.2f %.1f%s", names[k], (s_stats.slow[k] - was.slow[k]) / n,
-                    (s_stats.slow_ms[k] - was.slow_ms[k]) / n,
-                    (s_stats.slow_kicked[k] - was.slow_kicked[k]) / n,
-                    k + 1 < NV2A_VK_SLOW_KINDS ? "," : "");
-        fprintf(stderr, "; rhythm %.1f by age, %.1f by draws, capped in %.0f%% of frames\n",
-                (s_stats.rhythm_age - was.rhythm_age) / n,
-                (s_stats.rhythm_draws - was.rhythm_draws) / n,
-                100.0 * (s_stats.rhythm_capped - was.rhythm_capped) / n);
+            xbox_HostLog(" %s %.1f %.2f %.1f%s", names[k], (s_stats.slow[k] - was.slow[k]) / n,
+                         (s_stats.slow_ms[k] - was.slow_ms[k]) / n,
+                         (s_stats.slow_kicked[k] - was.slow_kicked[k]) / n,
+                         k + 1 < NV2A_VK_SLOW_KINDS ? "," : "");
+        xbox_HostLog("; rhythm %.1f by age, %.1f by draws, capped in %.0f%% of frames\n",
+                     (s_stats.rhythm_age - was.rhythm_age) / n,
+                     (s_stats.rhythm_draws - was.rhythm_draws) / n,
+                     100.0 * (s_stats.rhythm_capped - was.rhythm_capped) / n);
     }
     was = s_stats;
 }
@@ -6669,10 +6670,10 @@ static void touch_list(const GuestTouch *t)
     seen[n].h = s->h;
     seen[n++].write = t->write;
     guest_guard_name(t->code, name, sizeof name);
-    fprintf(stderr, "[NV2A-VK] the title %s 0x%08X, %s the surface 0x%08X (%ux%u, %u bytes a"
-            " pixel%s): %s\n", t->write ? "writes" : "reads", t->va,
-            overlaps(s, t->va, t->bytes) ? "in" : "beside", s->va, s->w, s->h, s->bpp,
-            s->dirty ? "" : ", not drawn since", name);
+    xbox_HostLog("[NV2A-VK] the title %s 0x%08X, %s the surface 0x%08X (%ux%u, %u bytes a"
+                 " pixel%s): %s\n", t->write ? "writes" : "reads", t->va,
+                 overlaps(s, t->va, t->bytes) ? "in" : "beside", s->va, s->w, s->h, s->bpp,
+                 s->dirty ? "" : ", not drawn since", name);
 }
 
 static void touched(const GuestTouch *t)
@@ -6701,7 +6702,7 @@ static void mode_settle(void)
     if (g.copyback == NV2A_VK_COPYBACK_TOUCH && !g.window) {
         g.window = guest_guard_start(vk_touched);
         if (!g.window) {
-            fprintf(stderr, "[NV2A-VK] pages cannot be guarded here: copy-back always\n");
+            xbox_HostLog("[NV2A-VK] pages cannot be guarded here: copy-back always\n");
             g.copyback = NV2A_VK_COPYBACK_ALWAYS;
         }
     }
@@ -6840,13 +6841,13 @@ static void blit_through_memory(const Nv2aBlit *b, unsigned why, const Surface *
     if (said & 1u << why)
         return;
     said |= 1u << why;
-    fprintf(stderr, "[NV2A-VK] 2D copy through guest memory: %s (%08X pitch %u, %u bytes"
-            " x %u rows, to %08X pitch %u", nv2a_vk_blit_name(why), b->src, b->spitch,
-            b->row, b->h, b->dst, b->dpitch);
+    xbox_HostLog("[NV2A-VK] 2D copy through guest memory: %s (%08X pitch %u, %u bytes"
+                 " x %u rows, to %08X pitch %u", nv2a_vk_blit_name(why), b->src, b->spitch,
+                 b->row, b->h, b->dst, b->dpitch);
     if (s)
-        fprintf(stderr, "; newest surface over the source %08X %ux%u pitch %u, %u bytes%s",
-                s->va, s->w, s->h, s->pitch, s->bpp, s->swizzled ? ", swizzled" : "");
-    fprintf(stderr, ")\n");
+        xbox_HostLog("; newest surface over the source %08X %ux%u pitch %u, %u bytes%s",
+                     s->va, s->w, s->h, s->pitch, s->bpp, s->swizzled ? ", swizzled" : "");
+    xbox_HostLog(")\n");
 }
 
 /* A depth buffer under [va, va + bytes). */
@@ -6993,9 +6994,9 @@ static void vk_blit(const Nv2aBlit *b)
     done = blit(b);
     leave();
     if (!done && said++ < 4)
-        fprintf(stderr, "[NV2A-VK] 2D copy not done: %u rows of %u bytes, %08X to %08X:"
-                " source outside guest memory or destination not writable\n",
-                b->h, b->row, b->src, b->dst);
+        xbox_HostLog("[NV2A-VK] 2D copy not done: %u rows of %u bytes, %08X to %08X:"
+                     " source outside guest memory or destination not writable\n",
+                     b->h, b->row, b->src, b->dst);
 }
 
 static void vk_report_clear(void)
@@ -7148,7 +7149,7 @@ static int create_instance(void)
         return 1;
     if (!ci.enabledLayerCount)
         return 0;
-    fprintf(stderr, "[NV2A-VK] no validation layer on this host\n");
+    xbox_HostLog("[NV2A-VK] no validation layer on this host\n");
     ci.enabledLayerCount = 0;
     return vkCreateInstance(&ci, NULL, &g.instance) == VK_SUCCESS;
 }
@@ -7770,10 +7771,10 @@ static const char *start(void)
     else if (e && strcmp(e, "touch") == 0)
         g.copyback = NV2A_VK_COPYBACK_TOUCH;
     else if (e)
-        fprintf(stderr, "[NV2A-VK] no copy-back mode %s: always, touch or never\n", e);
+        xbox_HostLog("[NV2A-VK] no copy-back mode %s: always, touch or never\n", e);
     else if (nv2a_capture_on())
         nv2a_vk_capture_copyback(1);
-    fprintf(stderr, "[NV2A-VK] drawing on %s\n", g.props.deviceName);
+    xbox_HostLog("[NV2A-VK] drawing on %s\n", g.props.deviceName);
     return NULL;
 }
 
@@ -7782,7 +7783,7 @@ int nv2a_vk_init(void)
     const char *why = start();
 
     if (why)
-        fprintf(stderr, "[NV2A-VK] not used: %s\n", why);
+        xbox_HostLog("[NV2A-VK] not used: %s\n", why);
     return !why;
 }
 
@@ -7807,6 +7808,7 @@ void nv2a_vk_init_from_env(void)
         return;
     why = nv2a_vk_present_possible() ? start() : "no window output on this host";
     if (why) {
+        xbox_HostLogFlush();
         fprintf(stderr, "[NV2A-VK] RECOMP_NV2A_VK asks for Vulkan, which cannot start"
                 " (%s): ending." NV2A_OR_THE_CPU "\n", why);
         fflush(stdout);

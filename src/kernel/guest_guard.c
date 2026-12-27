@@ -1,5 +1,6 @@
 /* Page protection over the contiguous window (guest_guard.h). */
 #include "guest_guard.h"
+#include "../platform/host_log.h"
 
 #if defined(_WIN32)
 #include <stdio.h>
@@ -92,7 +93,7 @@ static void serve(const GuestTouch *t)
         return;
     if ((!s_serve(t) || !allowed(t)) && !said) {
         said = 1;
-        fprintf(stderr, "[GUARD] guest 0x%08X opened without its pixels\n", t->va);
+        xbox_HostLog("[GUARD] guest 0x%08X opened without its pixels\n", t->va);
     }
     if (!allowed(t))
         guest_guard_set(t->va, t->bytes, most(t->write));
@@ -144,8 +145,8 @@ static void ask(const GuestTouch *t)
         if (InterlockedCompareExchange(&s->state, LEFT, POSTED) == POSTED) {
             /* Going on with old pixels beats not going on. */
             if (!InterlockedExchange(&s_gave_up, 1))
-                fprintf(stderr, "[GUARD] guest 0x%08X: no answer in %u ms, all opened\n",
-                        t->va, PATIENCE);
+                xbox_HostLog("[GUARD] guest 0x%08X: no answer in %u ms, all opened\n",
+                             t->va, PATIENCE);
             protect(0, PAGES, GUEST_OPEN);
             memset((void *)s_level, GUEST_OPEN, sizeof s_level);
             return;

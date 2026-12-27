@@ -11,6 +11,7 @@
 #include "nv2a_vk_settings.h"
 #include "nv2a_capture.h"
 #include "nv2a_backend_services.h"
+#include "platform/host_log.h"
 #include "platform/xr_settings.h"
 #if defined(_WIN32) && defined(XBOXRECOMP_IMGUI)
 #include "nv2a_vk_panel.h"
@@ -360,9 +361,9 @@ static int env_value(int which)
         if (strcmp(e, k[which].values[v]) == 0)
             return v;
     if (!InterlockedExchange(&said[which], 1)) {
-        fprintf(stderr, "[NV2A-VK] %s=%s ignored: it takes", k[which].env, e);
+        xbox_HostLog("[NV2A-VK] %s=%s ignored: it takes", k[which].env, e);
         for (v = 0; k[which].values[v]; v++)
-            fprintf(stderr, " %s", k[which].values[v]);
+            xbox_HostLog(" %s", k[which].values[v]);
         fputc('\n', stderr);
     }
     return -1;

@@ -25,6 +25,7 @@
 #include "nv2a_vk_smooth.h"
 #include "nv2a_vk_tex.h"
 #include "../../tools/texture_upscale/set.h"
+#include "platform/host_log.h"
 #include "platform/recomp_exit_hook.h"
 #include "../d3d/d3d8_swizzle.h"
 #if defined(_WIN32)
@@ -5827,7 +5828,7 @@ static void test_refused(void)
     int saved;
 
     mark();
-    fflush(stderr);
+    xbox_HostLogFlush();
     f = fopen(path, "w");
     CHECK(f != NULL);
     if (!f)
@@ -5843,7 +5844,7 @@ static void test_refused(void)
     quad(0, 0, 16, 16, 0, 1, 1);
     quad(0, 0, 8, 8, 0, 1, 1);
     clear(0xFF00FF00u);
-    fflush(stderr);
+    xbox_HostLogFlush();
 #if defined(_WIN32)
     _dup2(saved, 2);
     _close(saved);

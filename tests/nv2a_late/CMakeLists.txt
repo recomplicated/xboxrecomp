@@ -3,7 +3,7 @@ project(nv2a_late_test C)
 # The time is the test's, and so are the looks and the writing: no threads.
 set(CMAKE_C_STANDARD 11)
 add_executable(nv2a-late-test nv2a_late_test.c ../../src/kernel/nv2a_late.c
-    ../../src/kernel/nv2a_perf.c)
+    ../../src/kernel/nv2a_perf.c ../../src/platform/host_log.c)
 target_include_directories(nv2a-late-test PRIVATE ../../src/kernel ../../src)
 target_compile_definitions(nv2a-late-test PRIVATE NV2A_PERF_NO_SAMPLER NV2A_LATE_NO_WRITER)
 if(MSVC)

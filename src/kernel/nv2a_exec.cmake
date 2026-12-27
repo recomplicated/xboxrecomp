@@ -7,6 +7,9 @@ set(NV2A_EXEC_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/nv2a_combiner.c
     ${CMAKE_CURRENT_LIST_DIR}/nv2a_perf.c
     ${CMAKE_CURRENT_LIST_DIR}/nv2a_late.c)
+if(NOT TARGET host_log)             # else the platform library has it
+    list(APPEND NV2A_EXEC_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../platform/host_log.c)
+endif()
 
 # The software back end is in the build while its file is there. Delete the
 # file and the rest builds and runs, on Vulkan only. NV2A_SOFT is empty then:

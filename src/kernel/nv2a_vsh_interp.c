@@ -28,6 +28,7 @@
  * the runtime's screen-space epilogue (RCC of R12.w, then a MAD into oPos).
  */
 #include "nv2a_vsh_interp.h"
+#include "../platform/host_log.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -92,7 +93,7 @@ void nv2a_vsh_set_constant_load(uint32_t index)
     s_const_load = index;
     s_const_word = 0;
     if (vsh_dump_enabled())
-        fprintf(stderr, "  [VSH] constant load -> c[%u]\n", index);
+        xbox_HostLog("  [VSH] constant load -> c[%u]\n", index);
 }
 
 void nv2a_vsh_constant_word(uint32_t word)
@@ -103,16 +104,16 @@ void nv2a_vsh_constant_word(uint32_t word)
     else if (vsh_dump_enabled()) {
         static int warned;
         if (warned++ < 8)
-            fprintf(stderr, "  [VSH] constant write DROPPED (c[%u] >= %u)\n",
-                    s_const_load, NV2A_VSH_CONSTANTS);
+            xbox_HostLog("  [VSH] constant write DROPPED (c[%u] >= %u)\n",
+                         s_const_load, NV2A_VSH_CONSTANTS);
     }
     if (vsh_dump_enabled() && s_const_word == 3 && s_const_load >= 64) {
         static int shown;
         if (shown++ < 96)
-            fprintf(stderr, "  [VSH] c[%u] = %.6g %.6g %.6g %.6g\n",
-                    s_const_load, s_const[s_const_load][0],
-                    s_const[s_const_load][1], s_const[s_const_load][2],
-                    s_const[s_const_load][3]);
+            xbox_HostLog("  [VSH] c[%u] = %.6g %.6g %.6g %.6g\n",
+                         s_const_load, s_const[s_const_load][0],
+                         s_const[s_const_load][1], s_const[s_const_load][2],
+                         s_const[s_const_load][3]);
     }
     if (++s_const_word == 4) {
         s_const_word = 0;
@@ -179,25 +180,24 @@ static void dis_src(char *b, size_t n, const uint32_t *ins, int which)
 static void dump_program(uint32_t start)
 {
     uint32_t s;
-    fprintf(stderr, "  [VSH] program at slot %u:\n", start);
+    xbox_HostLog("  [VSH] program at slot %u:\n", start);
     for (s = start; s < NV2A_VSH_SLOTS; s++) {
         const uint32_t *ins = s_program[s];
         char a[40], bb[40], c[40];
         dis_src(a, sizeof a, ins, 0);
         dis_src(bb, sizeof bb, ins, 1);
         dis_src(c, sizeof c, ins, 2);
-        fprintf(stderr, "  [VSH] %3u %-4s %-4s A=%s B=%s C=%s  R%u mac%X ilu%X"
-                " out%s%u m%X%s%s\n", s,
-                k_mac[field(ins, 1, 21, 4)], k_ilu[field(ins, 1, 25, 3)],
-                a, bb, c, field(ins, 3, 20, 4), field(ins, 3, 24, 4),
-                field(ins, 3, 16, 4), field(ins, 3, 11, 1) ? "o" : "c",
-                field(ins, 3, 3, 8), field(ins, 3, 12, 4),
-                field(ins, 3, 2, 1) ? " ilu" : " mac",
-                field(ins, 3, 0, 1) ? " FINAL" : "");
+        xbox_HostLog("  [VSH] %3u %-4s %-4s A=%s B=%s C=%s  R%u mac%X ilu%X"
+                     " out%s%u m%X%s%s\n", s,
+                     k_mac[field(ins, 1, 21, 4)], k_ilu[field(ins, 1, 25, 3)],
+                     a, bb, c, field(ins, 3, 20, 4), field(ins, 3, 24, 4),
+                     field(ins, 3, 16, 4), field(ins, 3, 11, 1) ? "o" : "c",
+                     field(ins, 3, 3, 8), field(ins, 3, 12, 4),
+                     field(ins, 3, 2, 1) ? " ilu" : " mac",
+                     field(ins, 3, 0, 1) ? " FINAL" : "");
         if (field(ins, 3, 0, 1))
             break;
     }
-    fflush(stderr);
 }
 
 const float *nv2a_vsh_constant(uint32_t index)
@@ -642,16 +642,16 @@ int nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out)
 
         if (r1 != r2 || (r1 && memcmp(&ref, out, sizeof ref) != 0)) {
             if (told++ < 16)
-                fprintf(stderr, "[VSH-CHECK] decoded run differs (fields %d,"
-                        " decoded %d): pos %g %g %g %g vs %g %g %g %g\n",
-                        r1, r2, ref.pos[0], ref.pos[1], ref.pos[2], ref.pos[3],
-                        out->pos[0], out->pos[1], out->pos[2], out->pos[3]);
+                xbox_HostLog("[VSH-CHECK] decoded run differs (fields %d,"
+                             " decoded %d): pos %g %g %g %g vs %g %g %g %g\n",
+                             r1, r2, ref.pos[0], ref.pos[1], ref.pos[2], ref.pos[3],
+                             out->pos[0], out->pos[1], out->pos[2], out->pos[3]);
             *out = ref;
             return r1;
         }
         ++checked;
         if ((checked & (checked - 1)) == 0 && checked >= 1024)
-            fprintf(stderr, "[VSH-CHECK] %llu runs identical\n", checked);
+            xbox_HostLog("[VSH-CHECK] %llu runs identical\n", checked);
         return r2;
     }
     return vsh_run_fields(in, out);

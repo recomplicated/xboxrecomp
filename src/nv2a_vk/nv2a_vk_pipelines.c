@@ -7,6 +7,7 @@
 
 #include "nv2a_backend_services.h"
 #include "nv2a_vk_pipeline_cache.h"
+#include "platform/host_log.h"
 #include "platform/recomp_exit_hook.h"
 #include "nv2a_vk_pipelines.h"
 #include "nv2a_vk_progress.h"
@@ -68,7 +69,7 @@ static double now_ms(void) { return (double)xbox_HostNowNs() / 1e6; }
 static void say_once(int *said, const char *what, uint32_t value)
 {
     if (!*said)
-        fprintf(stderr, "[NV2A-VK] %s (0x%X)\n", what, value);
+        xbox_HostLog("[NV2A-VK] %s (0x%X)\n", what, value);
     *said = 1;
 }
 
@@ -230,7 +231,7 @@ static VkShaderModule cut_down(const Nv2aVkCode *from, const uint32_t *constants
         free(words);
     }
     if (!made && !InterlockedExchange(&said, 1))
-        fprintf(stderr, "[NV2A-VK] a shader could not be made smaller: compiled as it is\n");
+        xbox_HostLog("[NV2A-VK] a shader could not be made smaller: compiled as it is\n");
     return made;
 }
 
@@ -411,8 +412,8 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part)
         if (small[i])
             vkDestroyShaderModule(s_card.dev, small[i], NULL);
     if (s_card.log_slow && now_ms() - from >= 100.0)
-        fprintf(stderr, "[NV2A-VK] a slow pipeline: %012llX%s, part %d, %.0f ms\n",
-                (unsigned long long)k, words ? " of a state's own" : "", part, now_ms() - from);
+        xbox_HostLog("[NV2A-VK] a slow pipeline: %012llX%s, part %d, %.0f ms\n",
+                     (unsigned long long)k, words ? " of a state's own" : "", part, now_ms() - from);
     return made == VK_SUCCESS ? out : VK_NULL_HANDLE;
 }
 
@@ -523,7 +524,7 @@ void nv2a_vk_pipeline_cache_flush(void)
             && nv2a_vk_pipeline_cache_write(nv2a_vk_pipeline_cache_path(), data, n);
         free(data);
         if (!ok)
-            fprintf(stderr, "[NV2A-VK] cannot save %s\n", nv2a_vk_pipeline_cache_path());
+            xbox_HostLog("[NV2A-VK] cannot save %s\n", nv2a_vk_pipeline_cache_path());
     }
     ReleaseSRWLockExclusive(&saving);
 }
@@ -874,8 +875,8 @@ static void waited(const Nv2aVkPipeline *p, double ms)
     if (!shaders)
         s_card.stats->waits_unlike++;
     if (!like || ms >= WAITED_MS)
-        fprintf(stderr, "[NV2A-VK] the title waited %.0f ms for general pipeline %012llX%s\n",
-                ms, (unsigned long long)p->key, like ? "" : ", and none like it was ahead");
+        xbox_HostLog("[NV2A-VK] the title waited %.0f ms for general pipeline %012llX%s\n",
+                     ms, (unsigned long long)p->key, like ? "" : ", and none like it was ahead");
 }
 
 static VkPipeline at_once(Nv2aVkPipeline *p)
@@ -902,8 +903,8 @@ static void drawn_with(uint64_t k)
     Nv2aVkPipeline *p = s_card.log_slow ? find(k, NULL) : NULL;
 
     if (p && !p->drawn)
-        fprintf(stderr, "[NV2A-VK] drawn with: %012llX%s\n", (unsigned long long)p->key,
-                p->batch ? "" : ", not on the list");
+        xbox_HostLog("[NV2A-VK] drawn with: %012llX%s\n", (unsigned long long)p->key,
+                     p->batch ? "" : ", not on the list");
     if (p)
         p->drawn = 1;
 }
@@ -1120,6 +1121,7 @@ int nv2a_vk_pipelines_ahead(const Nv2aVkQuality *q)
     all = nv2a_vk_progress(&s.batch_done, s.batch_count, s_card.props->deviceName);
     threads_allow(threads_behind());
     took = GetTickCount64() - from;
+    xbox_HostLogFlush();
     fprintf(stderr, "[NV2A-VK] %ld of %ld general pipelines ready before the start, %llu ms%s\n",
             (long)s.batch_done, (long)s.batch_count, (unsigned long long)took,
             all ? "" : ": the window was closed, ending");
@@ -1205,9 +1207,9 @@ void nv2a_vk_quality_follow(const Nv2aVkQuality *want, Nv2aVkQuality *drawn)
         return;
     *drawn = *want;
     s_next.on = 0;
-    fprintf(stderr, "[NV2A-VK] %u samples%s%s from here on: shaders compiled%s\n",
-            want->samples, want->each ? ", each shaded" : "",
-            want->exact ? ", exact depth" : "", late ? ", but for some of the scene's" : "");
+    xbox_HostLog("[NV2A-VK] %u samples%s%s from here on: shaders compiled%s\n",
+                 want->samples, want->each ? ", each shaded" : "",
+                 want->exact ? ", exact depth" : "", late ? ", but for some of the scene's" : "");
 }
 
 /* ---- for others ------------------------------------------------------------- */
@@ -1267,5 +1269,5 @@ void nv2a_vk_shader_compile_named(const char *e)
             nv2a_vk_shader_compile((Nv2aVkShaderCompile)i);
             return;
         }
-    fprintf(stderr, "[NV2A-VK] no shader compile %s: off, async or sync\n", e);
+    xbox_HostLog("[NV2A-VK] no shader compile %s: off, async or sync\n", e);
 }

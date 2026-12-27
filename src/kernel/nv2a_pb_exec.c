@@ -28,6 +28,7 @@
 #include "nv2a_perf.h"
 #include "nv2a_late.h"
 #include "platform/host_time.h"   /* xbox_HostNowNs */
+#include "platform/host_log.h"
 /* The swizzle decoder the D3D8 layer already uses -- one implementation of
  * Morton order, not a second one that can disagree with it. */
 #include "../d3d/d3d8_swizzle.h"
@@ -124,15 +125,13 @@ int nv2a_surface_write_refused(uint32_t base, uint32_t bytes, const char *what)
         return 0;
     if (!said) {
         said = 1;
-        fprintf(stderr,
-                "  [GPU] REFUSING to %s surface 0x%08X..0x%08X: that overlaps "
-                "the loaded image (0x%08X..0x%08X), a thread stack, or is "
-                "outside guest memory.\n"
-                "  [GPU]   SET_SURFACE_COLOR_OFFSET is a DMA-object offset, not "
-                "a guest VA, and this executor treats it as one. Writing here "
-                "would destroy the title's own code and globals.\n",
-                what, base, base + bytes, g_xbox_image_lo, g_xbox_image_hi);
-        fflush(stderr);
+        xbox_HostLog("  [GPU] REFUSING to %s surface 0x%08X..0x%08X: that overlaps "
+                     "the loaded image (0x%08X..0x%08X), a thread stack, or is "
+                     "outside guest memory.\n"
+                     "  [GPU]   SET_SURFACE_COLOR_OFFSET is a DMA-object offset, not "
+                     "a guest VA, and this executor treats it as one. Writing here "
+                     "would destroy the title's own code and globals.\n",
+                     what, base, base + bytes, g_xbox_image_lo, g_xbox_image_hi);
     }
     return 1;
 }
@@ -275,9 +274,9 @@ static void batch_cut_report(void)
     if (said >= 8)
         return;
     said++;
-    fprintf(stderr, "[GPU] batch cut at the executor's limit: primitive %u, "
-            "%u indices, %u inline dwords, %u immediate vertices%c",
-            g_gpu.prim, g_gpu.idx_count, g_gpu.inline_count, g_gpu.imm_count, 10);
+    xbox_HostLog("[GPU] batch cut at the executor's limit: primitive %u, "
+                 "%u indices, %u inline dwords, %u immediate vertices%c",
+                 g_gpu.prim, g_gpu.idx_count, g_gpu.inline_count, g_gpu.imm_count, 10);
 }
 
 /* Slot + 1 of each method in s_unhandled: this runs for every method the
@@ -422,7 +421,7 @@ static void none_said(void)
     static int said;
 
     if (!said++)
-        fprintf(stderr, "[PB] no back end is registered: nothing is drawn\n");
+        xbox_HostLog("[PB] no back end is registered: nothing is drawn\n");
 }
 
 static void none_draw(const Nv2aRawBatch *b) { (void)b; none_said(); }
@@ -516,8 +515,8 @@ void nv2a_dump_surface_bmp(void)
     }
     fclose(f);
     if (seq == 1)
-        fprintf(stderr, "  [GPU] framebuffer dump: %s (%ux%u from 0x%08X %ubpp)\n",
-                path, w, h, g_gpu.color_offset, bpp);
+        xbox_HostLog("  [GPU] framebuffer dump: %s (%ux%u from 0x%08X %ubpp)\n",
+                     path, w, h, g_gpu.color_offset, bpp);
 }
 
 /* The surface rectangle in real pixels.
@@ -738,7 +737,7 @@ static void clear_done(uint32_t flags)
      * summary says drawing stopped; only a marker next to the surrounding
      * activity says what the title was doing when it stopped. */
     if ((g_gpu.clears % 100) == 0)
-        fprintf(stderr, "  [GPU] clear #%u\n", g_gpu.clears);
+        xbox_HostLog("  [GPU] clear #%u\n", g_gpu.clears);
     if (!(flags & NV097_CLEAR_COLOR_MASK) || !g_gpu.color_offset
             || !g_gpu.pitch || !g_gpu.clip_h || !nv2a_surface_bpp())
         return;
@@ -753,9 +752,9 @@ static void clear_done(uint32_t flags)
             if (seen[i] == g_gpu.clear_color) break;
         if (i == n && n < 8) {
             seen[n++] = g_gpu.clear_color;
-            fprintf(stderr, "  [GPU] clear colour 0x%08X -> surface 0x%08X"
-                            " (%ubpp)\n",
-                    g_gpu.clear_color, g_gpu.color_offset, nv2a_surface_bpp());
+            xbox_HostLog("  [GPU] clear colour 0x%08X -> surface 0x%08X"
+                         " (%ubpp)\n",
+                         g_gpu.clear_color, g_gpu.color_offset, nv2a_surface_bpp());
         }
     }
     /* A colour clear makes this the drawn surface: a frame that only clears
@@ -897,7 +896,7 @@ static void frame_trace_flip(void)
     }
     if (g_ftrace == 2) {
         g_ftrace = 3;
-        fprintf(stderr, "[FTRACE] end of frame\n");
+        xbox_HostLog("[FTRACE] end of frame\n");
         return;
     }
     if (g_ftrace == 0) {
@@ -906,7 +905,7 @@ static void frame_trace_flip(void)
             return;
         fclose(f);
         g_ftrace = 2;
-        fprintf(stderr, "[FTRACE] frame begins (flip %u)\n", g_gpu.flips);
+        xbox_HostLog("[FTRACE] frame begins (flip %u)\n", g_gpu.flips);
     }
 }
 
@@ -960,43 +959,43 @@ static void draw_primitive(void)
         uint64_t p0 = g_gpu.pixels;
         raster_batch();
         if (g_ftrace == 2) {
-            fprintf(stderr, "[FTRACE] %s prim %u n %u surf %08X %ux%u+%u+%u"
-                    " pitch %u | tex %s %08X %ux%u fmt %02X | blend %u %X/%X"
-                    " eq %X | z test %u func %X mask %u | tris %u px %llu\n",
-                    (g_gpu.xf_mode & 3) == 2 ? "PRG" : "FIX", g_gpu.prim,
-                    g_gpu.idx_count, g_gpu.color_offset, g_gpu.clip_w,
-                    g_gpu.clip_h, g_gpu.clip_x, g_gpu.clip_y, g_gpu.pitch,
-                    g_gpu.texs[0].valid ? "on" : "off", g_gpu.texs[0].offset,
-                    g_gpu.texs[0].width, g_gpu.texs[0].height, g_gpu.texs[0].color,
-                    g_gpu.blend_enable, g_gpu.blend_sfactor,
-                    g_gpu.blend_dfactor, g_gpu.blend_equation,
-                    g_gpu.depth_test, g_gpu.depth_func, g_gpu.depth_mask,
-                    g_gpu.tris_drawn - t0,
-                    (unsigned long long)(g_gpu.pixels - p0));
+            xbox_HostLog("[FTRACE] %s prim %u n %u surf %08X %ux%u+%u+%u"
+                         " pitch %u | tex %s %08X %ux%u fmt %02X | blend %u %X/%X"
+                         " eq %X | z test %u func %X mask %u | tris %u px %llu\n",
+                         (g_gpu.xf_mode & 3) == 2 ? "PRG" : "FIX", g_gpu.prim,
+                         g_gpu.idx_count, g_gpu.color_offset, g_gpu.clip_w,
+                         g_gpu.clip_h, g_gpu.clip_x, g_gpu.clip_y, g_gpu.pitch,
+                         g_gpu.texs[0].valid ? "on" : "off", g_gpu.texs[0].offset,
+                         g_gpu.texs[0].width, g_gpu.texs[0].height, g_gpu.texs[0].color,
+                         g_gpu.blend_enable, g_gpu.blend_sfactor,
+                         g_gpu.blend_dfactor, g_gpu.blend_equation,
+                         g_gpu.depth_test, g_gpu.depth_func, g_gpu.depth_mask,
+                         g_gpu.tris_drawn - t0,
+                         (unsigned long long)(g_gpu.pixels - p0));
             if (g_gpu.rc_seen) {
                 int st;
-                fprintf(stderr, "[FTRACE]     rc stages %u ctl %08X prog %05X fin %08X %08X",
-                        g_gpu.rc.control & 0xFF, g_gpu.rc.control,
-                        g_gpu.rc.stage_program, g_gpu.rc.final0, g_gpu.rc.final1);
+                xbox_HostLog("[FTRACE]     rc stages %u ctl %08X prog %05X fin %08X %08X",
+                             g_gpu.rc.control & 0xFF, g_gpu.rc.control,
+                             g_gpu.rc.stage_program, g_gpu.rc.final0, g_gpu.rc.final1);
                 for (st = 0; st < 4; st++)
                     if ((g_gpu.rc.stage_program >> (st * 5)) & 0x1F)
-                        fprintf(stderr, " | t%d %08X %ux%u fmt %02X%s", st,
-                                g_gpu.texs[st].offset, g_gpu.texs[st].width,
-                                g_gpu.texs[st].height, g_gpu.texs[st].color,
-                                g_gpu.texs[st].valid ? "" : " (invalid)");
+                        xbox_HostLog(" | t%d %08X %ux%u fmt %02X%s", st,
+                                     g_gpu.texs[st].offset, g_gpu.texs[st].width,
+                                     g_gpu.texs[st].height, g_gpu.texs[st].color,
+                                     g_gpu.texs[st].valid ? "" : " (invalid)");
                 fputc(10, stderr);
                 for (st = 0; st < (int)(g_gpu.rc.control & 0xFF) && st < 8; st++)
-                    fprintf(stderr, "[FTRACE]       s%d icw %08X %08X ocw %08X %08X c %08X %08X%c",
-                            st, g_gpu.rc.color_icw[st], g_gpu.rc.alpha_icw[st],
-                            g_gpu.rc.color_ocw[st], g_gpu.rc.alpha_ocw[st],
-                            g_gpu.rc.factor0[st], g_gpu.rc.factor1[st], 10);
+                    xbox_HostLog("[FTRACE]       s%d icw %08X %08X ocw %08X %08X c %08X %08X%c",
+                                 st, g_gpu.rc.color_icw[st], g_gpu.rc.alpha_icw[st],
+                                 g_gpu.rc.color_ocw[st], g_gpu.rc.alpha_ocw[st],
+                                 g_gpu.rc.factor0[st], g_gpu.rc.factor1[st], 10);
             }
             if ((g_gpu.xf_mode & 3) == 2) {
                 uint32_t r;
                 for (r = 112; r < 116; r++) {
                     const float *c = nv2a_vsh_constant(r);
-                    fprintf(stderr, "[FTRACE]     c[%u] %g %g %g %g%c", r,
-                            c[0], c[1], c[2], c[3], 10);
+                    xbox_HostLog("[FTRACE]     c[%u] %g %g %g %g%c", r,
+                                 c[0], c[1], c[2], c[3], 10);
                 }
             }
         }
@@ -1005,47 +1004,47 @@ static void draw_primitive(void)
     if (exec_verbose()) {
         static int shown;
         if (shown++ < 6) {
-            fprintf(stderr, "  [GPU] prim %u, %u indices, pos attr:"
-                            " off 0x%08X type %u size %u stride %u\n",
-                    g_gpu.prim, g_gpu.idx_count, g_gpu.attr[0].offset,
-                    g_gpu.attr[0].type, g_gpu.attr[0].size, g_gpu.attr[0].stride);
+            xbox_HostLog("  [GPU] prim %u, %u indices, pos attr:"
+                         " off 0x%08X type %u size %u stride %u\n",
+                         g_gpu.prim, g_gpu.idx_count, g_gpu.attr[0].offset,
+                         g_gpu.attr[0].type, g_gpu.attr[0].size, g_gpu.attr[0].stride);
             /* The texture stage, for either kind of batch. This used to print
              * only for inline batches, which meant a title drawing through
              * vertex arrays -- Half-Life 2's menu, for one -- showed no
              * texture state at all, and the reason a quad sampled flat was
              * invisible. */
-            fprintf(stderr, "  [GPU]   tex: off 0x%08X %ux%u pitch %u"
-                            " colour 0x%02X swizzled %d valid %d\n",
-                    g_gpu.texs[0].offset, g_gpu.texs[0].width, g_gpu.texs[0].height,
-                    g_gpu.texs[0].pitch, g_gpu.texs[0].color,
-                    d3d8_format_is_swizzled(g_gpu.texs[0].color), g_gpu.texs[0].valid);
+            xbox_HostLog("  [GPU]   tex: off 0x%08X %ux%u pitch %u"
+                         " colour 0x%02X swizzled %d valid %d\n",
+                         g_gpu.texs[0].offset, g_gpu.texs[0].width, g_gpu.texs[0].height,
+                         g_gpu.texs[0].pitch, g_gpu.texs[0].color,
+                         d3d8_format_is_swizzled(g_gpu.texs[0].color), g_gpu.texs[0].valid);
             {
                 uint32_t k;
                 for (k = 0; k < g_gpu.idx_count && k < 3; k++) {
                     float t[2];
                     if (nv2a_fetch_texcoord(g_gpu.idx[k], t))
-                        fprintf(stderr, "  [GPU]   uv[%u] = %.3f %.3f\n",
-                                k, t[0], t[1]);
+                        xbox_HostLog("  [GPU]   uv[%u] = %.3f %.3f\n",
+                                     k, t[0], t[1]);
                 }
             }
             /* An inline batch has no guest buffer to go and look at -- the
              * vertices are the payload -- so print the payload too. */
             if (g_gpu.inline_active) {
                 uint32_t k;
-                fprintf(stderr, "  [GPU]   inline %u dwords:", g_gpu.inline_count);
+                xbox_HostLog("  [GPU]   inline %u dwords:", g_gpu.inline_count);
                 for (k = 0; k < g_gpu.inline_count && k < 16; k++)
-                    fprintf(stderr, " %08X", g_gpu.inline_buf[k]);
-                fprintf(stderr, "\n");
+                    xbox_HostLog(" %08X", g_gpu.inline_buf[k]);
+                xbox_HostLog("\n");
                 for (k = 0; k < g_gpu.idx_count && k < 4; k++) {
                     float t[2];
                     if (nv2a_fetch_texcoord(g_gpu.idx[k], t))
-                        fprintf(stderr, "  [GPU]   uv[%u] = %.3f %.3f\n",
-                                k, t[0], t[1]);
+                        xbox_HostLog("  [GPU]   uv[%u] = %.3f %.3f\n",
+                                     k, t[0], t[1]);
                 }
-                fprintf(stderr, "  [GPU]   tex: off 0x%08X %ux%u pitch %u"
-                                " colour 0x%02X valid %d\n",
-                        g_gpu.texs[0].offset, g_gpu.texs[0].width, g_gpu.texs[0].height,
-                        g_gpu.texs[0].pitch, g_gpu.texs[0].color, g_gpu.texs[0].valid);
+                xbox_HostLog("  [GPU]   tex: off 0x%08X %ux%u pitch %u"
+                             " colour 0x%02X valid %d\n",
+                             g_gpu.texs[0].offset, g_gpu.texs[0].width, g_gpu.texs[0].height,
+                             g_gpu.texs[0].pitch, g_gpu.texs[0].color, g_gpu.texs[0].valid);
             }
             {
                 /* Every attribute the batch has, not just position. If the
@@ -1060,9 +1059,9 @@ static void draw_primitive(void)
                         continue;
                     for (k = 0; k < 64; k++)
                         if (mem[at->offset + k]) nz++;
-                    fprintf(stderr, "  [GPU]   attr%-2u off 0x%08X type %u"
-                                    " size %u stride %-3u  %u/64 bytes set\n",
-                            a, at->offset, at->type, at->size, at->stride, nz);
+                    xbox_HostLog("  [GPU]   attr%-2u off 0x%08X type %u"
+                                 " size %u stride %-3u  %u/64 bytes set\n",
+                                 a, at->offset, at->type, at->size, at->stride, nz);
                 }
             }
             {
@@ -1071,19 +1070,19 @@ static void draw_primitive(void)
                  * buffer genuinely has not been filled yet. */
                 const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
                 uint32_t k;
-                fprintf(stderr, "  [GPU]   bytes @0x%08X:", g_gpu.attr[0].offset);
+                xbox_HostLog("  [GPU]   bytes @0x%08X:", g_gpu.attr[0].offset);
                 for (k = 0; k < 32; k++)
-                    fprintf(stderr, " %02X", mem[g_gpu.attr[0].offset + k]);
-                fprintf(stderr, "\n");
-                fprintf(stderr, "  [GPU]   indices:");
+                    xbox_HostLog(" %02X", mem[g_gpu.attr[0].offset + k]);
+                xbox_HostLog("\n");
+                xbox_HostLog("  [GPU]   indices:");
                 for (k = 0; k < g_gpu.idx_count && k < 8; k++)
-                    fprintf(stderr, " %u", g_gpu.idx[k]);
-                fprintf(stderr, "\n");
+                    xbox_HostLog(" %u", g_gpu.idx[k]);
+                xbox_HostLog("\n");
             }
             for (i = 0; i < g_gpu.idx_count && i < 3; i++) {
                 if (nv2a_fetch_attr(&g_gpu.attr[0], g_gpu.idx[i], v))
-                    fprintf(stderr, "  [GPU]   v[%u] = %.3f %.3f %.3f %.3f\n",
-                            g_gpu.idx[i], v[0], v[1], v[2], v[3]);
+                    xbox_HostLog("  [GPU]   v[%u] = %.3f %.3f %.3f %.3f\n",
+                                 g_gpu.idx[i], v[0], v[1], v[2], v[3]);
             }
         }
     }
@@ -1555,7 +1554,7 @@ void nv2a_pb_flip_interval_set(unsigned vblanks)
     if (vblanks > 3 || vblanks == s_interval_forced)
         return;
     s_interval_forced = vblanks;
-    fprintf(stderr, "  [GPU] flip interval: %s\n", fps[vblanks]);
+    xbox_HostLog("  [GPU] flip interval: %s\n", fps[vblanks]);
 }
 
 unsigned nv2a_pb_flip_interval(void)
@@ -1577,8 +1576,8 @@ uint32_t nv2a_pb_flip_count(void)
 static void flip_stall_report(void)
 {
     if (s_stall_waits)
-        fprintf(stderr, "[GPU] flip stall: %u waited for the title's flip,"
-                " %.1f ms\n", s_stall_waits, s_stall_ns / 1e6);
+        xbox_HostLog("[GPU] flip stall: %u waited for the title's flip,"
+                     " %.1f ms\n", s_stall_waits, s_stall_ns / 1e6);
     s_stall_waits = 0;
     s_stall_ns = 0;
 }
@@ -1792,10 +1791,10 @@ static void image_blit(uint32_t size)
     if (!s_blit.operation_set
             || s_blit.operation != NV09F_SET_OPERATION_SRCCOPY || !bpp) {
         if (s_blit_skipped++ < 4)
-            fprintf(stderr, "[PB] image blit not modelled: operation %u%s,"
-                    " colour format 0x%X%c", s_blit.operation,
-                    s_blit.operation_set ? "" : " (never set)",
-                    s_blit.format, 10);
+            xbox_HostLog("[PB] image blit not modelled: operation %u%s,"
+                         " colour format 0x%X%c", s_blit.operation,
+                         s_blit.operation_set ? "" : " (never set)",
+                         s_blit.format, 10);
         return;
     }
     row = w * bpp;
@@ -1806,9 +1805,9 @@ static void image_blit(uint32_t size)
     if (!blit_in_object(s_blit.src_dma, s_blit.src_limit, sfirst, sspan)
             || !blit_in_object(s_blit.dst_dma, s_blit.dst_limit, dfirst, dspan)) {
         if (s_blit_skipped++ < 4)
-            fprintf(stderr, "[PB] image blit past its DMA object: %ux%u"
-                    " from 0x%X to 0x%X%c", w, h, s_blit.off_src,
-                    s_blit.off_dst, 10);
+            xbox_HostLog("[PB] image blit past its DMA object: %ux%u"
+                         " from 0x%X to 0x%X%c", w, h, s_blit.off_src,
+                         s_blit.off_dst, 10);
         return;
     }
     /* Surfaces are resolved as the 3D class resolves its colour offset. */
@@ -1954,7 +1953,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             if (x[0] >= '0' && x[0] <= '3' && !x[1])
                 nv2a_pb_flip_interval_set((unsigned)(x[0] - '0'));
             else
-                fprintf(stderr, "  [GPU] RECOMP_FLIP_INTERVAL=%s ignored: 0 to 3\n", x);
+                xbox_HostLog("  [GPU] RECOMP_FLIP_INTERVAL=%s ignored: 0 to 3\n", x);
         }
         g_gpu.aa_sx = g_gpu.aa_sy = 1.0f;
         /* Stencil state as the hardware resets it: GL_ALWAYS, masks 0xFF,
@@ -1992,8 +1991,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         default: break;
         }
         if (slot >= 0 && shown[slot]++ < 4)
-            fprintf(stderr, "  [GPU] subch %u method 0x%04X param 0x%08X\n",
-                    subch, method, param);
+            xbox_HostLog("  [GPU] subch %u method 0x%04X param 0x%08X\n",
+                         subch, method, param);
     }
 
     if (g_ftrace == 2) {
@@ -2004,8 +2003,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             all = getenv("RECOMP_FRAME_TRACE_METHODS") != NULL;
         if (all && !(method >= 0x1800 && method < 0x1A00)
             && !(method >= 0x0B00 && method < 0x0C00))
-            fprintf(stderr, "[FTRACE]   m %u:%04X = %08X%c", subch, method,
-                    param, 10);
+            xbox_HostLog("[FTRACE]   m %u:%04X = %08X%c", subch, method,
+                         param, 10);
     }
     if (subch == 0 && method >= NV_TEX_FIRST && method <= NV_TEX_LAST) {
         tex_stage_method(method, param);
@@ -2034,8 +2033,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         if (!r)
             return;
         if (!said++)
-            fprintf(stderr, "[PB] pattern colour kept in PGRAPH 0x400B10"
-                    " (subchannel %u)%c", subch, 10);
+            xbox_HostLog("[PB] pattern colour kept in PGRAPH 0x400B10"
+                         " (subchannel %u)%c", subch, 10);
         *r = param;
         return;
     }
@@ -2071,7 +2070,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         break;
     case NV097_SET_SURFACE_COLOR_OFFSET:
         if (g_ftrace == 2)
-            fprintf(stderr, "[FTRACE] color offset -> %08X%c", param, 10);
+            xbox_HostLog("[FTRACE] color offset -> %08X%c", param, 10);
         g_gpu.color_offset = param;
         break;
     case NV097_SET_COLOR_CLEAR_VALUE: {
@@ -2152,9 +2151,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         break;
     case NV097_CLEAR_SURFACE:
         if (g_ftrace == 2)
-            fprintf(stderr, "[FTRACE] clear %X surf %08X %ux%u colour %08X%c",
-                    param, g_gpu.color_offset, g_gpu.clip_w, g_gpu.clip_h,
-                    g_gpu.clear_color, 10);
+            xbox_HostLog("[FTRACE] clear %X surf %08X %ux%u colour %08X%c",
+                         param, g_gpu.color_offset, g_gpu.clip_w, g_gpu.clip_h,
+                         g_gpu.clear_color, 10);
         if (s_capture) {
             Nv2aTarget target;
             current_target(&target);
@@ -2273,13 +2272,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 
     case NV097_SET_FLIP_READ:
         if (g_ftrace == 2)
-            fprintf(stderr, "[FTRACE] P_READ %u%c", param, 10);
+            xbox_HostLog("[FTRACE] P_READ %u%c", param, 10);
         xbox_Nv2aFlipMethod(method, param);
         return;
 
     case NV097_SET_FLIP_WRITE:
         if (g_ftrace == 2)
-            fprintf(stderr, "[FTRACE] P_WRITE %u%c", param, 10);
+            xbox_HostLog("[FTRACE] P_WRITE %u%c", param, 10);
         xbox_Nv2aFlipMethod(method, param);
         return;
 
@@ -2297,8 +2296,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         uint64_t stall_ns;
         flip_pick_drawn();
         if (g_ftrace == 2)
-            fprintf(stderr, "[FTRACE] FLIP_STALL presenting %08X (color now %08X)%c",
-                    g_gpu.drawn_offset, g_gpu.color_offset, 10);
+            xbox_HostLog("[FTRACE] FLIP_STALL presenting %08X (color now %08X)%c",
+                         g_gpu.drawn_offset, g_gpu.color_offset, 10);
         flip_hand_over();
         flip_dump();
         g_gpu.drawn_stale = 1;
@@ -2307,8 +2306,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         if (exec_verbose()) {
             static unsigned n;
             if (n++ < 8) {
-                fprintf(stderr, "  [GPU] flip %u\n", g_gpu.flips);
-                fflush(stderr);
+                xbox_HostLog("  [GPU] flip %u\n", g_gpu.flips);
             }
         }
         /* The GPU waits here while the flip indices are equal, until the
@@ -2469,7 +2467,7 @@ static void find_quad_vertices(void)
     const uint32_t *ram = (const uint32_t *)xbox_GetMemoryOffset();
     uint32_t i, hits = 0;
 
-    fprintf(stderr, "[GPU] searching guest RAM for 640.0f/480.0f pairs...\n");
+    xbox_HostLog("[GPU] searching guest RAM for 640.0f/480.0f pairs...\n");
     for (i = 0x1000 / 4; i < (0x04000000u / 4) - 8 && hits < 12; i++) {
         if (ram[i] != W && ram[i] != H)
             continue;
@@ -2486,19 +2484,18 @@ static void find_quad_vertices(void)
                 continue;
         }
         hits++;
-        fprintf(stderr, "  [GPU]   0x%08X:", i * 4);
+        xbox_HostLog("  [GPU]   0x%08X:", i * 4);
         {
             uint32_t k;
             for (k = 0; k < 8; k++)
-                fprintf(stderr, " %08X", ram[i + k]);
+                xbox_HostLog(" %08X", ram[i + k]);
         }
-        fprintf(stderr, "\n");
+        xbox_HostLog("\n");
         i += 8;
     }
     if (!hits)
-        fprintf(stderr, "  [GPU]   none found -- the quad is not in RAM in"
-                        " that form\n");
-    fflush(stderr);
+        xbox_HostLog("  [GPU]   none found -- the quad is not in RAM in"
+                     " that form\n");
 }
 
 /* Locate NaN-filled transform matrices in guest RAM.
@@ -2513,24 +2510,23 @@ static void find_nan_matrices(void)
     const uint32_t *ram = (const uint32_t *)xbox_GetMemoryOffset();
     uint32_t i, hits = 0;
 
-    fprintf(stderr, "[GPU] searching guest RAM for NaN matrices...\n");
+    xbox_HostLog("[GPU] searching guest RAM for NaN matrices...\n");
     for (i = 0x1000 / 4; i < (0x04000000u / 4) - 20 && hits < 10; i++) {
         if (ram[i] != NAN_NEG || ram[i + 1] != NAN_NEG || ram[i + 2] != NAN_NEG)
             continue;
         hits++;
-        fprintf(stderr, "  [GPU]   0x%08X:", i * 4);
+        xbox_HostLog("  [GPU]   0x%08X:", i * 4);
         {
             uint32_t k;
             for (k = 0; k < 16; k++)
-                fprintf(stderr, " %08X", ram[i + k]);
+                xbox_HostLog(" %08X", ram[i + k]);
         }
-        fprintf(stderr, "\n");
+        xbox_HostLog("\n");
         i += 16;
     }
     if (!hits)
-        fprintf(stderr, "  [GPU]   none in RAM -- the NaNs are computed into"
-                        " registers, not stored\n");
-    fflush(stderr);
+        xbox_HostLog("  [GPU]   none in RAM -- the NaNs are computed into"
+                     " registers, not stored\n");
 }
 
 /* Print guest dwords named by RECOMP_PEEK, as hex and as float.
@@ -2558,9 +2554,8 @@ static void peek_addresses(void)
             continue;
         v = *(const uint32_t *)(mem + va);
         memcpy(&f, &v, 4);
-        fprintf(stderr, "  [PEEK] 0x%08X = %08X  (%g)\n", va, v, f);
+        xbox_HostLog("  [PEEK] 0x%08X = %08X  (%g)\n", va, v, f);
     }
-    fflush(stderr);
 }
 
 /* Walk a pointer chain and print every step.
@@ -2587,23 +2582,22 @@ static void peek_chain(void)
         uint32_t off = (uint32_t)strtoul(tok, NULL, 0);
         if (step == 0) {
             cur = off;
-            fprintf(stderr, "  [CHAIN] start 0x%08X\n", cur);
+            xbox_HostLog("  [CHAIN] start 0x%08X\n", cur);
         } else {
             if (cur < 0x1000u || cur + 4 >= 0x04000000u) {
-                fprintf(stderr, "  [CHAIN] step %d: 0x%08X is not a guest"
-                                " pointer -- chain ends\n", step, cur);
+                xbox_HostLog("  [CHAIN] step %d: 0x%08X is not a guest"
+                             " pointer -- chain ends\n", step, cur);
                 return;
             }
             cur = *(const uint32_t *)(mem + cur) + off;
-            fprintf(stderr, "  [CHAIN] step %d: deref +0x%X -> 0x%08X\n",
-                    step, off, cur);
+            xbox_HostLog("  [CHAIN] step %d: deref +0x%X -> 0x%08X\n",
+                         step, off, cur);
         }
         step++;
     }
     if (cur >= 0x1000u && cur + 4 < 0x04000000u)
-        fprintf(stderr, "  [CHAIN] final value at 0x%08X = 0x%08X\n",
-                cur, *(const uint32_t *)(mem + cur));
-    fflush(stderr);
+        xbox_HostLog("  [CHAIN] final value at 0x%08X = 0x%08X\n",
+                     cur, *(const uint32_t *)(mem + cur));
 }
 
 void nv2a_pb_exec_report(void)
@@ -2628,22 +2622,22 @@ void nv2a_pb_exec_report(void)
         static unsigned long last_ms;
         unsigned long now = (unsigned long)(clock() * 1000.0 / CLOCKS_PER_SEC);
         if (last_ms && now > last_ms)
-            fprintf(stderr, "[GPU] %.2f fps (%u flips)%c",
-                    (g_gpu.flips - last_flips) * 1000.0 / (now - last_ms),
-                    g_gpu.flips, 10);
+            xbox_HostLog("[GPU] %.2f fps (%u flips)%c",
+                         (g_gpu.flips - last_flips) * 1000.0 / (now - last_ms),
+                         g_gpu.flips, 10);
         last_flips = g_gpu.flips;
         last_ms = now;
     }
     flip_stall_report();
-    fprintf(stderr, "[GPU] surface 0x%08X pitch %u clip %ux%u+%u+%u"
-                    " clears %u | %u unhandled methods (%d distinct)\n",
-            g_gpu.color_offset, g_gpu.pitch, g_gpu.clip_w, g_gpu.clip_h,
-            g_gpu.clip_x, g_gpu.clip_y, g_gpu.clears,
-            g_gpu.unhandled_total, s_unhandled_count);
-    fprintf(stderr, "[GPU] draws %u (%u with coordinates), %u indices;"
-                    " x %.1f..%.1f  y %.1f..%.1f\n",
-            g_gpu.draws, g_gpu.nonzero_draws, g_gpu.verts,
-            g_gpu.min_x, g_gpu.max_x, g_gpu.min_y, g_gpu.max_y);
+    xbox_HostLog("[GPU] surface 0x%08X pitch %u clip %ux%u+%u+%u"
+                 " clears %u | %u unhandled methods (%d distinct)\n",
+                 g_gpu.color_offset, g_gpu.pitch, g_gpu.clip_w, g_gpu.clip_h,
+                 g_gpu.clip_x, g_gpu.clip_y, g_gpu.clears,
+                 g_gpu.unhandled_total, s_unhandled_count);
+    xbox_HostLog("[GPU] draws %u (%u with coordinates), %u indices;"
+                 " x %.1f..%.1f  y %.1f..%.1f\n",
+                 g_gpu.draws, g_gpu.nonzero_draws, g_gpu.verts,
+                 g_gpu.min_x, g_gpu.max_x, g_gpu.min_y, g_gpu.max_y);
     /* One picture per report rather than per clear: a title clears hundreds of
      * times a second and nobody wants that many files. */
     if (!g_flip_dumping)
@@ -2652,64 +2646,64 @@ void nv2a_pb_exec_report(void)
     /* Drawn and skipped separately: "nothing appeared" and "every batch needed
      * a vertex program we do not run" look identical on screen, and only one
      * of them means the rasteriser is broken. */
-    fprintf(stderr, "[GPU] brightest pixel written 0x%08X\n", g_gpu.pixel_max);
-    fprintf(stderr, "[GPU] %llu pixels written; draw surface 0x%08X"
-                    " -> 0x%08X, clear surface 0x%08X -> 0x%08X\n",
-            (unsigned long long)g_gpu.pixels, g_gpu.drawn_offset,
-            nv2a_dma_resolve(g_gpu.drawn_offset), g_gpu.color_offset,
-            nv2a_dma_resolve(g_gpu.color_offset));
-    fprintf(stderr, "[GPU] rasterised %u triangles; %u batches skipped as not"
-                    " screen-space, %u triangles fully off-surface\n",
-            g_gpu.tris_drawn, g_gpu.batches_untransformed,
-            g_gpu.tris_skipped_offscreen);
-    fprintf(stderr, "[GPU] vertex programs: %u batches, %u vertices;"
-                    " %u triangles dropped behind the eye\n",
-            g_gpu.batches_program, g_gpu.verts_program, g_gpu.tris_behind);
+    xbox_HostLog("[GPU] brightest pixel written 0x%08X\n", g_gpu.pixel_max);
+    xbox_HostLog("[GPU] %llu pixels written; draw surface 0x%08X"
+                 " -> 0x%08X, clear surface 0x%08X -> 0x%08X\n",
+                 (unsigned long long)g_gpu.pixels, g_gpu.drawn_offset,
+                 nv2a_dma_resolve(g_gpu.drawn_offset), g_gpu.color_offset,
+                 nv2a_dma_resolve(g_gpu.color_offset));
+    xbox_HostLog("[GPU] rasterised %u triangles; %u batches skipped as not"
+                 " screen-space, %u triangles fully off-surface\n",
+                 g_gpu.tris_drawn, g_gpu.batches_untransformed,
+                 g_gpu.tris_skipped_offscreen);
+    xbox_HostLog("[GPU] vertex programs: %u batches, %u vertices;"
+                 " %u triangles dropped behind the eye\n",
+                 g_gpu.batches_program, g_gpu.verts_program, g_gpu.tris_behind);
     if (g_gpu.batches_ffp)
-        fprintf(stderr, "[GPU] fixed-function transform: %u batches\n",
-                g_gpu.batches_ffp);
-    fprintf(stderr, "[GPU]   of the rest: %u degenerate/NaN, %u off-surface,"
-                    " %u drawn; pixels %llu written, %llu depth-failed;"
-                    " x %.0f..%.0f y %.0f..%.0f z %g..%g\n",
-            g_gpu.xf_degenerate, g_gpu.xf_offscreen, g_gpu.xf_drawn,
-            (unsigned long long)g_gpu.xf_pixels,
-            (unsigned long long)g_gpu.xf_depth_fail,
-            g_gpu.xf_min[0], g_gpu.xf_max[0], g_gpu.xf_min[1], g_gpu.xf_max[1],
-            g_gpu.xf_min[2], g_gpu.xf_max[2]);
+        xbox_HostLog("[GPU] fixed-function transform: %u batches\n",
+                     g_gpu.batches_ffp);
+    xbox_HostLog("[GPU]   of the rest: %u degenerate/NaN, %u off-surface,"
+                 " %u drawn; pixels %llu written, %llu depth-failed;"
+                 " x %.0f..%.0f y %.0f..%.0f z %g..%g\n",
+                 g_gpu.xf_degenerate, g_gpu.xf_offscreen, g_gpu.xf_drawn,
+                 (unsigned long long)g_gpu.xf_pixels,
+                 (unsigned long long)g_gpu.xf_depth_fail,
+                 g_gpu.xf_min[0], g_gpu.xf_max[0], g_gpu.xf_min[1], g_gpu.xf_max[1],
+                 g_gpu.xf_min[2], g_gpu.xf_max[2]);
     {
-        fprintf(stderr, "[GPU]   blend pairs (src/dst):");
+        xbox_HostLog("[GPU]   blend pairs (src/dst):");
         for (j = 0; j < g_gpu.blend_npairs; j++)
-            fprintf(stderr, " %X/%X", g_gpu.blend_pairs[j] >> 16,
-                    g_gpu.blend_pairs[j] & 0xFFFF);
+            xbox_HostLog(" %X/%X", g_gpu.blend_pairs[j] >> 16,
+                         g_gpu.blend_pairs[j] & 0xFFFF);
         fputc(10, stderr);
-        fprintf(stderr, "[GPU]   program attribute formats (slot:type/size):");
+        xbox_HostLog("[GPU]   program attribute formats (slot:type/size):");
         for (j = 0; j < g_gpu.xf_nfmt; j++)
-            fprintf(stderr, " v%u:%u/%u", g_gpu.xf_fmt[j] >> 8,
-                    g_gpu.xf_fmt[j] & 15, (g_gpu.xf_fmt[j] >> 4) & 15);
-        fprintf(stderr, "\n");
+            xbox_HostLog(" v%u:%u/%u", g_gpu.xf_fmt[j] >> 8,
+                         g_gpu.xf_fmt[j] & 15, (g_gpu.xf_fmt[j] >> 4) & 15);
+        xbox_HostLog("\n");
     }
 
     /* And of the batches that did rasterise, how many sampled anything. A menu
      * that draws its background from one texture and its text from another
      * shows both as flat colour if either half is missing, so the split is
      * what says which half. */
-    fprintf(stderr, "[GPU] batches: %u textured, %u with no texcoords,"
-                    " %u with texcoords but no usable stage\n",
-            g_gpu.batches_textured, g_gpu.batches_no_uv, g_gpu.batches_no_tex);
+    xbox_HostLog("[GPU] batches: %u textured, %u with no texcoords,"
+                 " %u with texcoords but no usable stage\n",
+                 g_gpu.batches_textured, g_gpu.batches_no_uv, g_gpu.batches_no_tex);
     for (i = 0; i < g_tex_use_count; i++)
-        fprintf(stderr, "  [TEXUSE] 0x%08X %ux%u fmt 0x%02X%s: %u batches\n",
-                g_tex_use[i].offset, g_tex_use[i].width, g_tex_use[i].height,
-                g_tex_use[i].color,
-                d3d8_format_dxt_block_bytes(g_tex_use[i].color) ? " dxt"
+        xbox_HostLog("  [TEXUSE] 0x%08X %ux%u fmt 0x%02X%s: %u batches\n",
+                     g_tex_use[i].offset, g_tex_use[i].width, g_tex_use[i].height,
+                     g_tex_use[i].color,
+                     d3d8_format_dxt_block_bytes(g_tex_use[i].color) ? " dxt"
                     : d3d8_format_is_swizzled(g_tex_use[i].color) ? " swz" : " lin",
-                g_tex_use[i].batches);
+                     g_tex_use[i].batches);
 
     if (getenv("RECOMP_TEX_STATE")) {
         uint32_t k;
         for (k = 0; k < sizeof s_tex_set / sizeof s_tex_set[0]; k++)
             if (s_tex_set[k])
-                fprintf(stderr, "  [TEX] 0x%04X = 0x%08X\n",
-                        (unsigned)(NV_TEX_FIRST + k * 4), s_tex_reg[k]);
+                xbox_HostLog("  [TEX] 0x%04X = 0x%08X\n",
+                             (unsigned)(NV_TEX_FIRST + k * 4), s_tex_reg[k]);
     }
 
     /* Top ten by frequency: selection sort over a small table, once every few
@@ -2740,13 +2734,12 @@ void nv2a_pb_exec_report(void)
              * is using. */
             union { uint32_t u; float f; } v;
             v.u = s_unhandled[i].last_param;
-            fprintf(stderr, "  [GPU]   0x%04X x%-8u last=0x%08X (%.4f)\n",
-                    s_unhandled[i].method, s_unhandled[i].count,
-                    v.u, v.f);
+            xbox_HostLog("  [GPU]   0x%04X x%-8u last=0x%08X (%.4f)\n",
+                         s_unhandled[i].method, s_unhandled[i].count,
+                         v.u, v.f);
         }
     }
     }
     for (i = 0; i < s_unhandled_count; i++)       /* the sort moved them */
         s_unhandled_slot[(s_unhandled[i].method & 0x1FFC) / 4] = (uint16_t)(i + 1);
-    fflush(stderr);
 }

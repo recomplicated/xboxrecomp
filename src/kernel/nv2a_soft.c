@@ -25,6 +25,7 @@
 #define NV_TLS __thread
 #endif
 #include "nv2a_exec_private.h"
+#include "../platform/host_log.h"
 
 /* Defined below, next to the sampler it goes through. */
 static void dump_texture_bmp(uint32_t seq);
@@ -454,9 +455,8 @@ static void dump_texture_bmp(uint32_t seq)
         }
     }
     fclose(f);
-    fprintf(stderr, "  [TEXDUMP] %s (%ux%u fmt 0x%02X)\n",
-            path, w, h, g_gpu.texs[0].color);
-    fflush(stderr);
+    xbox_HostLog("  [TEXDUMP] %s (%ux%u fmt 0x%02X)\n",
+                 path, w, h, g_gpu.texs[0].color);
 }
 
 /* The surface, resolved once per batch.
@@ -2310,21 +2310,21 @@ static void raster_batch_program(void)
             const float *m = g_gpu.composite;
             float in[4];
 
-            fprintf(stderr, "  [FFP] batch %u prim %u n %u mode 0x%X"
-                            " clip %ux%u+%u+%u aa %gx%g\n"
-                            "  [FFP]   M = %g %g %g %g | %g %g %g %g |"
-                            " %g %g %g %g | %g %g %g %g\n",
-                    g_gpu.batches_ffp, g_gpu.prim, n, g_gpu.xf_mode,
-                    g_gpu.clip_w, g_gpu.clip_h, g_gpu.clip_x, g_gpu.clip_y,
-                    g_gpu.aa_sx, g_gpu.aa_sy,
-                    m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7],
-                    m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]);
+            xbox_HostLog("  [FFP] batch %u prim %u n %u mode 0x%X"
+                         " clip %ux%u+%u+%u aa %gx%g\n"
+                         "  [FFP]   M = %g %g %g %g | %g %g %g %g |"
+                         " %g %g %g %g | %g %g %g %g\n",
+                         g_gpu.batches_ffp, g_gpu.prim, n, g_gpu.xf_mode,
+                         g_gpu.clip_w, g_gpu.clip_h, g_gpu.clip_x, g_gpu.clip_y,
+                         g_gpu.aa_sx, g_gpu.aa_sy,
+                         m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7],
+                         m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]);
             for (i = 0; i < n && i < 4; i++) {
                 nv2a_fetch_attr(&g_gpu.attr[0], g_gpu.idx[i], in);
-                fprintf(stderr, "  [FFP]   v%u (%g %g %g %g) -> (%g %g %g, w %g)\n",
-                        g_gpu.idx[i], in[0], in[1], in[2], in[3],
-                        s_xf[i].pos[0], s_xf[i].pos[1], s_xf[i].pos[2],
-                        s_xf[i].pos[3]);
+                xbox_HostLog("  [FFP]   v%u (%g %g %g %g) -> (%g %g %g, w %g)\n",
+                             g_gpu.idx[i], in[0], in[1], in[2], in[3],
+                             s_xf[i].pos[0], s_xf[i].pos[1], s_xf[i].pos[2],
+                             s_xf[i].pos[3]);
             }
         }
     }
@@ -2349,29 +2349,29 @@ static void raster_batch_program(void)
         if (left > 0 && n >= 3 && g_gpu.batches_program % 20000 == 0) {
             float in[4];
             left--;
-            fprintf(stderr, "[VTRACE] prim %u n %u idx %u %u %u\n", g_gpu.prim,
-                    n, g_gpu.idx[0], g_gpu.idx[1], g_gpu.idx[2]);
+            xbox_HostLog("[VTRACE] prim %u n %u idx %u %u %u\n", g_gpu.prim,
+                         n, g_gpu.idx[0], g_gpu.idx[1], g_gpu.idx[2]);
             for (i = 0; i < NV_VERTEX_ATTRS; i++) {
                 const VertexAttr *at = &g_gpu.attr[i];
                 if (!at->size)
                     continue;
                 nv2a_fetch_attr(at, g_gpu.idx[0], in);
-                fprintf(stderr, "[VTRACE]   v%u off %08X type %u size %u"
-                        " stride %u = %g %g %g %g\n", i, at->offset, at->type,
-                        at->size, at->stride, in[0], in[1], in[2], in[3]);
+                xbox_HostLog("[VTRACE]   v%u off %08X type %u size %u"
+                             " stride %u = %g %g %g %g\n", i, at->offset, at->type,
+                             at->size, at->stride, in[0], in[1], in[2], in[3]);
             }
             {
                 static const uint32_t cs[] = {58, 59, 96, 97, 112, 113, 114, 115};
                 for (i = 0; i < 8; i++) {
                     const float *c = nv2a_vsh_constant(cs[i]);
-                    fprintf(stderr, "[VTRACE]   c[%u] %g %g %g %g%c", cs[i],
-                            c[0], c[1], c[2], c[3], 10);
+                    xbox_HostLog("[VTRACE]   c[%u] %g %g %g %g%c", cs[i],
+                                 c[0], c[1], c[2], c[3], 10);
                 }
             }
             for (i = 0; i < 3; i++)
-                fprintf(stderr, "[VTRACE]   out%u pos %g %g %g %g\n", i,
-                        s_xf[i].pos[0], s_xf[i].pos[1], s_xf[i].pos[2],
-                        s_xf[i].pos[3]);
+                xbox_HostLog("[VTRACE]   out%u pos %g %g %g %g\n", i,
+                             s_xf[i].pos[0], s_xf[i].pos[1], s_xf[i].pos[2],
+                             s_xf[i].pos[3]);
         }
     }
     for (i = 0; i < NV2A_VSH_INPUTS; i++) {
@@ -2421,10 +2421,10 @@ static void raster_batch_program(void)
         break;
     }
     if (g_ftrace == 2 && nv2a_batch_uses_program() && n >= 3)
-        fprintf(stderr, "[FTRACE]     v0 %g %g %g %g  v1 %g %g  v2 %g %g%c",
-                s_xf[0].pos[0], s_xf[0].pos[1], s_xf[0].pos[2],
-                s_xf[0].pos[3], s_xf[1].pos[0], s_xf[1].pos[1],
-                s_xf[2].pos[0], s_xf[2].pos[1], 10);
+        xbox_HostLog("[FTRACE]     v0 %g %g %g %g  v1 %g %g  v2 %g %g%c",
+                     s_xf[0].pos[0], s_xf[0].pos[1], s_xf[0].pos[2],
+                     s_xf[0].pos[3], s_xf[1].pos[0], s_xf[1].pos[1],
+                     s_xf[2].pos[0], s_xf[2].pos[1], 10);
     /* The batch's triangles, all at once (see xf_queue_push). */
     xf_queue_flush();
 }
@@ -2527,10 +2527,10 @@ static void soft_clear(const Nv2aTarget *t, const Nv2aRenderState *rs_in,
             c[0] = g_gpu.clip_w * 0.15f; c[1] = g_gpu.clip_h * 0.85f;
             raster_triangle(a, b, c, 0xFFFF00FFu, NULL);  /* magenta: never a clear colour */
             if (announced++ == 0)
-            fprintf(stderr, "  [GPU] raster self-test: triangle (%.0f,%.0f)"
-                            " (%.0f,%.0f) (%.0f,%.0f) into 0x%08X %ubpp\n",
-                    a[0], a[1], b[0], b[1], c[0], c[1],
-                    g_gpu.color_offset, nv2a_surface_bpp());
+            xbox_HostLog("  [GPU] raster self-test: triangle (%.0f,%.0f)"
+                         " (%.0f,%.0f) (%.0f,%.0f) into 0x%08X %ubpp\n",
+                         a[0], a[1], b[0], b[1], c[0], c[1],
+                         g_gpu.color_offset, nv2a_surface_bpp());
         }
     }
 }
@@ -2616,7 +2616,7 @@ static void soft_draw(const Nv2aRawBatch *b)
     }
 
     if (g_gpu.tris_drawn && (g_gpu.tris_drawn % 500) == 0)
-        fprintf(stderr, "  [GPU] %u triangles rasterised\n", g_gpu.tris_drawn);
+        xbox_HostLog("  [GPU] %u triangles rasterised\n", g_gpu.tris_drawn);
 
     /* Capture the surface while the geometry is still on it.
      *
@@ -2641,8 +2641,8 @@ static void soft_blit(const Nv2aBlit *b)
     static int said;
 
     if (!said++)
-        fprintf(stderr, "[PB] image blit: first copy, %u rows of %u bytes, 0x%08X to"
-                " 0x%08X%c", b->h, b->row, b->src, b->dst, 10);
+        xbox_HostLog("[PB] image blit: first copy, %u rows of %u bytes, 0x%08X to"
+                     " 0x%08X%c", b->h, b->row, b->src, b->dst, 10);
     /* Bottom up when the destination starts later in the same memory,
      * so an overlapping copy reads each row before it is written. */
     if (d > s)

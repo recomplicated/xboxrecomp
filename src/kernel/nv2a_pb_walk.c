@@ -22,6 +22,7 @@
 
 #include "guest_guard.h"
 #include "nv2a_capture.h"
+#include "../platform/host_log.h"
 
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 
@@ -104,8 +105,8 @@ static void note(uint32_t subch, uint32_t method, uint32_t words)
         static int warned;
         if (!warned) {
             warned = 1;
-            fprintf(stderr, "[PB] method table full at %d -- inventory is"
-                            " truncated\n", PB_MAX_METHODS);
+            xbox_HostLog("[PB] method table full at %d -- inventory is"
+                         " truncated\n", PB_MAX_METHODS);
         }
     }
     if (s_seen_count < PB_MAX_METHODS) {
@@ -177,20 +178,19 @@ void nv2a_pb_scan_report(void)
 
     if (s_exec_enabled > 0) {
         nv2a_pb_exec_report();
-        fprintf(stderr, "[PB] %u pushbuffer calls followed\n", s_tot_calls);
+        xbox_HostLog("[PB] %u pushbuffer calls followed\n", s_tot_calls);
     }
     if (!s_seen_count || !getenv("RECOMP_PB_SCAN"))
         return;
-    fprintf(stderr, "[PB] %u walks, %u words, %u jumps, %u calls,"
-                    " %u unrecognised -- %d distinct (subchannel, method)"
-                    " pairs\n",
-            s_tot_walks, s_tot_words, s_tot_jumps, s_tot_calls,
-            s_tot_unknown, s_seen_count);
+    xbox_HostLog("[PB] %u walks, %u words, %u jumps, %u calls,"
+                 " %u unrecognised -- %d distinct (subchannel, method)"
+                 " pairs\n",
+                 s_tot_walks, s_tot_words, s_tot_jumps, s_tot_calls,
+                 s_tot_unknown, s_seen_count);
     for (i = 0; i < s_seen_count; i++)
-        fprintf(stderr, "  [PB]   subch %u  method 0x%04X  x%-6u %s\n",
-                s_seen[i].subch, s_seen[i].method, s_seen[i].count,
-                nv097_name(s_seen[i].method));
-    fflush(stderr);
+        xbox_HostLog("  [PB]   subch %u  method 0x%04X  x%-6u %s\n",
+                     s_seen[i].subch, s_seen[i].method, s_seen[i].count,
+                     nv097_name(s_seen[i].method));
 }
 
 /* The walk keeps a GET of its own (physical, like the register), follows JUMP
@@ -229,19 +229,19 @@ static int pb_bad_target(uint32_t w, uint32_t at, uint32_t target, uint32_t put)
     if (target < PB_RAM_BYTES)
         return 0;
     if (++total <= 16 || total % 100 == 0) {
-        fprintf(stderr, "  [PB] bad target #%u 0x%08X from word 0x%08X at 0x%08X"
-                        " (PUT 0x%08X); resync\n", total, target, w, at, put);
+        xbox_HostLog("  [PB] bad target #%u 0x%08X from word 0x%08X at 0x%08X"
+                     " (PUT 0x%08X); resync\n", total, target, w, at, put);
         if (total <= 4)
             for (k = 0; k < PB_HIST && k < s_hist_n; k++) {
                 unsigned i = (s_hist_n - 1 - k) % PB_HIST;
-                fprintf(stderr, "  [PB]   earlier header 0x%08X at 0x%08X\n",
-                        s_hist[i].w, s_hist[i].at);
+                xbox_HostLog("  [PB]   earlier header 0x%08X at 0x%08X\n",
+                             s_hist[i].w, s_hist[i].at);
             }
         if (total <= 4)
             for (k = 0; k < PB_HIST && k < s_flow_n; k++) {
                 unsigned i = (s_flow_n - 1 - k) % PB_HIST;
-                fprintf(stderr, "  [PB]   earlier flow 0x%08X at 0x%08X -> 0x%08X\n",
-                        s_flow[i].w, s_flow[i].at, s_flow[i].to);
+                xbox_HostLog("  [PB]   earlier flow 0x%08X at 0x%08X -> 0x%08X\n",
+                             s_flow[i].w, s_flow[i].at, s_flow[i].to);
             }
     }
     return 1;
@@ -254,14 +254,14 @@ static void pb_gave_up(uint32_t words, uint32_t unknown, uint32_t at, uint32_t p
     static unsigned total;
     unsigned k;
     if (++total <= 16 || total % 100 == 0) {
-        fprintf(stderr, "  [PB] walk gave up #%u at 0x%08X (PUT 0x%08X): %s, %u words;"
-                        " skipped to PUT\n", total, at, put,
-                unknown > 64 ? "lost sync" : "word limit", words);
+        xbox_HostLog("  [PB] walk gave up #%u at 0x%08X (PUT 0x%08X): %s, %u words;"
+                     " skipped to PUT\n", total, at, put,
+                     unknown > 64 ? "lost sync" : "word limit", words);
         if (total <= 4)
             for (k = 0; k < PB_HIST && k < s_flow_n; k++) {
                 unsigned i = (s_flow_n - 1 - k) % PB_HIST;
-                fprintf(stderr, "  [PB]   earlier flow 0x%08X at 0x%08X -> 0x%08X\n",
-                        s_flow[i].w, s_flow[i].at, s_flow[i].to);
+                xbox_HostLog("  [PB]   earlier flow 0x%08X at 0x%08X -> 0x%08X\n",
+                             s_flow[i].w, s_flow[i].at, s_flow[i].to);
             }
     }
 }
