@@ -106,6 +106,7 @@ int nv2a_vk_present_smooth_is(void) { return s_smooth; }
 #include <vulkan/vulkan_win32.h>
 #include "kernel.h"
 #include "nv2a_perf.h"
+#include "nv2a_late.h"
 #include "platform/host_time.h"
 #include "platform/recomp_exit_hook.h"
 #include "platform/win_dpi.h"
@@ -172,7 +173,7 @@ static void step(int which)
     s_step_at = now;
 }
 
-static void late(void)
+static void late(uint32_t frame)
 {
     static const char *const name[STEPS] = { "wake", "window", "fence", "acquire", "record",
                                              "lock", "submit", "present" };
@@ -187,10 +188,12 @@ static void late(void)
         n += snprintf(line + n, sizeof line - (size_t)n, "%s%s %.1f", i ? ", " : "", name[i],
                       s_step_ms[i]);
     }
+    nv2a_vk_stats(&st);
+    nv2a_late_window(frame, all, s_step_ms[STEP_FENCE] + s_step_ms[STEP_ACQUIRE],
+                     st.specialized_due);
     if (all < LATE_MS || (double)(s_step_at - said) / 1e6 < LATE_EACH_MS)
         return;
     said = s_step_at;
-    nv2a_vk_stats(&st);
     fprintf(stderr, "[NV2A-VK] a picture took %.0f ms to the window: %s; %u to compile\n", all,
             line, st.specialized_due);
 }
@@ -1437,7 +1440,7 @@ static DWORD WINAPI present_thread(LPVOID unused)
             at = GetTickCount64();
             if (ok > 0) {
                 nv2a_perf_shown(pic->frame);
-                late();
+                late(pic->frame);
                 drawn = at;
             }
             was = panel;
@@ -1648,7 +1651,7 @@ static const char *slot_make(Slot *s)
 /* Esc: the settings menu, or shuts either. F1: the developer options. F10: the
  * performance panel. F7: upscaled textures on and off, saved as from the menu. F8: a
  * frame capture, when capture is on (RECOMP_FRAME_CAPTURE, or the menu). Pause: an
- * audio mark. */
+ * audio mark, and a file of the last frames (nv2a_late.h). */
 static int key_pressed(unsigned key)
 {
     if (key == VK_F7) {
@@ -1674,6 +1677,7 @@ static int key_pressed(unsigned key)
     }
     if (key == VK_PAUSE) {
         nv2a_vk_audio_mark();
+        nv2a_late_mark();
         return 1;
     }
 #endif

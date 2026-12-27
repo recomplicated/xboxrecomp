@@ -33,6 +33,7 @@
 #include "xbox_memory_layout.h"
 #include "vblank_rate.h"
 #include "nv2a_perf.h"
+#include "nv2a_late.h"
 #include "platform/host_time.h"
 #include "apu/apu_stats.h"
 #include "recomp_icall_feedback.h"
@@ -3207,8 +3208,10 @@ static void kernel_vblank_count(long long now)
 static void kernel_vblank_deliver(void)
 {
     static unsigned n;
-    int claimed = kernel_call_isr(NV2A_VECTOR);
+    int claimed;
 
+    nv2a_late_isr();
+    claimed = kernel_call_isr(NV2A_VECTOR);
     if (claimed == 0)
         InterlockedIncrement(&g_vbl_declined);
     if (n++ < 3) {
@@ -3338,6 +3341,7 @@ static int kernel_vblank_tick_ns(uint64_t now_ns, uint64_t *next_due_ns)
     }
     count++;
     *next_due_ns = xbox_VblankDueNs(t0_ns, count, rate);
+    nv2a_late_vblank(due, now_ns);
     kernel_vblank_count(kernel_clock_ms());
     kernel_vblank_raise();
     return 1;

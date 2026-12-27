@@ -2,7 +2,8 @@ cmake_minimum_required(VERSION 3.20)
 project(nv2a_perf_test C)
 # The time is the test's, and so are the samples: no thread looks on its own.
 set(CMAKE_C_STANDARD 11)
-add_executable(nv2a-perf-test nv2a_perf_test.c ../../src/kernel/nv2a_perf.c)
+add_executable(nv2a-perf-test nv2a_perf_test.c ../../src/kernel/nv2a_perf.c
+    ../../src/kernel/nv2a_late.c)
 target_include_directories(nv2a-perf-test PRIVATE ../../src/kernel ../../src)
 target_compile_definitions(nv2a-perf-test PRIVATE NV2A_PERF_NO_SAMPLER)
 if(MSVC)

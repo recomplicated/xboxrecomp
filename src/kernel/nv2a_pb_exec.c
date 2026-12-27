@@ -26,6 +26,7 @@
 #include "xbox_memory_layout.h"
 #include "nv2a_flip_counters.h"
 #include "nv2a_perf.h"
+#include "nv2a_late.h"
 #include "platform/host_time.h"   /* xbox_HostNowNs */
 /* The swizzle decoder the D3D8 layer already uses -- one implementation of
  * Morton order, not a second one that can disagree with it. */
@@ -2319,6 +2320,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             s_stall_waits++;
             s_stall_ns += xbox_HostNowNs() - stall_ns;
         }
+        nv2a_late_beat();
         if (s_capture)
             s_capture->flip();
         return;

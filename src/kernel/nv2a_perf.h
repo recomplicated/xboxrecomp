@@ -28,6 +28,7 @@ typedef enum {
     NV2A_PERF_GPU,              /* waiting for it, but for a copy back */
     NV2A_PERF_BACK,             /* copying pictures to guest memory, and waiting for
                                  * the GPU to have drawn them */
+    NV2A_PERF_TRAP,             /* a software method waits for the title's interrupt */
     NV2A_PERF_PHASES
 } Nv2aPerfPhase;
 
@@ -71,6 +72,9 @@ void nv2a_perf_frame(void);
 /* The frame being timed, to tag GPU work with; 0: none. On that thread. */
 uint32_t nv2a_perf_frame_open(void);
 
+/* When the last frame was closed, in ns. On that thread. */
+uint64_t nv2a_perf_flip_ns(void);
+
 /* GPU time of a frame, once known, on that thread; it adds up. */
 void nv2a_perf_gpu(uint32_t frame, double ms);
 
@@ -105,6 +109,9 @@ typedef struct {
  * them. Returns how many. Any thread. */
 #define NV2A_PERF_KEPT 2048u
 uint32_t nv2a_perf_frames(Nv2aPerfFrame *out, uint32_t room);
+
+/* One by its number (nv2a_perf_frame_open), 0 if it is not kept. Any thread. */
+int nv2a_perf_frame_at(uint32_t frame, Nv2aPerfFrame *out);
 
 /* Times between pictures. */
 typedef struct {

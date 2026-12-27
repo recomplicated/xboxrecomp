@@ -5,6 +5,7 @@
 #include "nv2a_vk_present.h"
 #include "nv2a_vk_settings.h"
 #include "nv2a_capture.h"
+#include "nv2a_late.h"
 #include "nv2a_vk_audio.h"
 #include "nv2a_vk_mods.h"
 #include "nv2a_vk_rumble.h"
@@ -444,8 +445,29 @@ void advanced(float left)
     help_area(high);
 }
 
+void late_switch(float left)
+{
+    static char help[1536];
+    bool on = nv2a_late_recording() != 0, round;
+    char last[64];
+    unsigned files = nv2a_late_files(last, sizeof last);
+
+    snprintf(help, sizeof help, "Saves a text file for each stretch with late frames: what every "
+             "step took, and what the game and the render thread were doing. Pause saves the last "
+             "ten seconds, late or not. RECOMP_LATE_LOG=1 has it on from the start, also after a "
+             "game restarts itself.\nIn %s", nv2a_late_folder());
+    ImGui::PushID("late");
+    int by = stepper("Late frame files", false, left, on ? "On" : "Off", on, !on, &round);
+    if (by && (round || (by > 0) != on))
+        nv2a_late_record(!on);
+    help_is(help, nullptr);
+    ImGui::PopID();
+    if (files)
+        ImGui::TextDisabled("%u saved, last %s", files, last);
+}
+
 // The developer options' Frames tab, changed at once: the frame rate override, which a
-// player could take for a game's own 60 fps mod, and frame capture.
+// player could take for a game's own 60 fps mod, frame capture and late frame files.
 void frames_tab(float left)
 {
     const int rows[] = { NV2A_VK_SET_FLIP_INTERVAL, NV2A_VK_SET_CAPTURE_FRAMES,
@@ -463,6 +485,8 @@ void frames_tab(float left)
         high = ImMax(high, ImGui::CalcTextSize(tip(which), nullptr, false, wrap).y);
     }
     capture_status();
+    gap();
+    late_switch(left);
     ImGui::Separator();
     help_area(high);
 }

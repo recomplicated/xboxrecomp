@@ -1,5 +1,6 @@
 /* Where a frame's time goes (nv2a_perf.h). */
 #include "nv2a_perf.h"
+#include "nv2a_late.h"
 #include "platform/host_time.h"   /* xbox_HostNowNs */
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,6 +82,7 @@ static DWORD WINAPI sampler(LPVOID unused)
         else
             Sleep(1);
         nv2a_perf_sample();
+        nv2a_late_sample();
     }
 }
 
@@ -100,6 +102,7 @@ static void *sampler(void *unused)
 
         nanosleep(&ts, NULL);
         nv2a_perf_sample();
+        nv2a_late_sample();
     }
     return NULL;
 }
@@ -144,13 +147,14 @@ static void log_line(void)
     fprintf(stderr, "[PERF] %.1f fps over %.1f s: %.2f ms [%.2f %.2f], jitter %.2f, %u over"
             " 1.5 x %.2f; work %.2f: commands %.2f, draws %.2f, vertices %.2f, textures %.2f;"
             " once only: pipelines %.2f, new textures %.2f, worst %.2f, %u frames over 1 ms;"
-            " waits: title %.2f, flip stall %.2f, gpu %.2f, copying back %.2f; gpu %.2f",
+            " waits: title %.2f, flip stall %.2f, gpu %.2f, copying back %.2f, interrupt %.2f; gpu %.2f",
             1000.0 / s.avg, s.ms / 1000.0, s.avg, s.lo, s.hi, s.jitter, s.hitches, s.target,
             s.phase[NV2A_PERF_WORK], s.part[NV2A_PERF_COMMANDS], s.part[NV2A_PERF_DRAWS],
             s.part[NV2A_PERF_VERTICES], s.part[NV2A_PERF_TEXTURES],
             s.phase[NV2A_PERF_PIPELINES], s.phase[NV2A_PERF_NEW_TEXTURES], s.once_worst,
             s.once_frames, s.phase[NV2A_PERF_TITLE], s.phase[NV2A_PERF_HOLD],
-            s.phase[NV2A_PERF_GPU], s.phase[NV2A_PERF_BACK], s.gpu);
+            s.phase[NV2A_PERF_GPU], s.phase[NV2A_PERF_BACK],
+            s.phase[NV2A_PERF_TRAP], s.gpu);
     if (s.shown.n)
         fprintf(stderr, "; shown: %.2f ms [%.2f %.2f], jitter %.2f, %u over 1.5 x %.2f,"
                 " %u skipped", s.shown.avg, s.shown.lo, s.shown.hi, s.shown.jitter,
@@ -170,7 +174,7 @@ void nv2a_perf_frame(void)
         asked = 1;
         s_log_ms = e ? atof(e) * 1000.0 : 0.0;
     }
-    if (!s_want && !(s_log_ms > 0.0)) {
+    if (!s_want && !(s_log_ms > 0.0) && !nv2a_late_recording()) {
         nv2a_perf_timing = 0;
         return;
     }
@@ -207,6 +211,8 @@ void nv2a_perf_frame(void)
         log_line();
     }
 }
+
+uint64_t nv2a_perf_flip_ns(void) { return s_frame_ns; }
 
 uint32_t nv2a_perf_frame_open(void) { return nv2a_perf_timing ? s_count + 1 : 0; }
 
@@ -317,6 +323,21 @@ uint32_t nv2a_perf_frames(Nv2aPerfFrame *out, uint32_t room)
     }
     unlock();
     return n;
+}
+
+int nv2a_perf_frame_at(uint32_t frame, Nv2aPerfFrame *out)
+{
+    uint32_t k = (frame - 1) % KEPT;
+    int kept;
+
+    lock();
+    kept = frame > s_first && frame <= s_count && s_count - frame < KEPT;
+    if (kept) {
+        *out = s_rec[k];
+        out->shown = s_shown[k] == frame ? s_shown_ms[k] : -1.0f;
+    }
+    unlock();
+    return kept;
 }
 
 void nv2a_perf_stats(double ms, Nv2aPerfStats *out)

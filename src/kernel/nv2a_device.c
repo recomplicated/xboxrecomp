@@ -9,6 +9,7 @@
 #include "kernel.h"
 #include "guest_guard.h"
 #include "nv2a_perf.h"
+#include "nv2a_late.h"
 #include "nv2a_wait_stats.h"    /* RECOMP_GPU_WAIT_LOG */
 #include "platform/host_time.h"   /* xbox_HostNowNs */
 #include <stdio.h>
@@ -707,6 +708,7 @@ static void pgraph_increment_check(uint32_t off, uint32_t size)
         PG_W(PGRAPH_SURFACE_OFF) =
             nv2a_flip_increment_read(PG_REG(PGRAPH_SURFACE_OFF));
         PG_W(PGRAPH_INCREMENT_OFF) = 0;
+        nv2a_late_completed();
         xbox_Nv2aGpuWake();             /* a FLIP_STALL may end */
     }
 }
@@ -877,10 +879,11 @@ void xbox_Nv2aPgraphTrapWait(void)
 {
     volatile LONG *pmc = (volatile LONG *)((char *)g_nv2a_memory + NV2A_ACK_PMC_INTR_0);
     uint64_t start, asked = 0, duties = 0, said = 0, now;
-    int place;
+    int place, was;
 
     if (!xbox_Nv2aPgraphTrapOn() || (PG_REG(PGRAPH_FIFO_OFF) & 1))
         return;
+    was = nv2a_perf_phase(NV2A_PERF_TRAP);
     start = xbox_HostNowNs();
     place = ws_wait_begin(WS_TRAP);
     while (!(PG_REG(PGRAPH_FIFO_OFF) & 1)
@@ -906,6 +909,7 @@ void xbox_Nv2aPgraphTrapWait(void)
         YieldProcessor();
     }
     ws_wait_end(place, start);
+    nv2a_perf_phase(was);
 }
 
 /* A flip method of the pushbuffer: the indices move in PGRAPH_SURFACE. */
@@ -952,6 +956,17 @@ static int flip_still_stalled(void)
     return nv2a_flip_stalled(PG_REG(PGRAPH_SURFACE_OFF));
 }
 
+/* The flips the title has yet to complete (nv2a_late.h). */
+static void flips_left(void)
+{
+    uint32_t v = PG_REG(PGRAPH_SURFACE_OFF);
+    uint32_t m = nv2a_flip_field(v, NV2A_FLIP_MODULO_SHIFT);
+    uint32_t on = nv2a_flip_field(v, NV2A_FLIP_READ_SHIFT) + m
+                - nv2a_flip_field(v, NV2A_FLIP_WRITE_SHIFT);
+
+    nv2a_late_outstanding(m > 1 ? (int)(m - 1 - on % m) : -1);
+}
+
 int xbox_Nv2aFlipStall(void)
 {
     uint64_t start, said = 0;
@@ -959,8 +974,10 @@ int xbox_Nv2aFlipStall(void)
 
     if (!xbox_Nv2aPgraphTrapOn())
         return 0;
-    if (!nv2a_flip_stalled(PG_REG(PGRAPH_SURFACE_OFF)))
+    if (!nv2a_flip_stalled(PG_REG(PGRAPH_SURFACE_OFF))) {
+        flips_left();
         return 0;
+    }
     pgraph_status(1);
     was = nv2a_perf_phase(NV2A_PERF_HOLD);
     start = xbox_HostNowNs();
@@ -985,6 +1002,7 @@ int xbox_Nv2aFlipStall(void)
     }
     ws_wait_end(place, start);
     nv2a_perf_phase(was);
+    flips_left();
     pgraph_status(0);
     return 1;
 }
@@ -1000,6 +1018,8 @@ int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
 }
 void xbox_Nv2aPgraphTrapWait(void) { }
 #endif
+
+void xbox_CpuLook(Nv2aLateGame *out);        /* kernel_cpu.c */
 
 /* The pushbuffer walk and the executor (nv2a_pb_walk.c, nv2a_pb_exec.c). */
 extern void nv2a_pb_scan(uint32_t put);
@@ -1098,6 +1118,7 @@ void xbox_Nv2aAckStart(void)
     dsp_ack_init();
     poke_init();
     g_nv2a_ack_stop = 0;
+    nv2a_late_ask = xbox_CpuLook;
     g_nv2a_ack_thread = CreateThread(NULL, 0, nv2a_ack_thread,
                                      g_nv2a_memory, 0, NULL);
     if (g_nv2a_ack_thread) {

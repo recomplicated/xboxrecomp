@@ -33,6 +33,7 @@
 #include <vulkan/vulkan_win32.h>
 #if defined(XBOXRECOMP_IMGUI)
 #include "nv2a_vk_panel.h"
+#include "nv2a_late.h"
 #include "nv2a_vk_menu.h"
 #include "../../src/input/xinput_xbox.h"
 #endif
@@ -6426,6 +6427,7 @@ static void frame(double title, double hold, double work, double gpu_wait, doubl
     in_phase(NV2A_PERF_PIPELINES, once * 2);
     nv2a_perf_gpu(id, gpu);
     nv2a_perf_frame();
+    nv2a_late_beat();
 }
 
 /* A picture handed over, so long after the one before. */
@@ -6453,7 +6455,7 @@ static void panel_settled(void)
 static void test_panel_graphs(void)
 {
     static const uint32_t blue = 0x3987E5u, orange = 0xD95926u, aqua = 0x199E70u;
-    static const uint32_t yellow = 0xC98500u, magenta = 0xD55181u;
+    static const uint32_t yellow = 0xC98500u, green = 0x4CC23Au;
     uint32_t x0, y0, x1, y1, bx0, by0, bx1, by1;
     uint32_t level, top, low, blue_at;
     unsigned n, columns;
@@ -6489,10 +6491,10 @@ static void test_panel_graphs(void)
     panel_box(&bx0, &by0, &bx1, &by1);
     CHECK(by1 - by0 > 100 && by1 - by0 < 220);
     n = count_of(blue);                         /* the names' squares only */
-    CHECK(n > 20 && n < 100 && count_of(orange) == n && count_of(magenta) == 0);
+    CHECK(n > 20 && n < 100 && count_of(orange) == n && count_of(green) == 0);
 
     /* Everything, on the scale of two frames: the renderer's 8.6 ms and the GPU's 5
-     * as lines, what should be zero as bars. */
+     * as lines, no frame late, and the spare time under it. */
     nv2a_vk_panel_set(NV2A_VK_PANEL_FULL);
     for (i = 0; i < 400; i++)
         frame(3, 4, 8, 1.6667, 0, 5);
@@ -6506,11 +6508,11 @@ static void test_panel_graphs(void)
     CHECK(low >= top && low - top <= 2);
     CHECK((top + low) / 2 - blue_at >= 4 && (top + low) / 2 - blue_at <= 7);    /* 63 * 3 / 33.33 */
     CHECK(tallest(yellow, &columns, y0 + 240, y0 + 312) == 0);
-    CHECK(tallest(magenta, &columns, y0 + 240, y0 + 312) == 0);
-    CHECK(tallest(aqua, &columns, y0 + 240, y0 + 312) == 0);
+    CHECK(tallest(green, &columns, y0 + 240, y0 + 312) == 0);
+    CHECK(y1 - y0 > 420 && y1 < GH);
 
-    /* One frame that made things, and one that copied: a bar each, and the renderer
-     * over the line. The names keep the number. */
+    /* One frame that made things, and one that copied: a bar each, as high as it was
+     * late, both in the colour of loading, and the renderer over the line. */
     for (i = 0; i < 100; i++) {
         if (i == 35)
             in_phase(NV2A_PERF_BACK, 16);
@@ -6518,11 +6520,7 @@ static void test_panel_graphs(void)
     }
     panel_settled();
     n = tallest(yellow, &columns, y0 + 240, y0 + 312);
-    CHECK(n >= 14 && n <= 16 && columns == 1);  /* 63 * 8 / 33.33 */
-    n = tallest(magenta, &columns, y0 + 240, y0 + 312);
-    CHECK(n >= 7 && n <= 8 && columns == 1);
-    n = tallest(aqua, &columns, y0 + 240, y0 + 312);
-    CHECK(n >= 29 && n <= 31 && columns == 1);  /* 63 * 16 / 33.33 */
+    CHECK(n >= 29 && n <= 31 && columns == 3);  /* 63 * 16 / 33.33 */
     line_rows(BLUE, x1 - 250, x1 - 60, y0 + 134, y0 + 204, &top, &low);
     CHECK(blue_at - top >= 29 && blue_at - top <= 32);  /* 63 * 16 / 33.33, no higher */
 
@@ -6982,7 +6980,7 @@ static void test_menu(void)
     click(570, ROW(1) + 15);
     CHECK(nv2a_capture_on());
     click(250, ROW(1) + 15);
-    CHECK(!nv2a_capture_on());
+    CHECK(!nv2a_capture_on() && !nv2a_late_recording());
     CHECK(s_on_key(VK_F1) && !nv2a_vk_menu_open() && s_input_overlay == 0);
     CHECK(s_on_key(VK_F1) && s_on_key(VK_ESCAPE) && !nv2a_vk_menu_open());
     CHECK(s_on_key(VK_ESCAPE) && nv2a_vk_menu_open() == NV2A_VK_MENU_SETTINGS);

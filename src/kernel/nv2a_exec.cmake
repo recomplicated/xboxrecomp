@@ -5,7 +5,8 @@ set(NV2A_EXEC_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/nv2a_transform.c
     ${CMAKE_CURRENT_LIST_DIR}/nv2a_vsh_interp.c
     ${CMAKE_CURRENT_LIST_DIR}/nv2a_combiner.c
-    ${CMAKE_CURRENT_LIST_DIR}/nv2a_perf.c)
+    ${CMAKE_CURRENT_LIST_DIR}/nv2a_perf.c
+    ${CMAKE_CURRENT_LIST_DIR}/nv2a_late.c)
 
 # The software back end is in the build while its file is there. Delete the
 # file and the rest builds and runs, on Vulkan only. NV2A_SOFT is empty then:

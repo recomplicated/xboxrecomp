@@ -44,6 +44,7 @@
  */
 #include "kernel.h"
 #include "kernel_sched.h"
+#include "nv2a_late.h"
 #include "platform/host_time.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,6 +66,7 @@ typedef struct {
     volatile LONG in_call;      /* 0, 1 in a kernel call with the CPU, 2 taken */
     volatile LONG calls;        /* kernel calls made: the clock's progress mark */
     uint32_t ordinal;           /* the call it is in */
+    volatile LONG out;          /* it gave the CPU up in that call */
     HANDLE wait[CPU_WAIT_MAX];  /* what its blocking wait is on */
     int wait_n;
     long wakes;                 /* times it came back from a blocking call */
@@ -97,6 +99,9 @@ static volatile LONG s_inited;          /* cpu_init has run */
 static XSched s_s;
 static CpuThread s_t[XSCHED_MAX_THREADS];
 static int s_last_owner = XSCHED_NONE;
+static volatile LONG s_where_asked;     /* xbox_CpuLook wants the next back edge, */
+static volatile LONG s_where;           /* and which it was, 0: none yet */
+static volatile int s_last_out;         /* gave the CPU up last */
 static int s_ready;                     /* threads that could run and do not */
 static int s_clock_need;                /* the clock ticks: a thread is ready,
                                          * or the owner has a boost to wear off */
@@ -358,6 +363,7 @@ static void come_back(int me)
     EnterCriticalSection(&s_lock);
     if (s_s.held_for == me)
         hold_over();
+    s_t[me].out = 0;
     s_t[me].woke_by = s_t[me].wait_n ? t_woke : NULL;
     t_woke = NULL;
     if (s_t[me].wait_n) {
@@ -385,6 +391,8 @@ static void give_up(int me)
     if (xsched_block(&s_s, me))
         cpu_idle_state();
     s_stats.blocks++;
+    s_t[me].out = 1;
+    s_last_out = me;
     changed();
     LeaveCriticalSection(&s_lock);
 }
@@ -557,6 +565,7 @@ static void slot_reset(int id)
     s_t[id].h[0] = s_t[id].h[1] = NULL;
     s_t[id].tid = 0;
     s_t[id].in_call = 0;
+    s_t[id].out = 0;
     s_t[id].calls = 0;
     s_t[id].ordinal = 0;
     s_t[id].wait_n = 0;
@@ -942,6 +951,49 @@ static int io_boosts(uint32_t ordinal)
     }
 }
 
+/* What the title does now, for nv2a_late.h's sampling thread: words read
+ * without the lock, so a look can be of a moment ago. On an idle CPU a thread
+ * in a file call says what the title waits for, else the one that went last. */
+void xbox_CpuLook(Nv2aLateGame *out)
+{
+    int o, i;
+
+    out->doing = NV2A_LATE_NO_GAME;
+    out->tid = out->ordinal = out->where = 0;
+    if (!s_inited)
+        return;
+    if (out->ask_where) {
+        out->where = (uint32_t)InterlockedExchange(&s_where, 0);
+        InterlockedExchange(&s_where_asked, 1);
+        InterlockedExchange((volatile LONG *)&g_xbox_guest_cpu_preempt, 1);
+    }
+    o = *(volatile int *)&s_s.owner;
+    if (o >= 0 && o < XSCHED_MAX_THREADS) {
+        out->tid = (uint32_t)s_t[o].tid;
+        out->doing = NV2A_LATE_RUNS;
+        if (s_t[o].in_call) {
+            out->doing = NV2A_LATE_IN_CALL;
+            out->ordinal = s_t[o].ordinal;
+        }
+        return;
+    }
+    if (*(volatile int *)&s_s.isr_depth || *(volatile int *)&s_s.in_dpc) {
+        out->doing = NV2A_LATE_RUNS;
+        return;
+    }
+    out->doing = NV2A_LATE_WAITS;
+    for (i = 0; i < XSCHED_MAX_THREADS; i++)
+        if (s_t[i].out && may_block(s_t[i].ordinal) && s_t[i].ordinal != 223
+            && s_t[i].ordinal != 230)
+            break;
+    if (i < XSCHED_MAX_THREADS)
+        out->doing = NV2A_LATE_ON_DISK;
+    else
+        i = s_last_out;
+    out->tid = (uint32_t)s_t[i].tid;
+    out->ordinal = s_t[i].ordinal;
+}
+
 /* The caller lost the CPU while it ran guest code: wait for it here. */
 static void evicted(int me)
 {
@@ -985,6 +1037,7 @@ int xbox_CpuRelease(int kind, uint32_t where)
         safe_point(me, XBOX_GUEST_CPU_KERNEL);
     if (!raised) {
         if (may_block(where)) {
+            s_t[me].ordinal = where;
             give_up(me);
             t_st = ST_OUT;
             return 1;
@@ -1278,6 +1331,13 @@ void xbox_CpuPreempt(uint32_t va)
 {
     int me = t_idp1 - 1;
 
+    if (s_where_asked) {
+        InterlockedExchange(&s_where_asked, 0);
+        InterlockedExchange(&s_where, (LONG)va);
+        EnterCriticalSection(&s_lock);
+        word_set();                     /* set by the question alone, maybe */
+        LeaveCriticalSection(&s_lock);
+    }
     if (t_holder) {
         if (s_attn)
             holder_point();

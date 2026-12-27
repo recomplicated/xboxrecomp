@@ -929,7 +929,7 @@ start of a frame.
 |---|---|
 | work | that thread busy, split into commands, draws, vertices and textures |
 | once only | pipelines and textures made: not for every frame to do |
-| waits | for the title to send more, for the held flip, for the GPU, copying back (with the wait for the GPU to have drawn what is copied, not counted again under the GPU) |
+| waits | for the title to send more, for the held flip, for the GPU, copying back (with the wait for the GPU to have drawn what is copied, not counted again under the GPU), for the title's interrupt to answer a software method |
 | gpu | the card busy, by its own clock, not a part of the above |
 
 Work, once only and waits add up to the frame, to the clock's precision: they
@@ -956,7 +956,7 @@ title that spins, waiting, is not told from one that works.
 ### The panel
 
 `nv2a_vk_panel.cpp`: the same numbers over the picture in the [Vulkan
-window](#the-window). F10 goes from off to a line, the first graph, and all three
+window](#the-window). F10 goes from off to a line, the first graph, and all four
 graphs; `RECOMP_NV2A_VK_PANEL` starts in one. The log does not need it, nor it the log.
 
 It is drawn with Dear ImGui, which the toolkit does not carry:
@@ -969,11 +969,12 @@ picture.
 |---|---|
 | FRAME TIME | a line, the time between pictures handed to the window: level when the pace is even, a peak for a late one, a dip for one too many. |
 | CPU / GPU TIME | the render thread (work, once only, copying back) and the GPU. They work at the same time: the one over the line is what makes the frame late. The numbers are the average of two seconds |
-| STALLS | what should be zero, or near it: pipelines made ("shader compile"), textures made ("texture load"), copying back ("GPU readback"). The numbers are the most on the graph |
+| LATE FRAMES | a bar for each late frame, as high as it was late, in the colour of [what was to blame](#which-step-made-a-frame-late); how many of each, and the last one in words |
+| SPARE TIME | how long before its vblank a frame was ready. A line that sinks over minutes is a load that grows; one that drops at once, something that got in the way. At the bottom the vblank was missed |
 
 They share their time, a frame to a pixel (5.6 s at 60 fps): under a peak of the
-first is its cause. If neither of the others shows one, it is something not measured
-here, most likely the title's own code. A picture sent again or never shown moves the
+first is its cause. The last two are four frames behind, a gap at the right: the
+card's time and the window's come later. A picture sent again or never shown moves the
 first by a pixel against the others.
 
 The rate is that of the title's pictures in the window (`nv2a_perf_shown`), which
@@ -987,13 +988,51 @@ screen. The other graphs are of the executor's frames, from one flip to the next
 At the same time, RTSS and the panel agree:
 15.8 - 17.5 ms (1st - 99th percentile) against 15.2 - 18.1 (least and most).
 
-"limit" is what keeps frames from coming faster: pacing if flips are held over
+"limit" is what keeps frames from coming faster: with three or more late in two
+seconds, what most of them are blamed on; else pacing if flips are held over
 5% of the time, else GPU readback if it takes over 10%, else the GPU if it is waited
 for that long, else the game if it is waited for that long, else the render thread.
 
+### Which step made a frame late
+
+`nv2a_late.h`. A frame here goes from one flip's completion to the next. One that
+misses its vblank by a little waits for the whole next one, so most of a late frame
+can be waiting, and a sum of where its time went says "pacing". Blamed instead is the
+step furthest over what it takes in the frames that were in time (the middle one of
+the last 120), and a second one if it is over by 40% of that. If none is over by a
+millisecond the frame was no slower than usual, there is no room: then the longest.
+
+| Blamed | Steps |
+|---|---|
+| game | the render thread out of work: the title's code runs, or all its threads wait; or a software method waits for its interrupt |
+| disk | the same, a thread of the title's in a file call |
+| render | the render thread's own work |
+| loading | shader compile, texture load, GPU readback |
+| GPU | the render thread waits for the card; or the card alone took 1.25 frames |
+| flip | ready 0.5 ms or more before its vblank and completed after it, split into our vblank late, the title's routine late (its code held the interrupt up), the routine itself, the render thread's waking |
+| window | in time so far, and the presenting thread took half a frame longer than usual |
+| stopped | the title's thread or the render thread should run and got under a tenth of the processor: other programs, or a lock |
+
+A frame is late at 1.5 times its target, which is what a quarter of the last 60 stay
+under, in whole vblanks. A title that goes from 60 to 30 pictures a second is called
+late for about a second and a half.
+
+The title's time is split by looks each half millisecond at the one guest CPU
+(`xbox_CpuLook`), without a lock. While files are written each look also has the next
+loop's end in the title's code say where it is, an address of the title's: a title that
+spins shows the same one all the time. Not told: what happens after a picture is handed to the window.
+"stopped" is not told under Wine, whose thread cycles are not the processor's.
+
+`RECOMP_LATE_LOG=1`, or "Late frame files" in F1's Frames tab, writes a text file for
+each stretch with late frames into `late-frames` beside the executable: from 5 s
+before the first to 2 s after the last, 12 s at most, every frame's steps and what
+both threads were doing. Pause saves the last 10 s whether or not anything was late.
+All is kept in memory and written 2 s later by a thread of its own. The newest 60 are
+kept, and every marked one.
+
 ### Tested
 
-`tests/nv2a_perf`: with a clock set by hand. `tests/nv2a_vk`: that the GPU's time
+`tests/nv2a_late`: one step too long at a time, and who is blamed. `tests/nv2a_perf`: with a clock set by hand. `tests/nv2a_vk`: that the GPU's time
 reaches the right frame, all submissions of it, and what is made, copied and
 waited for; and, in its window, that each picture shown is told, and the panel's
 lines and bars.
