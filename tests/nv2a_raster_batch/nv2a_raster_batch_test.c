@@ -209,6 +209,7 @@ int main(void)
     uint32_t n = 0, start;
     int i, x, y, bad = 0, drawn = 0, pool = 0, workers = 0;
 
+    nv2a_backend_register(nv2a_backend_software());
 #ifdef _WIN32
     _putenv("RECOMP_RASTER_THREADS=4");
 #else

@@ -50,7 +50,7 @@ static Nv2aBackend s_taker;
 void play_take_batches(int transform)
 {
     s_transform = transform;
-    s_taker = *nv2a_backend_software();
+    s_taker = *nv2a_backend_none();
     s_taker.draw = take_batch;
     s_taker.clear = take_clear;
     s_taker.blit = take_blit;

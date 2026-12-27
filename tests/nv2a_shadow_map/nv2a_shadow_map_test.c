@@ -110,6 +110,7 @@ int main(void)
     static const float I[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
     uint32_t x, y;
 
+    nv2a_backend_register(nv2a_backend_software());
 #ifdef _WIN32
     _putenv("RECOMP_RASTER_THREADS=1");
 #else

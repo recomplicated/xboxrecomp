@@ -16,6 +16,7 @@
 #include "memory_layout_private.h"
 #include "kernel.h"
 #include "guest_vmem.h"
+#include "nv2a_backend.h"
 #include "nv2a_capture.h"
 #if defined(XBOXRECOMP_NV2A_VK)
 #include "nv2a_vk.h"
@@ -1418,6 +1419,8 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         fflush(stderr);
         _Exit(1);
     }
+    if (getenv("RECOMP_NV2A_VK") && strcmp(getenv("RECOMP_NV2A_VK"), "0") == 0)
+        nv2a_backend_register(nv2a_backend_software());
 #if defined(XBOXRECOMP_NV2A_VK)
     /* Last: the GPU driver allocates host memory as it comes up, and any of
      * it could land on a guest range not yet mapped (Fable's extended VMA at

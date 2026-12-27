@@ -156,7 +156,7 @@ static Nv2aBackend s_ours;
 
 static void register_ours(void)
 {
-    s_ours = *nv2a_backend_software();
+    s_ours = *nv2a_backend_none();
     s_ours.draw = on_draw;
     s_ours.clear = on_clear;
     s_ours.memory_freed = on_memory_freed;
@@ -597,7 +597,7 @@ static void test_memory_freed(void)
 {
     nv2a_pb_exec_memory_freed(0x80123000u, 0x4000u);
     CHECK(s_freed.calls == 1 && s_freed.va == 0x80123000u && s_freed.bytes == 0x4000u);
-    nv2a_backend_register(nv2a_backend_software());
+    nv2a_backend_register(nv2a_backend_none());
     nv2a_pb_exec_memory_freed(0x80123000u, 0x4000u);
     CHECK(s_freed.calls == 1);
     nv2a_backend_register(&s_ours);

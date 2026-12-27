@@ -44,6 +44,7 @@ int main(void)
     uint32_t i, p;
     int g;
 
+    nv2a_backend_register(nv2a_backend_software());
 #ifdef _WIN32
     _putenv("RECOMP_RASTER_THREADS=1");
 #else

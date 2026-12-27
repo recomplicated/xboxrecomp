@@ -117,6 +117,7 @@ int main(int argc, char **argv)
     uint32_t black = 0xFF000000u, white = 0xFFFFFFFFu;
     int x, lo = 255, hi = 0, mid;
 
+    nv2a_backend_register(nv2a_backend_software());
 #ifdef _WIN32
     _putenv("RECOMP_RASTER_THREADS=1");
 #else

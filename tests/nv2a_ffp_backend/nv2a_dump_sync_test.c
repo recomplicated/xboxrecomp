@@ -189,7 +189,7 @@ int main(int argc, char **argv)
     method(0x020C, 4);
     method(0x0210, FB_ADDR);
 
-    /* The software back end: guest memory is the picture. */
+    /* No back end: guest memory is the picture. */
     reset_events();
     write_pixel(OLD_PIXEL);
     flip_and_check_dump(argv[1], 0, OLD_PIXEL);
@@ -210,8 +210,8 @@ int main(int argc, char **argv)
     CHECK(s_flipped.va == FB_ADDR && s_flipped.pitch == 4 && s_flipped.aa_sy == 1);
     CHECK(s_sync_va == FB_ADDR && s_sync_bytes >= 4);
 
-    /* The software back end again: the table hears nothing. */
-    nv2a_backend_register(nv2a_backend_software());
+    /* No back end again: the table hears nothing. */
+    nv2a_backend_register(nv2a_backend_none());
     nv2a_backend_fixture_reset(&s_backend);
     reset_events();
     write_pixel(OLD_PIXEL);

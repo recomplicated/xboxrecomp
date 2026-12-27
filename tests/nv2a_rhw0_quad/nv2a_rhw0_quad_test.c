@@ -20,6 +20,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "nv2a_backend.h"
 #include "nv2a_vsh_interp.h"
 
 #define MEM_BYTES 0x10000u
@@ -75,6 +76,7 @@ int main(void)
     };
     uint32_t i;
 
+    nv2a_backend_register(nv2a_backend_software());
     m(0x0208, 0x0008);                          /* SET_SURFACE_FORMAT: A8R8G8B8 */
     m(0x0200, (uint32_t)W << 16);               /* CLIP_HORIZONTAL */
     m(0x0204, (uint32_t)H << 16);               /* CLIP_VERTICAL */

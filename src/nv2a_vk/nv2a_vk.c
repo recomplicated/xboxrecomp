@@ -7713,7 +7713,7 @@ static void pipelines_start(void)
 
 static const Nv2aBackend s_table = {
     vk_draw, vk_clear, vk_blit, vk_present, vk_sync, vk_memory_freed,
-    vk_report_clear, vk_report, vk_idle, vk_poll
+    vk_report_clear, vk_report, vk_idle, vk_poll, 0
 };
 
 /* NULL, or why this host cannot. */

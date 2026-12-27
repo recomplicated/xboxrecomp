@@ -103,6 +103,7 @@ int main(void)
     const float z0 = 100000.0f;
     int x, n;
 
+    nv2a_backend_register(nv2a_backend_software());
 #ifdef _WIN32
     _putenv("RECOMP_RASTER_THREADS=1");
 #else

@@ -56,6 +56,7 @@ int main(void)
     uint32_t i, t, p, checked = 0, bad = 0;
     int x, y, worst = 0;
 
+    nv2a_backend_register(nv2a_backend_software());
 #ifdef _WIN32
     _putenv("RECOMP_RASTER_THREADS=1");
 #else

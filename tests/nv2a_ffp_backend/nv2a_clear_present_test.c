@@ -66,9 +66,10 @@ static void draw_triangle(void)
 
 int main(void)
 {
-    Nv2aBackend table = *nv2a_backend_software();
+    Nv2aBackend table = *nv2a_backend_none();
 
     table.clear = table_clear;
+    nv2a_backend_register(nv2a_backend_software());
     method(0x0208, 0x0008);     /* A8R8G8B8 */
     method(0x0200, 1u << 16);   /* 1x1 clip */
     method(0x0204, 1u << 16);
@@ -104,7 +105,6 @@ int main(void)
     method(0x0130, 0);
     CHECK(s_presented_va == FB_C);
 
-    nv2a_backend_register(nv2a_backend_software());
     if (!s_fail)
         puts("NV2A clear-only frame: ok");
     return s_fail;

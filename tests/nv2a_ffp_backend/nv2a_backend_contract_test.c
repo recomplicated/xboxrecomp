@@ -214,8 +214,8 @@ int main(void)
     CHECK(replacement.events[0].type == NV2A_BACKEND_FIXTURE_DRAW);
     CHECK(replacement.thread_mismatches == 0);
 
-    /* The software back end again: nothing reaches the table. */
-    nv2a_backend_register(nv2a_backend_software());
+    /* With none, nothing reaches the table. */
+    nv2a_backend_register(nv2a_backend_none());
     first_events = replacement.event_count;
     draw_triangle();
     method(0x0130, 0);

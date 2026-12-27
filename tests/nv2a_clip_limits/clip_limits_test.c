@@ -96,6 +96,7 @@ int main(void)
     static const uint32_t cull[2] = { 0, 1 };
     char name[64];
     int x, k;
+    nv2a_backend_register(nv2a_backend_software());
 #ifdef _WIN32
     _putenv("RECOMP_RASTER_THREADS=1");
 #else

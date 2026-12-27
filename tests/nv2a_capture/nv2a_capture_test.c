@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "nv2a_backend.h"
 #include "nv2a_capture.h"
 
 #define MEM_BYTES 0x40000u
@@ -368,6 +369,7 @@ int main(int argc, char **argv)
     unsigned distinct = 0, i;
     FILE *f;
 
+    nv2a_backend_register(nv2a_backend_software());
     if (argc < 2)
         return 2;
     snprintf(env, sizeof env, "RECOMP_FRAME_CAPTURE=%s", argv[1]);

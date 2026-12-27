@@ -85,6 +85,7 @@ int main(void)
     const uint32_t dst = DST_DMA_AT + DST_OFF;
     uint32_t x, y, bad;
 
+    nv2a_backend_register(nv2a_backend_software());
     /* Objects: the two 2D classes, a DMA object over all of memory and one
      * that starts at DST_DMA_AT and is 64 KB long. */
     object(0, 0x11, 0x1000, 0x62, 0, 0);

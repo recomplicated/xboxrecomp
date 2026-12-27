@@ -173,8 +173,8 @@ static void fixture_sync(uint32_t va, uint64_t bytes)
 void nv2a_backend_fixture_init(Nv2aBackendFixture *fixture)
 {
     memset(fixture, 0, sizeof(*fixture));
-    /* What it does not record goes the software back end's way. */
-    fixture->backend = *nv2a_backend_software();
+    /* What it does not record does nothing. */
+    fixture->backend = *nv2a_backend_none();
     fixture->backend.clear = fixture_clear;
     fixture->backend.draw = fixture_draw;
     fixture->backend.flip = fixture_flip;

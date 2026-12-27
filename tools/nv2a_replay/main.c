@@ -510,6 +510,8 @@ int main(int argc, char **argv)
 #endif
     } else if (strcmp(o.mode, "draw")) {
         play_take_batches(!strcmp(o.mode, "transform"));
+    } else {
+        nv2a_backend_register(nv2a_backend_software());
     }
     if (o.bmp || o.raw || o.expect || s_frames || watch_on())
         nv2a_pb_exec_set_capture(&s_hooks);

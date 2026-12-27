@@ -522,11 +522,39 @@ static int soft_report(const Nv2aReport *r) { (void)r; return 0; }
 static void soft_nothing(void) { }
 static const Nv2aBackend s_soft = {
     soft_draw, soft_clear, soft_blit, soft_flip, soft_sync, soft_memory_freed,
-    soft_nothing, soft_report, soft_nothing, soft_nothing
+    soft_nothing, soft_report, soft_nothing, soft_nothing, 1
 };
 
+/* No back end: the state is followed, and nothing is drawn. */
+static void none_said(void)
+{
+    static int said;
+
+    if (!said++)
+        fprintf(stderr, "[PB] no back end is registered: nothing is drawn\n");
+}
+
+static void none_draw(const Nv2aRawBatch *b) { (void)b; none_said(); }
+static void none_clear(const Nv2aTarget *t, const Nv2aRenderState *rs,
+                       const Nv2aRawClear *c)
+{
+    (void)t; (void)rs; (void)c;
+    none_said();
+}
+static void none_blit(const Nv2aBlit *b) { (void)b; none_said(); }
+static void none_flip(const Nv2aPresent *p) { (void)p; }
+static void none_range(uint32_t va, uint64_t bytes) { (void)va; (void)bytes; }
+static void none_freed(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; }
+static int none_report(const Nv2aReport *r) { (void)r; return 0; }
+static void none_nothing(void) { }
+static const Nv2aBackend s_none = {
+    none_draw, none_clear, none_blit, none_flip, none_range, none_freed,
+    none_nothing, none_report, none_nothing, none_nothing, 0
+};
+const Nv2aBackend *nv2a_backend_none(void) { return &s_none; }
+
 /* The one in use. */
-static const Nv2aBackend *volatile s_be = &s_soft;
+static const Nv2aBackend *volatile s_be = &s_none;
 
 void nv2a_dump_surface_bmp(void)
 {
@@ -3309,6 +3337,11 @@ static void raster_batch_program(void)
     default:
         break;
     }
+    if (g_ftrace == 2 && nv2a_batch_uses_program() && n >= 3)
+        fprintf(stderr, "[FTRACE]     v0 %g %g %g %g  v1 %g %g  v2 %g %g%c",
+                s_xf[0].pos[0], s_xf[0].pos[1], s_xf[0].pos[2],
+                s_xf[0].pos[3], s_xf[1].pos[0], s_xf[1].pos[1],
+                s_xf[2].pos[0], s_xf[2].pos[1], 10);
     /* The batch's triangles, all at once (see xf_queue_push). */
     xf_queue_flush();
 }
@@ -3387,7 +3420,7 @@ static void raster_batch_drawn(void)
     g_batch_handing_over = 1;
     be->draw(&r.b);
     g_batch_handing_over = 0;
-    if (be != &s_soft)
+    if (!be->reads_executor)
         nv2a_note_drawn();
 }
 
@@ -3593,11 +3626,6 @@ static void draw_primitive(void)
                     g_gpu.depth_test, g_gpu.depth_func, g_gpu.depth_mask,
                     g_gpu.tris_drawn - t0,
                     (unsigned long long)(g_gpu.pixels - p0));
-            if ((g_gpu.xf_mode & 3) == 2 && s_xf)
-                fprintf(stderr, "[FTRACE]     v0 %g %g %g %g  v1 %g %g  v2 %g %g%c",
-                        s_xf[0].pos[0], s_xf[0].pos[1], s_xf[0].pos[2],
-                        s_xf[0].pos[3], s_xf[1].pos[0], s_xf[1].pos[1],
-                        s_xf[2].pos[0], s_xf[2].pos[1], 10);
             if (g_gpu.rc_seen) {
                 int st;
                 fprintf(stderr, "[FTRACE]     rc stages %u ctl %08X prog %05X fin %08X %08X",
@@ -3847,7 +3875,7 @@ static void imm_layout(uint16_t lay)
 }
 
 /* A vertex is complete: append its attributes in the layout draw_immediate
- * describes. All 16 for the software back end, which reads them as they are
+ * describes. All 16 for a back end that reads them as they are
  * laid out; for another, the position and those written since BEGIN when
  * the first vertex came (a Crash-mode pileup's debris: tens of thousands of
  * vertices a frame). The others are the same for every vertex, their
@@ -3860,7 +3888,7 @@ static void imm_emit_vertex(void)
     if (!g_gpu.prim)
         return;
     if (!g_gpu.imm_count) {
-        g_gpu.imm_compact = s_be != &s_soft && g_ftrace != 2;
+        g_gpu.imm_compact = !s_be->reads_executor && g_ftrace != 2;
         imm_layout(g_gpu.imm_compact ? (uint16_t)(g_gpu.imm_used | 1u) : 0xFFFFu);
     }
     at = g_gpu.imm_count * g_gpu.imm_stride;
@@ -4410,8 +4438,8 @@ static void soft_blit(const Nv2aBlit *b)
     static int said;
 
     if (!said++)
-        fprintf(stderr, "[PB] image blit: first copy %ux%u, 0x%08X to"
-                " 0x%08X%c", b->row / blit_bpp(s_blit.format), b->h, b->src, b->dst, 10);
+        fprintf(stderr, "[PB] image blit: first copy, %u rows of %u bytes, 0x%08X to"
+                " 0x%08X%c", b->h, b->row, b->src, b->dst, 10);
     /* Bottom up when the destination starts later in the same memory,
      * so an overlapping copy reads each row before it is written. */
     if (d > s)
