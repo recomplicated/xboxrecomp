@@ -11,6 +11,7 @@ All 371 ordinals are routed: every export now has either a per-ordinal `bridge_*
 | `kernel.h` | 829 | Master public header — all types, constants, and function prototypes |
 | `xbox_memory_layout.h` | 204 | Memory layout constants and API |
 | `xbox_memory_layout.c` | 1559 | Memory mapping (RAM, the arena, the device windows), guest registers |
+| `mmio_traps.c` | 379 | Device registers whose accesses fault: AC'97 reset, APU, USB |
 | `guest_heap.c` | 868 | The heap, thread stacks and TIBs, the contiguous window's pages |
 | `guest_watch.c` | 655 | Debugging: `RECOMP_WATCH`, `RECOMP_PEEK` and the watchdog |
 | `guest_jumps.c` | 147 | The title's setjmp, longjmp and C++ exceptions |
