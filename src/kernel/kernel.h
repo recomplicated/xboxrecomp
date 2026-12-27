@@ -938,7 +938,7 @@ typedef struct {
  * 1 if it gave the CPU up. */
 int      xbox_CpuDeviceWait(uint32_t va);
 void     xbox_CpuDeviceEvent(void);
-/* The register list (xbox_memory_layout.c): a name for a register on it,
+/* The register list (nv2a_device.c): a name for a register on it,
  * else NULL; and whether a poll of it waits on the model now. */
 const char *xbox_DevicePollName(uint32_t addr);
 int      xbox_DevicePollSlowNow(uint32_t addr);
@@ -1387,7 +1387,7 @@ void xbox_Cpuid(uint32_t leaf, uint32_t subleaf, uint32_t out[4]);
 enum { XBOX_VBLANK_OFF, XBOX_VBLANK_PACED };
 int xbox_VblankMode(const char *env);
 
-/* The vblank (xbox_memory_layout.c): latches PCRTC_INTR's bit, which is
+/* The vblank (nv2a_device.c): latches PCRTC_INTR's bit, which is
  * write-1-to-clear, and raises its line in PMC_INTR_0; 1. 0 where the
  * register pages are not kept (traps could not be armed). */
 int xbox_Nv2aVblankLatch(void);

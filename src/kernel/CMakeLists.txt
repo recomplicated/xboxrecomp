@@ -26,6 +26,7 @@ set(KERNEL_SOURCES
     kernel_bridge.c
     xbox_memory_layout.c
     guest_phys.c
+    nv2a_device.c
     mmio_traps.c
     guest_heap.c
     guest_watch.c

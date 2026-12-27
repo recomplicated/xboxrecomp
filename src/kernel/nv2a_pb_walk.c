@@ -59,7 +59,7 @@ static void exec_word(uint32_t subch, uint32_t method, uint32_t param)
 static int s_exec_enabled = -1;
 static int s_scan_enabled = -1;
 
-/* Clears the NV2A request bits (xbox_memory_layout.c); called every 256
+/* Clears the NV2A request bits (nv2a_device.c); called every 256
  * words while executing, so kickoffs are answered mid-walk. */
 extern void xbox_Nv2aAckBusyBits(void);
 static uint32_t s_ack_tick;
