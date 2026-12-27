@@ -1,5 +1,5 @@
 /*
- * The host's window on the title's picture (fb_present.c, fb_present_sdl.c):
+ * The host's window on the title's picture (host_window.c, host_window_sdl.c):
  * what the executor tells it, and what a renderer presenting into it may use.
  */
 #ifndef XBOXRECOMP_HOST_WINDOW_H

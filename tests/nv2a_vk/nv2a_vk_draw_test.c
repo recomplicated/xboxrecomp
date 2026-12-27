@@ -93,7 +93,7 @@ int xbox_ContiguousViews(void **window, void **tiled, size_t *tiled_bytes,
 }
 static unsigned s_windowed;                      /* from guest memory */
 static int s_external = -1;
-/* As fb_present.c: the host's window takes a frame unless a renderer owns it. */
+/* As host_window.c: the host's window takes a frame unless a renderer owns it. */
 void xbox_HostFrameDone(const HostFrame *f)
 {
     if (f->va && !(s_external & 1))
@@ -116,7 +116,7 @@ void xbox_HostSleepNs(uint64_t ns) { (void)ns; Sleep(1); }
 static void *s_window;
 void *xbox_FramebufferWindowHandle(void) { return s_window; }
 void xbox_FramebufferWindowSetExternal(int on) { s_external = on; }
-/* As fb_present.c: at once when the window is open, else when it opens. */
+/* As host_window.c: at once when the window is open, else when it opens. */
 static void (*volatile s_on_open)(void *hwnd);
 void xbox_FramebufferWindowOnOpen(void (*fn)(void *hwnd))
 {

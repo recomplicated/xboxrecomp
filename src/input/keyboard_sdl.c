@@ -1,7 +1,7 @@
 /*
  * The SDL window's keys into the key table (keyboard.c), on POSIX hosts.
  *
- * The presenter's main loop (src/video/fb_present_sdl.c) hands every event
+ * The presenter's main loop (src/video/host_window_sdl.c) hands every event
  * here and has no key logic of its own, so tests/input_keyboard_sdl drives
  * these rules with synthetic events without linking the presenter.
  *

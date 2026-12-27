@@ -1,5 +1,5 @@
 /* Windows only: the GDI framebuffer presenter is Windows-only; POSIX hosts present through
- * fb_present_sdl.c.
+ * host_window_sdl.c.
  */
 #if defined(_WIN32)
 #include <windows.h>
@@ -12,7 +12,7 @@
 #define xbox_GetMemoryOffset present_test_memory_offset
 #define nv2a_hook_pvideo_snapshot present_test_pvideo_snapshot
 #define nv2a_hook_pvideo_consume present_test_pvideo_consume
-#include "../../src/video/fb_present.c"
+#include "../../src/video/host_window.c"
 #undef xbox_GetMemoryOffset
 
 #define FRAME_VA 0x1000u
@@ -399,5 +399,5 @@ int main(void)
 
 #else
 #include <stdio.h>
-int main(void) { printf("fb_present: Windows-only, skipped\n"); return 77; }
+int main(void) { printf("host_window: Windows-only, skipped\n"); return 77; }
 #endif

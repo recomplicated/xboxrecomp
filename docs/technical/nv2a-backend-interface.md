@@ -48,7 +48,7 @@ input, audio and rumble services. It is started by
 
 | Path | Switch | When |
 |---|---|---|
-| GDI, from guest memory, on a 16 ms timer (`fb_present.c`) | `RECOMP_FB_WINDOW` alone | No back end shows the picture itself |
+| GDI, from guest memory, on a 16 ms timer (`host_window.c`) | `RECOMP_FB_WINDOW` alone | No back end shows the picture itself |
 | D3D11 swap chain, from guest memory (`gpu_present.c`) | `RECOMP_D3D_PRESENT=1` | As above; skipped once a back end has the window |
 | The Vulkan renderer's swap chain on the same window (`nv2a_vk_present.c`) | `RECOMP_NV2A_VK=1` | Every game we build |
 
@@ -345,7 +345,7 @@ clear.
 `flip` returning 0 keeps meaning "the host shows guest memory", told to the
 host through one call). `HostFrame`, `xbox_HostFrameDone` and
 `xbox_HostFrameDrawing` are in `src/video/host_window.h`; both windows
-(`fb_present.c`, and `fb_present_sdl.c` for POSIX) implement them, and the
+(`host_window.c`, and `host_window_sdl.c` for POSIX) implement them, and the
 old setters, `Present`, `Start` and `nv2a_pb_exec_shown_format()` are gone
 from the header and the executor (internal to each window now). Who calls:
 the executor's flip (`xbox_HostFrameDone`, once per flip, `va` 0 when the
@@ -357,7 +357,7 @@ tests that stood in for the window take the two calls instead
 (`NV2A_STUBS_OWN_HOST_FRAME` replaces `_OWN_START` and `_OWN_PRESENT`); new
 checks: the dump-sync test sees a frame its back end showed reach the
 host as `shown` and not be copied (gone with `shown`, below), and the
-`fb_present` test shows an
+`host_window` test shows an
 X1R5G5B5 picture from the format the call carries. Not done: the SDL window
 was syntax-checked with gcc only (no SDL on this machine), not built or run;
 no game has run with stage F.
@@ -395,7 +395,7 @@ window. Nothing that reads a Vulkan frame relied on the answer:
 `nv2a-replay` stores before it reads the picture, and the Vulkan tests read
 with copy-back always or after `nv2a_vk_store()`. Tests: the Vulkan back end
 owns the window from init through a flip with copy-back always and no swap
-chain, and hands the host nothing to draw; the `fb_present` test takes no
+chain, and hands the host nothing to draw; the `host_window` test takes no
 frame while a renderer owns the window. The software back end's frames are
 the host window's, as before.
 

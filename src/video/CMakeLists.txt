@@ -1,6 +1,6 @@
 # The host's window on the title's picture.
 add_library(xbox_video STATIC
-    fb_present.c
+    host_window.c
 )
 target_include_directories(xbox_video PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -11,9 +11,9 @@ target_include_directories(xbox_video PUBLIC
 target_link_libraries(xbox_video PUBLIC xbox_input xbox_nv2a xr_settings)
 if(NOT WIN32)
     # The framebuffer window on POSIX hosts: SDL2, on the process main thread
-    # (fb_present_sdl.c), which then also pumps the events the game
+    # (host_window_sdl.c), which then also pumps the events the game
     # controllers are read from.
     find_package(SDL2 REQUIRED)
-    target_sources(xbox_video PRIVATE fb_present_sdl.c)
+    target_sources(xbox_video PRIVATE host_window_sdl.c)
     target_link_libraries(xbox_video PUBLIC SDL2::SDL2)
 endif()

@@ -1,7 +1,7 @@
 /**
- * Show the guest framebuffer in a window: the POSIX half of fb_present.c.
+ * Show the guest framebuffer in a window: the POSIX half of host_window.c.
  *
- * fb_present.c is Win32 GDI and runs its window on a thread of its own. That
+ * host_window.c is Win32 GDI and runs its window on a thread of its own. That
  * cannot work on macOS, where AppKit -- and so SDL's video and event pump --
  * only runs on the process main thread, and the guest would otherwise own
  * that thread for the whole run. So the shape is inverted here:

@@ -129,7 +129,7 @@ static void rumble_focus(DWORD port)
 }
 
 /* The keyboard on port 0 (RECOMP_KEYBOARD=1) comes from keyboard.c, shared
- * with the SDL backend; the GDI window in fb_present.c records the keys. */
+ * with the SDL backend; the GDI window in host_window.c records the keys. */
 
 void xbox_InputInit(void)
 {
@@ -293,7 +293,7 @@ static BOOL  g_controller_connected[XBOX_MAX_CONTROLLERS];
 static DWORD g_packet[XBOX_MAX_CONTROLLERS];
 
 /* Set while the framebuffer window's main thread pumps SDL events
- * (src/video/fb_present_sdl.c). The pump already updates the controllers,
+ * (src/video/host_window_sdl.c). The pump already updates the controllers,
  * and SDL_GameControllerUpdate pumps events itself, which on macOS must only
  * happen on the main thread; so then this side only reads them. */
 static SDL_atomic_t g_main_pump;

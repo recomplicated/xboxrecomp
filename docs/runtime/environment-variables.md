@@ -106,7 +106,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_TEX_STATE` | off | Texture state per report. | `nv2a_pb_exec.c` |
 | `RECOMP_TEX_DUMP=<prefix>` | off | Writes each distinct texture as a BMP, first use only. | `nv2a_pb_exec.c` |
 | `RECOMP_TEX_DUMP_EVERY=N` | 0 | Dumps every Nth texture bind instead. | `nv2a_pb_exec.c` |
-| `RECOMP_FB_DUMP=<prefix>` | off | Writes the draw surface as a BMP at each report. | `nv2a_pb_exec.c`, `fb_present.c` |
+| `RECOMP_FB_DUMP=<prefix>` | off | Writes the draw surface as a BMP at each report. | `nv2a_pb_exec.c`, `host_window.c` |
 | `RECOMP_FB_DUMP_FLIPS` | off | `1` dumps every flip; any other value names a file whose existence turns dumping on. | `nv2a_pb_exec.c` |
 | `RECOMP_NV2A_VK` | none | Who draws: `1` Vulkan, `0` the CPU rasteriser. With `RECOMP_PB_EXEC` set and this not, the process ends at start with a line that says so. Vulkan takes a build with `XBOXRECOMP_NV2A_VK` ([design](../technical/nv2a-vulkan.md)). Needs `RECOMP_PB_EXEC=1`. If Vulkan cannot start, the process ends with one `[NV2A-VK]` line that says why. Windows. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_STATS=1` | off | With the above: what a frame took, every 60 flips. Times every draw, which costs about 0.2 ms a frame of 1,300. Also lists why surfaces went to guest memory and why overlapping ones were not combined on the card, the draws and clears refused (into a target the card cannot draw: not drawn) since the start, the batches not drawn since the start because the card cannot transform their vertices, by reason, and the 2D copies done on the card and in guest memory since the start (why, for those over drawn surfaces: said once each), and each kind of pipeline drawn with, once, and whether it was compiled ahead. | `nv2a_vk.c` |
@@ -154,14 +154,14 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 
 | Variable | Default | What it does | Where |
 |---|---|---|---|
-| `RECOMP_FB_WINDOW` | off | Opens a window showing the frame buffer. | `fb_present.c`, `fb_present_sdl.c` |
-| `RECOMP_FB_VA=<va>` | follows the draw surface | Pins the window to one guest address. | `fb_present.c` |
-| `RECOMP_FB_WINDOW_DUMP_EVERY=N` | 0 | With `RECOMP_FB_DUMP`: dumps what the window shows every N frames. Not once Vulkan has the window (`RECOMP_NV2A_VK_PRESENT_DUMP`). | `fb_present.c` |
-| `RECOMP_WINDOW_SCALE=1..8` | 2; on Windows as large on a scaled screen (4 at 200%) | Client-area scale, in the screen's own pixels. | `fb_present.c`, `fb_present_sdl.c` |
-| `RECOMP_FULLSCREEN=off\|on` | off | Starts fullscreen (Win32 and SDL presenters). | `fb_present.c`, `fb_present_sdl.c` |
-| `RECOMP_HEADLESS` | off | No window and a dummy audio driver. | `fb_present_sdl.c`, `apu_sdl2.c` |
-| `RECOMP_CLOSE_KEEPS_RUNNING=1` | off | Closing the window only closes it instead of exiting the process. | `fb_present.c` |
-| `RECOMP_PRESENT_VSYNC=mailbox\|fifo\|adaptive\|immediate` | fifo | How the Vulkan window waits for the display ([which](../technical/nv2a-vulkan.md#the-window)); `immediate` does not wait. The SDL presenter knows only `immediate` (vsync off) and the rest (on). | `fb_present_sdl.c`, `nv2a_vk_present.c` |
+| `RECOMP_FB_WINDOW` | off | Opens a window showing the frame buffer. | `host_window.c`, `host_window_sdl.c` |
+| `RECOMP_FB_VA=<va>` | follows the draw surface | Pins the window to one guest address. | `host_window.c` |
+| `RECOMP_FB_WINDOW_DUMP_EVERY=N` | 0 | With `RECOMP_FB_DUMP`: dumps what the window shows every N frames. Not once Vulkan has the window (`RECOMP_NV2A_VK_PRESENT_DUMP`). | `host_window.c` |
+| `RECOMP_WINDOW_SCALE=1..8` | 2; on Windows as large on a scaled screen (4 at 200%) | Client-area scale, in the screen's own pixels. | `host_window.c`, `host_window_sdl.c` |
+| `RECOMP_FULLSCREEN=off\|on` | off | Starts fullscreen (Win32 and SDL presenters). | `host_window.c`, `host_window_sdl.c` |
+| `RECOMP_HEADLESS` | off | No window and a dummy audio driver. | `host_window_sdl.c`, `apu_sdl2.c` |
+| `RECOMP_CLOSE_KEEPS_RUNNING=1` | off | Closing the window only closes it instead of exiting the process. | `host_window.c` |
+| `RECOMP_PRESENT_VSYNC=mailbox\|fifo\|adaptive\|immediate` | fifo | How the Vulkan window waits for the display ([which](../technical/nv2a-vulkan.md#the-window)); `immediate` does not wait. The SDL presenter knows only `immediate` (vsync off) and the rest (on). | `host_window_sdl.c`, `nv2a_vk_present.c` |
 | `RECOMP_PRESENT_FILTER=point\|linear` | linear | How the Vulkan window scales a picture to its size. | `nv2a_vk_present.c` |
 | `RECOMP_PRESENT_SMOOTHING=off\|fxaa\|smaa` | off | Smooths the edges of the finished picture, text too ([how](../technical/nv2a-vulkan.md#the-window)). Also in the settings menu (Esc), as Edge smoothing. | `nv2a_vk_smooth.c` |
 | `RECOMP_VIDEO_WIDESCREEN=off\|on` | on with the Vulkan renderer, else off | The console's widescreen setting, as the title reads it; wins over the renderer's. This does not resize the host window or renderer output. | `kernel_xbox.c` |
@@ -212,7 +212,7 @@ See [xbox_input](../../src/input/README.md).
 | `RECOMP_MKB` | off | Keyboard-and-mouse layer (Enter is Start; Esc is the settings menu's); tuned by the variables below. | `mkb_input.c` |
 | `RECOMP_MKB_SENS`, `RECOMP_MKB_DZ`, `RECOMP_MKB_ACC`, `RECOMP_MKB_FULL`, `RECOMP_MKB_INVERT_Y`, `RECOMP_MKB_SWAP_STICKS` | built in | The keyboard-and-mouse layer's tuning, over `settings.ini`'s `[mouse]` (`sens=`, `dz=`, `acc=`, `full=`, `invert_y=`, `swap_sticks=`). | `mkb_input.c` |
 | `RECOMP_PAD_MENU_MS` | 750 | How long a pad's Back button is held, in milliseconds, to open or close the Vulkan renderer's settings menu (as Esc). A shorter press goes to the title when it is released, Back with Start at once. `0`: Back is always the title's. | `pad_hold.c` |
-| `RECOMP_KEY_TRACE` | off | Prints the first 40 key-downs. | `keyboard_sdl.c`, `fb_present.c` |
+| `RECOMP_KEY_TRACE` | off | Prints the first 40 key-downs. | `keyboard_sdl.c`, `host_window.c` |
 | `RECOMP_INPUT_DIAG` | off | Reports whether the input chain is wired. | `usb_gamepad.c` |
 | `RECOMP_RUMBLE=on\|console\|off` | on | Rumble (`[input] rumble` in `settings.ini`); `console` maps it as a console pad's motors respond ([the Rumble tab](../technical/nv2a-vulkan.md), F1, switches that while playing, not kept). | `ohci.c`, `rumble_map.c` |
 | `RECOMP_RUMBLE_MAP_LARGE`, `RECOMP_RUMBLE_MAP_SMALL`, `RECOMP_RUMBLE_CURVE` | 30, 20, 3.5 | With `console`: where each motor starts, in percent, and the curve above it (1 to 8). | `rumble_map.c` |

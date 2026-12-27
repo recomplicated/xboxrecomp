@@ -6370,7 +6370,7 @@ static int picture_copy(uint32_t va, uint32_t pitch, uint32_t aa_sy, uint32_t *s
     } else {
         uint8_t *px;
 
-        /* As the window reads it (fb_present.c): 640 wide, 1280 with AA. */
+        /* As the window reads it (host_window.c): 640 wide, 1280 with AA. */
         if (pitch != 640 * 2 && pitch != 640 * 4 && pitch != 640 * 8)
             return -1;
         if (!guest_span_ok(va, (uint64_t)pitch * rows))

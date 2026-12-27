@@ -309,7 +309,7 @@ void nv2a_vk_present_unlock(int always)
 }
 
 /* Nothing else shows the pictures: the process ends, as when its window is
- * closed (fb_present.c). */
+ * closed (host_window.c). */
 static void stop(const char *why)
 {
     fprintf(stderr, "[NV2A-VK] cannot show the pictures: %s\n", why);

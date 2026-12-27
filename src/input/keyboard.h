@@ -4,8 +4,8 @@
  * One key table and one key map for every host. The table is indexed by
  * Windows virtual-key codes, because that is what the Win32 windows already
  * receive; the SDL window (keyboard_sdl.c) turns SDL keycodes into the same
- * codes. Writers: the GDI window (fb_present.c) and the SDL main loop
- * (fb_present_sdl.c). Reader: xbox_InputGetState() for port 0, through
+ * codes. Writers: the GDI window (host_window.c) and the SDL main loop
+ * (host_window_sdl.c). Reader: xbox_InputGetState() for port 0, through
  * xbox_InputKeyboardPoll().
  *
  * The map is resolved by the mapping rules of input_map.h, which read this
@@ -90,7 +90,7 @@ void xbox_InputKeySet(int vk, int down);
 /* Release every key (focus lost). */
 void xbox_InputKeysClear(void);
 
-/* For the Win32 window (fb_present.c), here so every host tests them.
+/* For the Win32 window (host_window.c), here so every host tests them.
  *
  * WM_KEYDOWN reports both Shifts as VK_SHIFT, both Ctrls as VK_CONTROL and
  * both Alts as VK_MENU. The side-specific code (VK_LSHIFT ...) for such a
