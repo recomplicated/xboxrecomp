@@ -1646,7 +1646,7 @@ static const char *slot_make(Slot *s)
 }
 
 /* Esc: the settings menu, or shuts either. F1: the developer options. F10: the
- * performance panel. F7: sharper textures on and off, saved as from the menu. F8: a
+ * performance panel. F7: upscaled textures on and off, saved as from the menu. F8: a
  * frame capture, when capture is on (RECOMP_FRAME_CAPTURE, or the menu). Pause: an
  * audio mark. */
 static int key_pressed(unsigned key)

@@ -193,7 +193,7 @@ const char *unsupported(int which)
     if (which == NV2A_VK_SET_EXACT_DEPTH && !nv2a_vk_exact_depth_can())
         return "Not supported by this graphics card or its driver.";
     if (which == NV2A_VK_SET_TEXTURE_UPSCALE && !nv2a_vk_texture_upscale_can())
-        return "The folder upscaled beside the game has none. For the games that have them, the launcher makes them.";
+        return "There are none yet. Create them in the launcher, under Textures.";
     return nullptr;
 }
 
@@ -208,7 +208,7 @@ void setting_unsupported(int which, float left)
     for (ImGuiCol c : bars)
         ImGui::PushStyleColor(c, ImVec4(0.25f, 0.25f, 0.25f, 1.0f));     // selected: readable
     stepper(nv2a_vk_setting_label(which), false, left,
-            which == NV2A_VK_SET_TEXTURE_UPSCALE ? "None made" : "Not supported", false, false, &round);
+            which == NV2A_VK_SET_TEXTURE_UPSCALE ? "Not created" : "Not supported", false, false, &round);
     ImGui::PopStyleColor(4);
     help_is(unsupported(which), nullptr);
     ImGui::PopID();

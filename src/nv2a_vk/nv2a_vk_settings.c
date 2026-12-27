@@ -277,11 +277,10 @@ static const struct {
       "stretched. For black bands a game leaves at the edges." },
     { "texture_upscale", "RECOMP_NV2A_VK_TEXTURE_UPSCALE", ENV_HERE, kOff, kOffSays, upscale_is,
       upscale_set, 0, 0, 0,
-      "Sharper textures",
-      "F7. Experimental. The game's textures at twice their size, made sharper ahead of playing "
-      "by a small neural network (the game's launcher makes them), in the folder upscaled beside "
-      "the game. Each looks as before until its file has been read.\n"
-      "Costs up to 1 GB of the graphics card's memory." },
+      "Upscaled textures",
+      "Shows the game's textures at twice their size, clearer up close. Create them first in "
+      "the launcher, under Textures. F7 turns them on or off.\n"
+      "Experimental. Uses up to 1 GB of graphics memory." },
     { "menu_opened", NULL, 0, kOpened, NULL, menu_opened_is, menu_opened_set, 0, 0, 0,
       NULL, NULL } };
 

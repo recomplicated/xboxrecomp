@@ -22,14 +22,14 @@ static uint64_t version_of(uint64_t maker, const uint64_t *leave)
 
 static int usage(const char *title)
 {
-    printf("Makes %s's textures sharper ahead of playing, once: every texture in the\n"
-           "game's files twice as large, for the game to pick up.\n\n"
+    printf("Creates upscaled textures for %s: every texture in the game's files at\n"
+           "twice its size, for the game to use.\n\n"
            "    <this program> <the game's unpacked files> [--to <folder>] [--gpu <name>]\n"
            "    <this program> --version\n\n"
            "--to: where they go; the folder `upscaled` beside this program if not said.\n"
            "--gpu: part of the graphics card's name, where there is more than one.\n"
            "--version: that of the sets it makes, which a whole one has in its set.txt.\n"
-           "Stopped half way, it goes on from there the next time.\n", title);
+           "If it is stopped, run it again to continue.\n", title);
     return 2;
 }
 
@@ -146,7 +146,7 @@ int prebuild_main(const char *title, const char *const *skip, const uint64_t *le
         fprintf(stderr, "%s\n", why);
         return 1;
     }
-    printf("On the %s\n", net_gpu());
+    printf("Using the %s\n", net_gpu());
 
     /* Beside whatever else the computer does. */
     SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
@@ -156,6 +156,6 @@ int prebuild_main(const char *title, const char *const *skip, const uint64_t *le
         printf(", %u could not be", failed);
     printf("\n");
     if (why)
-        fprintf(stderr, "Stopped before the end: %s. Started again, it goes on from here.\n", why);
+        fprintf(stderr, "Not finished: %s. Run it again to continue.\n", why);
     return !why && !failed && set_total(all, version) ? 0 : 1;
 }
