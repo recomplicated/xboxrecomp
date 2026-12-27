@@ -15,10 +15,13 @@
 #include <string.h>
 #if defined(_WIN32)
 #include <windows.h>
-#define NV_TLS __declspec(thread)
 #else
 #include <pthread.h>              /* the raster worker pool */
 #include <unistd.h>               /* sysconf(_SC_NPROCESSORS_ONLN) */
+#endif
+#if defined(_MSC_VER)             /* MinGW ignores __declspec(thread) */
+#define NV_TLS __declspec(thread)
+#else
 #define NV_TLS __thread
 #endif
 #include "nv2a_exec_private.h"
