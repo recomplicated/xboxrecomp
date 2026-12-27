@@ -9,6 +9,7 @@
 #include "kernel.h"
 #include "guest_guard.h"
 #include "nv2a_perf.h"
+#include "nv2a_wait_stats.h"    /* RECOMP_GPU_WAIT_LOG */
 #include "platform/host_time.h"   /* xbox_HostNowNs */
 #include <stdio.h>
 #include <stdlib.h>
@@ -370,8 +371,12 @@ void xbox_Nv2aAckBusyBits(void)
          * bits of the same word meanwhile. */
         if (*r & mask) {
             InterlockedAnd((volatile LONG *)r, (LONG)~mask);
-            if (NV2A_ACK[i].offset == NV2A_ACK_PFB_FLUSH)
+            if (NV2A_ACK[i].offset == NV2A_ACK_PFB_FLUSH) {
                 xbox_CpuDeviceEvent();
+                ws_flush();
+            } else if (ws_on()) {
+                ws.ack[i]++;
+            }
         }
     }
 }
@@ -389,6 +394,7 @@ void xbox_Nv2aAckKickoff(void)
     if (*r & 0x00010000) {
         InterlockedAnd(r, ~(LONG)0x00010000);
         xbox_CpuDeviceEvent();
+        ws_flush();
     }
 }
 
@@ -400,13 +406,18 @@ static void nv2a_thread_duties(void)
 {
     volatile uint32_t *regs = (volatile uint32_t *)g_nv2a_memory;
 
-    if (g_guest_guard_waiting)
+    if (g_guest_guard_waiting) {
+        if (ws_on())
+            ws.guard++;
         guest_guard_poll();
+    }
     xbox_Nv2aAckBusyBits();
     for (size_t i = 0; i < sizeof(NV2A_IDLE) / sizeof(NV2A_IDLE[0]); i++) {
         volatile uint32_t *r =
             (volatile uint32_t *)((char *)regs + NV2A_IDLE[i].offset);
         if ((*r & NV2A_IDLE[i].idle_mask) != NV2A_IDLE[i].idle_mask) {
+            if (ws_on())
+                ws.idle_bit[i]++;
             *r |= NV2A_IDLE[i].idle_mask;
         }
     }
@@ -783,12 +794,15 @@ void xbox_Nv2aPgraphTrapWait(void)
 {
     volatile LONG *pmc = (volatile LONG *)((char *)g_nv2a_memory + NV2A_ACK_PMC_INTR_0);
     uint64_t start, asked = 0, duties = 0, said = 0, now;
+    int place;
 
     if (!xbox_Nv2aPgraphTrapOn() || (PG_REG(PGRAPH_FIFO_OFF) & 1))
         return;
     start = xbox_HostNowNs();
+    place = ws_wait_begin(WS_TRAP);
     while (!(PG_REG(PGRAPH_FIFO_OFF) & 1)
            && !InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
+        ws_wait_turn();
         xbox_Nv2aAckKickoff();
         now = xbox_HostNowNs();
         if (!duties || now - duties >= 200000u) {
@@ -808,6 +822,7 @@ void xbox_Nv2aPgraphTrapWait(void)
         }
         YieldProcessor();
     }
+    ws_wait_end(place, start);
 }
 
 /* A flip method of the pushbuffer: the indices move in PGRAPH_SURFACE. */
@@ -852,7 +867,7 @@ static void pgraph_status(uint32_t v)
 int xbox_Nv2aFlipStall(void)
 {
     uint64_t start, said = 0;
-    int was;
+    int was, place;
 
     if (!xbox_Nv2aPgraphTrapOn())
         return 0;
@@ -861,10 +876,12 @@ int xbox_Nv2aFlipStall(void)
     pgraph_status(1);
     was = nv2a_perf_phase(NV2A_PERF_HOLD);
     start = xbox_HostNowNs();
+    place = ws_wait_begin(WS_FLIP);
     while (nv2a_flip_stalled(PG_REG(PGRAPH_SURFACE_OFF))
            && !InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
         uint64_t s = (xbox_HostNowNs() - start) / 1000000000u;
 
+        ws_wait_turn();
         nv2a_thread_duties();
         if (s > said && s <= 5) {
             said = s;
@@ -875,6 +892,7 @@ int xbox_Nv2aFlipStall(void)
         }
         Sleep(0);
     }
+    ws_wait_end(place, start);
     nv2a_perf_phase(was);
     pgraph_status(0);
     return 1;
@@ -938,10 +956,13 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
         uint32_t put;
 
         nv2a_perf_phase(NV2A_PERF_TITLE);
+        ws_idle_turn();
         nv2a_thread_duties();
         now_ms = GetTickCount();
         put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
         if (put != last_put || (now_ms - last_put_ms) > 2000) {
+            if (put != last_put)
+                ws_submission();
             nv2a_perf_phase(NV2A_PERF_WORK);
             nv2a_walk_to(put, now_ms);
             nv2a_pb_exec_idle();
@@ -960,7 +981,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                 fflush(stderr);
             }
         } else {
+            uint64_t t = ws_on() ? xbox_HostNowNs() : 0;
+
             nv2a_pb_exec_idle_poll();
+            ws_poll(t);
         }
         /* PCRTC_START: the frame buffer the title has put on screen. */
         if (g_nv2a_trace) {
