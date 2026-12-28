@@ -329,7 +329,8 @@ NTSTATUS __stdcall xbox_NtDuplicateObject(
     ULONG Options)
 {
     HANDLE hProcess = GetCurrentProcess();
-    DWORD dwOptions = 0;
+    /* No access mask to pass on: Xbox handles have no access rights. */
+    DWORD dwOptions = DUPLICATE_SAME_ACCESS;
 
     if (!TargetHandle)
         return STATUS_INVALID_PARAMETER;
@@ -337,9 +338,6 @@ NTSTATUS __stdcall xbox_NtDuplicateObject(
     /* Xbox DUPLICATE_CLOSE_SOURCE = 0x1, same as Win32 */
     if (Options & 0x1)
         dwOptions |= DUPLICATE_CLOSE_SOURCE;
-    /* Xbox DUPLICATE_SAME_ACCESS = 0x2, same as Win32 */
-    if (Options & 0x2)
-        dwOptions |= DUPLICATE_SAME_ACCESS;
 
     if (!DuplicateHandle(hProcess, SourceHandle, hProcess, TargetHandle,
                          0, FALSE, dwOptions)) {

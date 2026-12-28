@@ -6862,14 +6862,15 @@ static void bridge_NtDuplicateObject(void)
     uint32_t target_va = STACK_ARG(1);
     HANDLE src = bridge_resolve_handle(STACK_ARG(0));
     HANDLE dup = NULL;
-    DWORD opts = 0;
+    /* The Xbox call takes no access mask: its handles have no access rights.
+     * Without SAME_ACCESS the host would make one with none. */
+    DWORD opts = DUPLICATE_SAME_ACCESS;
 
     if (!target_va) {
         g_eax = 0xC000000Du;   /* STATUS_INVALID_PARAMETER */
         return;
     }
     if (STACK_ARG(2) & 0x1) opts |= DUPLICATE_CLOSE_SOURCE;
-    if (STACK_ARG(2) & 0x2) opts |= DUPLICATE_SAME_ACCESS;
 
     if (!DuplicateHandle(GetCurrentProcess(), src, GetCurrentProcess(),
                          &dup, 0, FALSE, opts)) {
