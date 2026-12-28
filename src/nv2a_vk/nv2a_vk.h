@@ -92,10 +92,10 @@ int nv2a_vk_exact_depth_is(void);
 int nv2a_vk_exact_depth_can(void);
 
 /* Drawn at 2x or more: a flat picture with its texels one to the title's pixel
- * (text, a HUD icon) sampled at the centre of the title's pixel, so it looks as
- * at 1x; a linear filter between texels would take in a font's next glyph
- * (RECOMP_NV2A_VK_SHARP_2D=on|off). On by default. Any thread, any time: from
- * the next batch on. */
+ * (text, a HUD icon) read no nearer its edges than at 1x, past which a linear
+ * filter would take in what lies next to it, a font's next glyph
+ * (nv2a_vk_edges.h; RECOMP_NV2A_VK_SHARP_2D=on|off). On by default. Any
+ * thread, any time: from the next batch on. */
 void nv2a_vk_sharp_2d(int on);
 int nv2a_vk_sharp_2d_is(void);
 

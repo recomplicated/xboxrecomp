@@ -9,6 +9,7 @@ layout(location = 9) out vec4 o_b0;
 layout(location = 10) out vec4 o_b1;
 layout(location = 11) flat out vec4 o_flat_b0;
 layout(location = 12) flat out vec4 o_flat_b1;
+layout(location = 17) flat out uint o_rectangle;     // which of the batch's
 #ifdef EXACT_DEPTH
 // The depth in the title's units, a float and what it leaves out of the double
 // program.vert worked out, and the scale to 0..1 (0: the GPU's depth). batch.frag
@@ -154,4 +155,5 @@ void emit(vec4 pos, vec4 d0, vec4 d1, vec4 b0, vec4 b1, float size, float fog, v
     o_fog = fog_distance(fog);
     for (int i = 0; i < 4; i++)
         o_tex[i] = tex[i];
+    o_rectangle = uint(gl_VertexIndex) >> 2;
 }

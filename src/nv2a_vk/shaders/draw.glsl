@@ -6,8 +6,8 @@ struct Stage {
     uint smp;
     uint flags;         // 1: alpha kill, 2: the image has four border texels
                         // on each side, 4: depths, 8: four compared, 16: what
-                        // is there is 1 over each, 32: a flat picture one
-                        // texel to a pixel sampled as drawn at 1x (sharp())
+                        // is there is 1 over each, 32: read within limits
+                        // (nv2a_vk_edges.h)
     vec2 scale;         // coordinates to normalised ones
     vec2 lum;           // bump luminance: scale, offset; or what a depth is
                         // taken times, both of them
@@ -47,7 +47,8 @@ struct Draw {
     float offset_factor;    // times the depth's largest slope (exact depth)
     uint fade_image;    // faded(): the surface before this, among the 2D ones
     uint fade_by;       // what it is taken times, R8G8B8; bit 24: six bits of green
-    uint unused0, unused1;
+    uint limits;        // where its rectangles' are, in vec4s: one a stage
+    uint unused;
     Stage stage[4];
 };
 

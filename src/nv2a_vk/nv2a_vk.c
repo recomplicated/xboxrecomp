@@ -33,6 +33,7 @@
 #include "nv2a_vk_upscaled.h"
 #include "nv2a_vk_settings.h"
 #include "nv2a_vk_tex.h"
+#include "nv2a_vk_edges.h"
 #include "nv2a_vk_vtx.h"
 #include "platform/host_log.h"
 #include "platform/win_dpi.h"
@@ -5485,6 +5486,24 @@ static int depth_scale(const Nv2aVkDepth *d, float *out)
     return most > 1e38;
 }
 
+/* Of the draw being filled in, for nv2a_vk_edges(): its stages' sizes, and what came of them. */
+static float s_edge_size[4][2];
+static Nv2aVkEdges s_edges;
+
+static void find_edges(GpuDraw *d, const Nv2aRawBatch *b, const Nv2aVkVertices *plan)
+{
+    uint32_t st;
+
+    s_edges.count = 0;
+    if (!s_sharp_2d || g.scale < 2)
+        return;
+    nv2a_vk_edges(b, plan, b->inline_data ? (const uint8_t *)b->inline_data
+                                          : vertices_memory(plan), s_edge_size, &s_edges);
+    for (st = 0; st < 4; st++)
+        if (s_edges.stages >> st & 1)
+            d->stage[st].flags |= 32;
+}
+
 /* The stage's texture and how to sample it, by its program. May flush. */
 static void fill_stage(GpuDraw *d, const Nv2aRawBatch *b, uint32_t st, uint32_t mode)
 {
@@ -5550,9 +5569,12 @@ static void fill_stage(GpuDraw *d, const Nv2aRawBatch *b, uint32_t st, uint32_t 
     if (s_hooks && t.id)
         s_hooks->sampled(t.id, reg[0x08 / 4], filter, b->regs[0x030C / 4] & 1);
     s->flags |= (reg[0x0C / 4] >> 2) & 1;           /* ALPHA_KILL_ENABLE */
-    if (s_sharp_2d && t.kind == 1 && !(s->flags & 4) && ((filter >> 24) & 0xF) != 1)
-        s->flags |= 32;                 /* batch.frag's sharp(): it tells which draws. Set at
-                                         * a scale of 1 too, where it does nothing: one shader for all */
+    /* What the GPU drew (no t.texture) is as large as the picture: nothing is next to it. */
+    if (mode == 1 && t.kind == 1 && t.texture && !(s->flags & 4)
+        && ((filter >> 24) & 0xF) != 1) {
+        s_edge_size[st][0] = t.linear ? 1.0f : (float)bt->t.width;
+        s_edge_size[st][1] = t.linear ? 1.0f : (float)bt->t.height;
+    }
     /* SET_TEXTURE_SET_BUMP_ENV_MAT holds D3D's 00, 01, 11, 10: a title's
      * plain (0.5, 0.5) scaling arrives as 0.5, 0, 0.5, 0. */
     s->bump[0] = as_float(reg[0x28 / 4]);
@@ -5828,7 +5850,7 @@ static void draw_open(const Nv2aRawBatch *b, const Nv2aVkVertices *plan,
 {
     VkDeviceSize need = (VkDeviceSize)indices * 4 + 4 * sizeof(GpuDraw) + 4096
         + plan->bytes + sizeof plan->header + PROGRAM_BYTES + CONSTANT_BYTES
-        + (FIXED_MATRICES + FIXED_REST) * 4u + 32u;
+        + (FIXED_MATRICES + FIXED_REST) * 4u + 32u + s_edges.count * 16u + 16u;
 
     if (fill[0] != fill[1])
         need *= 2;
@@ -6041,7 +6063,9 @@ static int draw(const Nv2aRawBatch *b)
     if (!indices || !scissor.extent.width || !scissor.extent.height)
         return 1;
     zeta_for_batch(b);
+    memset(s_edge_size, 0, sizeof s_edge_size);
     fill_draw(&d, b);
+    find_edges(&d, b, &plan);
     if (gpu == 2)
         fixed_words(b, &plan, s_fixed);
     if (nv2a_vk_quality_next())
@@ -6058,6 +6082,15 @@ static int draw(const Nv2aRawBatch *b)
         vkCmdSetLineWidth(g.cmd, line_width(b));
     if (!draw_upload(b, gpu, &plan, part, &vertex))
         return 1;
+    if (s_edges.count) {
+        VkDeviceSize at;
+        uint8_t *map = stream(s_edges.count * 16u, 16, &at);
+
+        if (!map)
+            return 1;
+        memcpy(map, s_edges.limits, s_edges.count * 16u);
+        d.limits = (uint32_t)(at / 16);
+    }
     sides = fill[0] != fill[1] ? 2 : 1;             /* back faces after front ones */
     for (i = 0; i < sides; i++) {
         fill_state(b, fill[i], sides == 1 ? VK_CULL_MODE_NONE
@@ -7457,7 +7490,7 @@ static int create_descriptors(void)
         b[i].descriptorType = i == 0 || i == 5 ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
                             : i == 4 ? VK_DESCRIPTOR_TYPE_SAMPLER
                                      : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        b[i].stageFlags = (i == 5 ? 0 : VK_SHADER_STAGE_FRAGMENT_BIT)
+        b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT
                         | (i == 0 || i == 5 ? VK_SHADER_STAGE_VERTEX_BIT : 0);
         flags[i] = i == 0 || i == 5 ? 0 : VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT
                                         | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;

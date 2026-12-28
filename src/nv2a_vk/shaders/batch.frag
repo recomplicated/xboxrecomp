@@ -49,6 +49,8 @@ layout(location = 7) flat in vec4 flat0;
 layout(location = 8) flat in vec4 flat1;
 layout(location = 11) flat in vec4 flat_b0;
 layout(location = 12) flat in vec4 flat_b1;
+layout(location = 17) flat in uint rectangle;
+layout(std430, set = 0, binding = 5) readonly buffer Limits { vec4 limits[]; };
 #ifdef EXACT_DEPTH
 // Each corner's depth in the title's units as (hi, lo), and the scale to 0..1
 // (vertex.glsl); 0: the GPU's depth.
@@ -202,29 +204,6 @@ vec4 shadow(Stage s, vec2 uv, float ref)
     return vec4(mix(row.x, row.y, f.y));
 }
 
-// Drawn larger, a flat picture one texel to a pixel sampled where the title's
-// pixel centre is, as the title drew it: between texels, a linear filter would
-// take in what lies past the picture's edge (a font's next glyph). Not when
-// the texels are not one to a pixel or not square to the screen.
-bool sharp(vec2 size, inout vec2 uv, out vec2 gx, out vec2 gy)
-{
-    float k = float(draws[push.index].flags >> 16 & 0xFFu);     // no constant: any scale's
-    vec2 p = floor(gl_FragCoord.xy) + 0.5, at;
-
-    gx = dFdx(uv);
-    gy = dFdy(uv);
-    if (k < 2.0 || abs(gl_FragCoord.w - 1.0) >= 1e-6)
-        return false;
-    gx *= k;
-    gy *= k;
-    if (abs(abs(gx.x * size.x) - 1.0) > 1e-3 || abs(gx.y * size.y) > 1e-3
-        || abs(gy.x * size.x) > 1e-3 || abs(abs(gy.y * size.y) - 1.0) > 1e-3)
-        return false;
-    at = (floor(p / k) + 0.5) * k - p;
-    uv += (gx * at.x + gy * at.y) / k;
-    return true;
-}
-
 vec4 sample_stage(uint st, vec3 c)
 {
     Stage s = draws[push.index].stage[st];
@@ -234,16 +213,15 @@ vec4 sample_stage(uint st, vec3 c)
 
     switch (s.kind) {
     case 1u: {
+        if ((s.flags & 32u) != 0u) {
+            vec4 l = limits[draws[push.index].limits + 4u * rectangle + st];
+            c.xy = clamp(c.xy, l.xy, l.zw);
+        }
         vec2 uv = c.xy * s.scale;
         if ((s.flags & 2u) != 0u)
             uv += (1.0 - s.scale) * 0.5;    // of 0..1, the border left over
-        vec2 gx, gy;
         if ((s.flags & 4u) != 0u)
             v = shadow(s, uv, c.z);
-        else if ((s.flags & 32u) != 0u
-                 && sharp(vec2(textureSize(sampler2D(images2d[s.image], samplers[s.smp]), 0)),
-                          uv, gx, gy))
-            v = textureGrad(sampler2D(images2d[s.image], samplers[s.smp]), uv, gx, gy);
         else
             v = texture(sampler2D(images2d[s.image], samplers[s.smp]), uv FINER);
         break;

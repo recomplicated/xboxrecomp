@@ -4857,6 +4857,82 @@ static void test_scale_most(void)
     flip();
 }
 
+/* Two letters of a font, side by side, one texel to a pixel, `wide` pixels each: a white
+ * stroke in column 3 of each, and past the second's column 7 the font's next, all white.
+ * What the second's last pixel takes of that, 0 to 255, and the stroke's. */
+static void letters(float at, float wide, uint32_t *last, uint32_t *stroke)
+{
+    float p[8][4], t[8][2];
+    uint32_t i, k;
+
+    for (i = 0; i < 8; i++) {
+        int right = (i & 3) == 1 || (i & 3) == 2, low = (i & 3) >= 2;
+
+        p[i][0] = at + wide * (float)(i / 4 + right);
+        p[i][1] = low ? 8.0f : 0.0f;
+        p[i][2] = 0.0f;
+        p[i][3] = 1.0f;
+        t[i][0] = right ? 8.0f : 0.0f;
+        t[i][1] = low ? 8.0f : 0.0f;
+    }
+    for (i = 0; i < 8; i++) {
+        for (k = 0; k < 4; k++)
+            put_float(POS_AT + 16 * i + 4 * k, p[i][k]);
+        for (k = 0; k < 2; k++)
+            put_float(UV_AT + 8 * i + 4 * k, t[i][k]);
+    }
+    clear(0xFF000000u);
+    method(0x17FC, 8);
+    method(0x1810, 7u << 24);
+    method(0x17FC, 0);
+    flip();
+    *last = pixel((uint32_t)(at + 2 * wide) - 1, 4) & 0xFF;
+    *stroke = pixel((uint32_t)(at + wide) + 3, 4) & 0xFF;
+}
+
+static void test_flat_edges(void)
+{
+    uint32_t x, y, last, stroke, white = 0xFFFFFFFFu, black = 0xFF000000u;
+    int exact;
+
+    setup();
+    for (y = 0; y < 16; y++)
+        for (x = 0; x < 16; x++)
+            memcpy(s_mem + A_AT + 4 * (16 * y + x), x == 3 || x > 7 ? &white : &black, 4);
+    bind_linear(A_AT, 0x12, 16, 16, 64);
+    method(0x1B14, 0x02022000u);                 /* four texels */
+    pass(8);
+    method(0x1E70, 1);
+    nv2a_vk_scale(2);        /* at 3 what is read back is each pixel's middle, the same either way */
+    for (exact = 0; exact <= nv2a_vk_exact_depth_can(); exact++) {
+        nv2a_vk_exact_depth(exact);
+        flip();
+        nv2a_vk_sharp_2d(0);
+        letters(0, 8, &last, &stroke);
+        CHECK(last > 0x10 && stroke < 0xE0);
+        nv2a_vk_sharp_2d(1);
+        letters(0, 8, &last, &stroke);
+        CHECK(last == 0 && stroke > 0x80 && stroke < 0xE0);     /* still smooth */
+        letters(0, 8, &last, &stroke);       /* from what is remembered */
+        CHECK(last == 0);
+        letters(2, 8, &last, &stroke);       /* the same memory, moved */
+        CHECK(last == 0 && stroke > 0x80);
+        letters(0, 10, &last, &stroke);      /* stretched: left alone */
+        CHECK(last > 0x10);
+        method(0x030C, 1);                   /* in the world: left alone */
+        method(0x035C, 1);
+        letters(0, 8, &last, &stroke);
+        CHECK(last > 0x10);
+        method(0x030C, 0);
+        method(0x035C, 0);
+    }
+    nv2a_vk_exact_depth(0);
+    nv2a_vk_scale(1);
+    method(0x1E70, 0);
+    flip();
+    setup();
+}
+
 #define MANY_AT  0x100000u
 #define MANY_Z   0x1C0000u
 #define MANY_W   320u
@@ -5949,6 +6025,7 @@ static void test_all(void)
     RUN(test_programs);
     RUN(test_scale);
     RUN(test_scale_most);
+    RUN(test_flat_edges);
     RUN(test_many);
     RUN(test_part_clear);
 }
