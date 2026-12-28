@@ -15,6 +15,7 @@
  */
 
 #include "kernel.h"
+#include "platform/host_log.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -229,9 +230,9 @@ static void wait_log(const char *who, HANDLE h, DWORD ms, DWORD result,
     ULONGLONG waited = GetTickCount64() - t0;
     if (result != WAIT_TIMEOUT && waited < 500)
         return;
-    fprintf(stderr, "  [WAIT] %s tid=%lu handle=%p timeout=%lu ms result=%lu waited=%llu ms\n",
-            who, (unsigned long)GetCurrentThreadId(), (void *)h,
-            (unsigned long)ms, (unsigned long)result, (unsigned long long)waited);
+    xbox_HostLog("  [WAIT] %s tid=%lu handle=%p timeout=%lu ms result=%lu waited=%llu ms\n",
+                 who, (unsigned long)GetCurrentThreadId(), (void *)h,
+                 (unsigned long)ms, (unsigned long)result, (unsigned long long)waited);
 }
 
 NTSTATUS __stdcall xbox_NtWaitForSingleObject(

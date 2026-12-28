@@ -7,6 +7,7 @@
  * that decides how the rest gets built.
  */
 #include "ohci.h"
+#include "platform/host_log.h"
 #include "../platform/mmio_decode.h"
 #include "../platform/mmio_decode_a64.h"
 #include "../platform/mmio_decode_x86_64.h"
@@ -216,8 +217,8 @@ static uint64_t ohci_read(void *dev, uint32_t off, int size)
     if (s_trace) {
         static unsigned n;
         if (n++ < 600)
-            fprintf(stderr, "  [OHCI%d] read  +0x%02X = %08X\n",
-                    hc->index, off, (uint32_t)v);
+            xbox_HostLog("  [OHCI%d] read  +0x%02X = %08X\n",
+                         hc->index, off, (uint32_t)v);
     }
     return v;
 }
@@ -236,8 +237,8 @@ static void ohci_write(void *dev, uint32_t off, uint64_t val, int size)
     if (s_trace) {
         static unsigned n;
         if (n++ < 600)
-            fprintf(stderr, "  [OHCI%d] write +0x%02X = %08X\n",
-                    hc->index, off, v);
+            xbox_HostLog("  [OHCI%d] write +0x%02X = %08X\n",
+                         hc->index, off, v);
     }
 
     switch (aligned) {
@@ -531,10 +532,9 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
     if (s_trace) {
         static unsigned n;
         if (n++ < 80) {
-            fprintf(stderr, "  [OHCI%d] TD %08X dp=%u ep=%u cbp=%08X be=%08X "
-                            "len=%d\n", hc->index, td, dp, endpoint, cbp, be,
-                    len);
-            fflush(stderr);
+            xbox_HostLog("  [OHCI%d] TD %08X dp=%u ep=%u cbp=%08X be=%08X "
+                         "len=%d\n", hc->index, td, dp, endpoint, cbp, be,
+                         len);
         }
     }
     if (dp == TD_DP_SETUP) {
@@ -552,11 +552,10 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
             g_ctrl_len = -1;   /* answered lazily on the first IN */
             g_ctrl_sent = 0;
             if (s_trace) {
-                fprintf(stderr, "  [OHCI%d] SETUP %02X %02X value %04X "
-                                "index %04X len %u\n",
-                        hc->index, g_setup.bmRequestType, g_setup.bRequest,
-                        g_setup.wValue, g_setup.wIndex, g_setup.wLength);
-                fflush(stderr);
+                xbox_HostLog("  [OHCI%d] SETUP %02X %02X value %04X "
+                             "index %04X len %u\n",
+                             hc->index, g_setup.bmRequestType, g_setup.bRequest,
+                             g_setup.wValue, g_setup.wIndex, g_setup.wLength);
             }
             moved = 8;
         }
@@ -577,11 +576,10 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
                      * that sees one usually stops using the device -- so
                      * an unhandled request is not a gap that degrades
                      * gracefully, it is one that ends input. */
-                    fprintf(stderr, "  [OHCI%d] STALL: unhandled control "
-                            "request %02X %02X value %04X index %04X len %u\n",
-                            hc->index, g_setup.bmRequestType, g_setup.bRequest,
-                            g_setup.wValue, g_setup.wIndex, g_setup.wLength);
-                    fflush(stderr);
+                    xbox_HostLog("  [OHCI%d] STALL: unhandled control "
+                                 "request %02X %02X value %04X index %04X len %u\n",
+                                 hc->index, g_setup.bmRequestType, g_setup.bRequest,
+                                 g_setup.wValue, g_setup.wIndex, g_setup.wLength);
                     g_setup_pending = 0;
                     return TD_CC_STALL;
                 }
@@ -599,9 +597,8 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
             g_ctrl_sent += n;
             moved = n;
             if (s_trace && n > 0) {
-                fprintf(stderr, "  [OHCI%d] IN ep0 %d bytes (%d/%d)\n",
-                        hc->index, n, g_ctrl_sent, g_ctrl_len);
-                fflush(stderr);
+                xbox_HostLog("  [OHCI%d] IN ep0 %d bytes (%d/%d)\n",
+                             hc->index, n, g_ctrl_sent, g_ctrl_len);
             }
         } else {
             /* The pad's report, on its interrupt endpoint. */
@@ -639,9 +636,9 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
                 /* with the host time in ms: how long each value is held
                  * matters as much as the value (a kick, then a low hold) */
                 if (s_trace)
-                    fprintf(stderr, "  [OHCI%d] rumble pad %d left %u right %u (ep %u) t=%.1f\n",
-                            hc->index, pad, v.wLeftMotorSpeed, v.wRightMotorSpeed, endpoint,
-                            (double)xbox_HostNowNs() / 1e6);
+                    xbox_HostLog("  [OHCI%d] rumble pad %d left %u right %u (ep %u) t=%.1f\n",
+                                 hc->index, pad, v.wLeftMotorSpeed, v.wRightMotorSpeed, endpoint,
+                                 (double)xbox_HostNowNs() / 1e6);
                 xbox_InputSetState((DWORD)pad, &v);
             }
         }
@@ -692,10 +689,9 @@ static int ohci_walk_eds(OhciController *hc, uint32_t ed, uint32_t *done_head)
         if (s_trace) {
             static unsigned n;
             if (n++ < 60) {
-                fprintf(stderr, "  [OHCI%d] ED %08X info=%08X head=%08X "
-                                "tail=%08X next=%08X\n", hc->index, ed, ed0,
-                        head, tail, rd32(ed + 12));
-                fflush(stderr);
+                xbox_HostLog("  [OHCI%d] ED %08X info=%08X head=%08X "
+                             "tail=%08X next=%08X\n", hc->index, ed, ed0,
+                             head, tail, rd32(ed + 12));
             }
         }
         if (ed0 & ED_SKIP) { ed = rd32(ed + 12) & ED_PTR_MASK; continue; }
@@ -779,9 +775,8 @@ static int ohci_run_periodic_list(OhciController *hc, uint32_t *done_head)
          * problem from a pad nobody serviced. */
         if (!hc->periodic_seen) {
             hc->periodic_seen = 1;
-            fprintf(stderr, "  [OHCI%d] periodic slot %u -> ED %08X "
-                    "info=%08X\n", hc->index, slot, ed, rd32(ed));
-            fflush(stderr);
+            xbox_HostLog("  [OHCI%d] periodic slot %u -> ED %08X "
+                         "info=%08X\n", hc->index, slot, ed, rd32(ed));
         }
         completed += ohci_walk_eds(hc, ed, done_head);
     }
@@ -805,21 +800,21 @@ static int ohci_run_periodic_list(OhciController *hc, uint32_t *done_head)
             uint32_t seen[8] = {0};
             int nseen = 0, i;
             last = now;
-            fprintf(stderr, "  [OHCI%d] stats: %u periodic transfers; "
-                    "reports %lu setups %lu out0 %lu outN %lu; "
-                    "ctl=%08X ien=%08X ists=%08X irql-depth=%d",
-                    hc->index, total, s_n_report, s_n_ctrl, s_n_out_ep0,
-                    s_n_out_other, hc->reg[HcControl / 4],
-                    hc->reg[HcInterruptEnable / 4],
-                    hc->reg[HcInterruptStatus / 4], xbox_IrqlRaisedCount());
+            xbox_HostLog("  [OHCI%d] stats: %u periodic transfers; "
+                         "reports %lu setups %lu out0 %lu outN %lu; "
+                         "ctl=%08X ien=%08X ists=%08X irql-depth=%d",
+                         hc->index, total, s_n_report, s_n_ctrl, s_n_out_ep0,
+                         s_n_out_other, hc->reg[HcControl / 4],
+                         hc->reg[HcInterruptEnable / 4],
+                         hc->reg[HcInterruptStatus / 4], xbox_IrqlRaisedCount());
             {
                 uint32_t c = hc->reg[HcControlHeadED / 4] & ED_PTR_MASK;
                 int n;
-                fprintf(stderr, " cmd=%08X ctlhead=%08X",
-                        hc->reg[HcCommandStatus / 4], c);
+                xbox_HostLog(" cmd=%08X ctlhead=%08X",
+                             hc->reg[HcCommandStatus / 4], c);
                 for (n = 0; c && n < 4; n++, c = rd32(c + 12) & ED_PTR_MASK)
-                    fprintf(stderr, " [cED %08X info=%08X head=%08X tail=%08X]",
-                            c, rd32(c), rd32(c + 8), rd32(c + 4));
+                    xbox_HostLog(" [cED %08X info=%08X head=%08X tail=%08X]",
+                                 c, rd32(c), rd32(c + 8), rd32(c + 4));
             }
             for (slot = 0; slot < 32u; slot++) {
                 ed = rd32(hcca + slot * 4u) & ED_PTR_MASK;
@@ -829,19 +824,18 @@ static int ohci_run_periodic_list(OhciController *hc, uint32_t *done_head)
                         break;
                     seen[nseen++] = ed;
                     if (rd32(ed) & 0x7FFu)          /* skip placeholder EDs */
-                        fprintf(stderr, " | ED %08X info=%08X head=%08X "
-                                "tail=%08X", ed, rd32(ed), rd32(ed + 8),
-                                rd32(ed + 4));
+                        xbox_HostLog(" | ED %08X info=%08X head=%08X "
+                                     "tail=%08X", ed, rd32(ed), rd32(ed + 8),
+                                     rd32(ed + 4));
                     ed = rd32(ed + 12) & ED_PTR_MASK;
                 }
             }
-            fprintf(stderr, "\n");
+            xbox_HostLog("\n");
             /* A raised IRQL that never drops holds every interrupt off until
              * the forced-delivery timeout, which looks like a slow pad. Name
              * who is holding it. */
             if (xbox_IrqlRaisedCount() > 0)
                 xbox_IrqlDumpHolders();
-            fflush(stderr);
         }
     }
     return completed;
@@ -878,9 +872,8 @@ static int ohci_isr_call(int index)
 
     fn = recomp_lookup(routine);
     if (!fn) {
-        fprintf(stderr, "  [OHCI%d] ISR 0x%08X has no translation\n",
-                index, routine);
-        fflush(stderr);
+        xbox_HostLog("  [OHCI%d] ISR 0x%08X has no translation\n",
+                     index, routine);
         return -1;
     }
 
@@ -903,12 +896,11 @@ static int ohci_isr_call(int index)
         xbox_IrqlLeaveInterrupt(_irql);
         ms = (xbox_HostNowNs() - t0) / 1000000u;
         if (ms >= 50 && InterlockedIncrement(&slow_logged) <= 50) {
-            fprintf(stderr, "  [OHCI%d] ISR 0x%08X ran %llu ms on tid %lu"
-                    " (from irql %d, now %d), %u register reads\n",
-                    index, routine, (unsigned long long)ms,
-                    (unsigned long)GetCurrentThreadId(), _irql,
-                    xbox_IrqlCurrent(), s_hc[index].reads - reads0);
-            fflush(stderr);
+            xbox_HostLog("  [OHCI%d] ISR 0x%08X ran %llu ms on tid %lu"
+                         " (from irql %d, now %d), %u register reads\n",
+                         index, routine, (unsigned long long)ms,
+                         (unsigned long)GetCurrentThreadId(), _irql,
+                         xbox_IrqlCurrent(), s_hc[index].reads - reads0);
         }
     }
     return (int)(g_eax & 1u);
@@ -1007,9 +999,8 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
     {
         uint32_t tib = xbox_AllocThreadTib();
         if (!tib) {
-            fprintf(stderr, "  [OHCI0] no TIB for the controller thread; "
-                            "not delivering interrupts\n");
-            fflush(stderr);
+            xbox_HostLog("  [OHCI0] no TIB for the controller thread; "
+                         "not delivering interrupts\n");
             return 0;
         }
         g_fs_base = tib;
@@ -1053,9 +1044,8 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
             plugged = 1;
             s_plugged_pads = 1;
             first_port = port;
-            fprintf(stderr, "  [OHCI0] operational after %u ms; device "
-                            "arriving on port %u\n", waited * 20, port + 1);
-            fflush(stderr);
+            xbox_HostLog("  [OHCI0] operational after %u ms; device "
+                         "arriving on port %u\n", waited * 20, port + 1);
         }
 
         /* More pads, one at a time: each arrives after the previous one is
@@ -1068,9 +1058,8 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
                 unsigned port = (first_port + (unsigned)s_plugged_pads) % s_ndp;
                 hc->reg[(HcRhPortStatus1 + port * 4) / 4] |= PORT_CCS | PORT_CSC;
                 hc->reg[HcInterruptStatus / 4] |= INTR_RHSC;
-                fprintf(stderr, "  [OHCI0] pad %d arriving on port %u%c",
-                        s_plugged_pads + 1, port + 1, 10);
-                fflush(stderr);
+                xbox_HostLog("  [OHCI0] pad %d arriving on port %u%c",
+                             s_plugged_pads + 1, port + 1, 10);
                 s_plugged_pads++;
                 settle = 0;
             }
@@ -1126,10 +1115,9 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
         if (control & 0x04u) {
             if (!hc->ple_seen) {
                 hc->ple_seen = 1;
-                fprintf(stderr, "  [OHCI%d] periodic list enabled "
-                        "(HcControl=%08X HCCA=%08X)\n",
-                        hc->index, control, hc->reg[HcHCCA / 4]);
-                fflush(stderr);
+                xbox_HostLog("  [OHCI%d] periodic list enabled "
+                             "(HcControl=%08X HCCA=%08X)\n",
+                             hc->index, control, hc->reg[HcHCCA / 4]);
             }
             ohci_run_periodic_list(hc, &pass_done);
         }
@@ -1220,9 +1208,8 @@ void xbox_OhciInit(void)
      * be answered. Leave the aperture as plain memory -- the title then sees
      * no controller, exactly as with RECOMP_USB unset -- and say so. */
     s_enabled = 0;
-    fprintf(stderr, "  OHCI: no trapped-MMIO decoder for this host; "
-                    "USB controllers disabled\n");
-    fflush(stderr);
+    xbox_HostLog("  OHCI: no trapped-MMIO decoder for this host; "
+                 "USB controllers disabled\n");
     return;
 #endif
 
@@ -1245,7 +1232,7 @@ void xbox_OhciInit(void)
 
         if (!off) {
             s_enabled = 0;
-            fprintf(stderr, "  OHCI: guest memory not mapped yet; disabled\n");
+            xbox_HostLog("  OHCI: guest memory not mapped yet; disabled\n");
             return;
         }
         for (i = 0; i < 2; i++) {
@@ -1254,18 +1241,17 @@ void xbox_OhciInit(void)
             if (!VirtualProtect(at, XBOX_OHCI_SIZE, PAGE_NOACCESS,
                                 &old_protect)) {
                 s_enabled = 0;
-                fprintf(stderr, "  OHCI: cannot trap 0x%08X (error %lu); "
-                                "disabled\n", s_hc[i].base,
-                                (unsigned long)GetLastError());
+                xbox_HostLog("  OHCI: cannot trap 0x%08X (error %lu); "
+                             "disabled\n", s_hc[i].base,
+                             (unsigned long)GetLastError());
                 return;
             }
         }
     }
 
-    fprintf(stderr, "  OHCI: two controllers at 0x%08X and 0x%08X, "
-                    "%d ports each, one device on HC0 port 1\n",
-            XBOX_OHCI0_BASE, XBOX_OHCI1_BASE, OHCI_PORTS);
-    fflush(stderr);
+    xbox_HostLog("  OHCI: two controllers at 0x%08X and 0x%08X, "
+                 "%d ports each, one device on HC0 port 1\n",
+                 XBOX_OHCI0_BASE, XBOX_OHCI1_BASE, OHCI_PORTS);
 
     {
         HANDLE th = CreateThread(NULL, 0, ohci_thread, NULL, 0, NULL);
@@ -1331,10 +1317,9 @@ int xbox_OhciHandleMmio(void *ctx, uint32_t xbox_va)
 #endif
     /* stdio in a signal handler, deliberately: see apu_mmio_hook.c. */
     if (!ok && hc->decode_fail++ < 20) {
-        fprintf(stderr, "  [OHCI%d] undecoded access at +0x%03X: insn %08X\n",
-                hc->index, xbox_va - hc->base,
-                *(const uint32_t *)(uintptr_t)MMIO_CTX_PC(uc));
-        fflush(stderr);
+        xbox_HostLog("  [OHCI%d] undecoded access at +0x%03X: insn %08X\n",
+                     hc->index, xbox_va - hc->base,
+                     *(const uint32_t *)(uintptr_t)MMIO_CTX_PC(uc));
     }
     return ok;
 #elif defined(OHCI_TRAP_WIN32)
@@ -1347,11 +1332,10 @@ int xbox_OhciHandleMmio(void *ctx, uint32_t xbox_va)
                       ohci_read_split, ohci_write_split);
     if (!ok && hc->decode_fail++ < 20) {
         const uint8_t *ip = (const uint8_t *)((PCONTEXT)ctx)->Rip;
-        fprintf(stderr, "  [OHCI%d] undecoded access at +0x%03X: "
-                        "%02X %02X %02X %02X %02X %02X\n",
-                hc->index, xbox_va - hc->base,
-                ip[0], ip[1], ip[2], ip[3], ip[4], ip[5]);
-        fflush(stderr);
+        xbox_HostLog("  [OHCI%d] undecoded access at +0x%03X: "
+                     "%02X %02X %02X %02X %02X %02X\n",
+                     hc->index, xbox_va - hc->base,
+                     ip[0], ip[1], ip[2], ip[3], ip[4], ip[5]);
     }
     return ok;
 #else
@@ -1367,11 +1351,10 @@ void xbox_OhciReport(void)
     if (!s_enabled)
         return;
     for (i = 0; i < 2; i++)
-        fprintf(stderr, "  [OHCI%d] %u reads, %u writes, %u undecoded; "
-                        "HcControl=%08X HcIntStatus=%08X port1=%08X\n",
-                i, s_hc[i].reads, s_hc[i].writes, s_hc[i].decode_fail,
-                s_hc[i].reg[HcControl / 4],
-                s_hc[i].reg[HcInterruptStatus / 4],
-                s_hc[i].reg[HcRhPortStatus1 / 4]);
-    fflush(stderr);
+        xbox_HostLog("  [OHCI%d] %u reads, %u writes, %u undecoded; "
+                     "HcControl=%08X HcIntStatus=%08X port1=%08X\n",
+                     i, s_hc[i].reads, s_hc[i].writes, s_hc[i].decode_fail,
+                     s_hc[i].reg[HcControl / 4],
+                     s_hc[i].reg[HcInterruptStatus / 4],
+                     s_hc[i].reg[HcRhPortStatus1 / 4]);
 }

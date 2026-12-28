@@ -20,6 +20,8 @@
  */
 
 #include "apu_state.h"
+#include "platform/bringup.h"
+#include "platform/host_log.h"
 #include "apu_xaudio2.h"
 #include "apu.h"
 #include "fpconv.h"
@@ -29,7 +31,7 @@
 /* #define DEBUG_MCPX */
 
 #ifdef DEBUG_MCPX
-#define DPRINTF(fmt, ...) fprintf(stderr, fmt, ## __VA_ARGS__)
+#define DPRINTF(fmt, ...) xbox_HostLog(fmt, ## __VA_ARGS__)
 #else
 #define DPRINTF(fmt, ...) do { } while (0)
 #endif
@@ -67,14 +69,15 @@ bool apu_ssl_log_voice(unsigned v)
 
 void apu_ssl_logf(const char *fmt, ...)
 {
+    char text[512];
     va_list ap;
-    fprintf(stderr, "[SSL] %10.3f f%-8u t%-5lu ",
-            qemu_clock_get_us(QEMU_CLOCK_REALTIME) / 1000.0,
-            apu_irq_stats.se_frames, (unsigned long)GetCurrentThreadId());
+
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    vsnprintf(text, sizeof text, fmt, ap);
     va_end(ap);
-    fputc('\n', stderr);
+    xbox_HostLog("[SSL] %10.3f f%-8u t%-5lu %s\n",
+                 qemu_clock_get_us(QEMU_CLOCK_REALTIME) / 1000.0,
+                 apu_irq_stats.se_frames, (unsigned long)GetCurrentThreadId(), text);
 }
 
 /* ============================================================
@@ -132,11 +135,11 @@ void apu_race_note(MCPXAPUState *d, int kind, unsigned v)
     if (InterlockedIncrement(&apu_race[kind]) != 1)
         return;
     if (v < MCPX_HW_MAX_VOICES)
-        apu_trace("[APU-RACE] first %s: voice %u, frame %u\n",
-                  s_race_name[kind], v, apu_irq_stats.se_frames);
+        xbox_HostLog("[APU-RACE] first %s: voice %u, frame %u\n",
+                     s_race_name[kind], v, apu_irq_stats.se_frames);
     else
-        apu_trace("[APU-RACE] first %s: frame %u\n",
-                  s_race_name[kind], apu_irq_stats.se_frames);
+        xbox_HostLog("[APU-RACE] first %s: frame %u\n",
+                     s_race_name[kind], apu_irq_stats.se_frames);
     if (kind != APU_RACE_BUSY && apu_env_on("RECOMP_APU_RACE_DUMP"))
         mcpx_apu_vp_dump(d, s_race_name[kind]);
 }
@@ -169,7 +172,7 @@ static void apu_race_report(void)
     LONG starts = s_on_starts, sum = starts;
     double ns;
 
-    if (++frames % 7500)
+    if (++frames % 7500 || !xbox_BringupMs())
         return;
     for (int k = 0; k < APU_RACE_KINDS; k++)
         sum += apu_race[k];
@@ -178,15 +181,15 @@ static void apu_race_report(void)
     shown = sum;
     QueryPerformanceFrequency(&freq);
     ns = 1e9 / (double)freq.QuadPart;
-    apu_trace("[APU-RACE] busy %ld idle-on %ld offset %ld env-count %ld"
-              " env-phase %ld irq-down %ld irq-up %ld;"
-              " starts %ld window mean %.0f max %.0f ns\n",
-              (long)apu_race[APU_RACE_BUSY], (long)apu_race[APU_RACE_IDLE_ON],
-              (long)apu_race[APU_RACE_CBO], (long)apu_race[APU_RACE_ENV_COUNT],
-              (long)apu_race[APU_RACE_ENV_PHASE],
-              (long)apu_race[APU_RACE_IRQ_DOWN], (long)apu_race[APU_RACE_IRQ_UP],
-              (long)starts, starts ? s_on_ticks * ns / starts : 0.0,
-              s_on_max * ns);
+    xbox_HostLog("[APU-RACE] busy %ld idle-on %ld offset %ld env-count %ld"
+                 " env-phase %ld irq-down %ld irq-up %ld;"
+                 " starts %ld window mean %.0f max %.0f ns\n",
+                 (long)apu_race[APU_RACE_BUSY], (long)apu_race[APU_RACE_IDLE_ON],
+                 (long)apu_race[APU_RACE_CBO], (long)apu_race[APU_RACE_ENV_COUNT],
+                 (long)apu_race[APU_RACE_ENV_PHASE],
+                 (long)apu_race[APU_RACE_IRQ_DOWN], (long)apu_race[APU_RACE_IRQ_UP],
+                 (long)starts, starts ? s_on_ticks * ns / starts : 0.0,
+                 s_on_max * ns);
 }
 
 /* RECOMP_APU_RACE_WIDEN=<us>: hold the races' windows open, to reproduce
@@ -405,8 +408,8 @@ static void fe_unknown(uint32_t method, uint32_t argument)
         return;
     seen[i / 32] |= 1u << i % 32;
     s_fe_unknown++;
-    fprintf(stderr, "[APU] front-end method 0x%X (argument 0x%X) is not known:"
-                    " ignored\n", method, argument);
+    xbox_HostLog("[APU] front-end method 0x%X (argument 0x%X) is not known:"
+                 " ignored\n", method, argument);
 }
 
 /* A voice given an oscillator depth sounds without its vibrato or tremolo:
@@ -416,8 +419,8 @@ static unsigned s_lfo_uses;
 static void lfo_used(unsigned v, uint32_t depths)
 {
     if ((++s_lfo_uses & (s_lfo_uses - 1)) == 0)
-        fprintf(stderr, "[APU] voice %u uses an oscillator (depths 0x%08X): not"
-                        " modelled (%u so far)\n", v, depths, s_lfo_uses);
+        xbox_HostLog("[APU] voice %u uses an oscillator (depths 0x%08X): not"
+                     " modelled (%u so far)\n", v, depths, s_lfo_uses);
 }
 
 static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
@@ -603,8 +606,8 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         } else {
             static unsigned pauses;
             qatomic_and(&d->regs[NV_PAPU_SECTL], ~NV_PAPU_SECTL_XCNTMODE);
-            if ((++pauses & (pauses - 1)) == 0)
-                fprintf(stderr, "[APU] the title paused its voice lists (%u)\n", pauses);
+            if ((++pauses & (pauses - 1)) == 0 && xbox_BringupMs())
+                xbox_HostLog("[APU] the title paused its voice lists (%u)\n", pauses);
         }
         break;
 
@@ -943,8 +946,8 @@ void mcpx_apu_vp_write(void *opaque, hwaddr addr, uint64_t val,
         if (s_feq_n == FE_QUEUE_MAX) {
             static int warned;
             if (!warned++)
-                fprintf(stderr, "[APU] front end trapped with %d methods queued;"
-                                " running the rest at once\n", s_feq_n);
+                xbox_HostLog("[APU] front end trapped with %d methods queued;"
+                             " running the rest at once\n", s_feq_n);
         }
         fe_method(d, (uint32_t)addr, (uint32_t)val);
     }
@@ -1184,7 +1187,7 @@ static float voice_step_envelope(MCPXAPUState *d, uint16_t v, uint32_t reg_0,
         return 0.0f;
 
     default:
-        fprintf(stderr, "[APU] Unknown envelope state 0x%x\n", cur);
+        xbox_HostLog("[APU] Unknown envelope state 0x%x\n", cur);
         return 0.0f;
     }
 }
@@ -1236,14 +1239,14 @@ static void vp_stat_init(void)
             s_vdump_voice = -2;
             snprintf(s_vdump_prefix, sizeof(s_vdump_prefix), "%s",
                      path && *path ? path : "voice_dump");
-            fprintf(stderr, "[APU] voice dump: every voice -> %s.<voice>.raw\n",
-                    s_vdump_prefix);
+            xbox_HostLog("[APU] voice dump: every voice -> %s.<voice>.raw\n",
+                         s_vdump_prefix);
             return;
         }
         s_vdump_voice = atoi(e);
         s_vdump = fopen(path && *path ? path : "voice_dump.raw", "wb");
-        fprintf(stderr, "[APU] voice dump: voice %d -> %s\n", s_vdump_voice,
-                s_vdump ? (path && *path ? path : "voice_dump.raw") : "(open failed)");
+        xbox_HostLog("[APU] voice dump: voice %d -> %s\n", s_vdump_voice,
+                     s_vdump ? (path && *path ? path : "voice_dump.raw") : "(open failed)");
     }
 }
 
@@ -1305,18 +1308,18 @@ static void vp_stat_report(void)
     for (unsigned v = 0; v < MCPX_HW_MAX_VOICES; v++) {
         struct VpVoiceStat *s = &s_vstat[v];
         if (!s->frames) continue;
-        apu_trace("[APU-VSTAT] t=%us v=%u fmt=%08X stream=%u st=%u ss=%u cs=%u spb=%u"
-                " rate=%.3f ea=%.2f vol=%03X/%03X bin=%u/%u addr=%08X %s"
-                " frames=%u rms=%.0f zcr=%.2f\n",
-                s_vstat_secs, v, s->fmt,
-                (unsigned)((s->fmt & NV_PAVS_VOICE_CFG_FMT_DATA_TYPE) != 0),
-                (unsigned)((s->fmt & NV_PAVS_VOICE_CFG_FMT_STEREO) != 0),
-                (unsigned)((s->fmt & NV_PAVS_VOICE_CFG_FMT_SAMPLE_SIZE) >> ctz32(NV_PAVS_VOICE_CFG_FMT_SAMPLE_SIZE)),
-                (unsigned)((s->fmt & NV_PAVS_VOICE_CFG_FMT_CONTAINER_SIZE) >> ctz32(NV_PAVS_VOICE_CFG_FMT_CONTAINER_SIZE)),
-                (unsigned)((s->fmt & NV_PAVS_VOICE_CFG_FMT_SAMPLES_PER_BLOCK) >> ctz32(NV_PAVS_VOICE_CFG_FMT_SAMPLES_PER_BLOCK)),
-                s->rate, s->ea, s->vol0, s->vol1, s->bin0, s->bin1, s->addr,
-                s->cls ? s->cls : "?", s->frames,
-                sqrt(s->sq / s->frames) * 32768.0, (double)s->zc / s->frames);
+        xbox_HostLog("[APU-VSTAT] t=%us v=%u fmt=%08X stream=%u st=%u ss=%u cs=%u spb=%u"
+                   " rate=%.3f ea=%.2f vol=%03X/%03X bin=%u/%u addr=%08X %s"
+                   " frames=%u rms=%.0f zcr=%.2f\n",
+                   s_vstat_secs, v, s->fmt,
+                   (unsigned)((s->fmt & NV_PAVS_VOICE_CFG_FMT_DATA_TYPE) != 0),
+                   (unsigned)((s->fmt & NV_PAVS_VOICE_CFG_FMT_STEREO) != 0),
+                   (unsigned)((s->fmt & NV_PAVS_VOICE_CFG_FMT_SAMPLE_SIZE) >> ctz32(NV_PAVS_VOICE_CFG_FMT_SAMPLE_SIZE)),
+                   (unsigned)((s->fmt & NV_PAVS_VOICE_CFG_FMT_CONTAINER_SIZE) >> ctz32(NV_PAVS_VOICE_CFG_FMT_CONTAINER_SIZE)),
+                   (unsigned)((s->fmt & NV_PAVS_VOICE_CFG_FMT_SAMPLES_PER_BLOCK) >> ctz32(NV_PAVS_VOICE_CFG_FMT_SAMPLES_PER_BLOCK)),
+                   s->rate, s->ea, s->vol0, s->vol1, s->bin0, s->bin1, s->addr,
+                   s->cls ? s->cls : "?", s->frames,
+                   sqrt(s->sq / s->frames) * 32768.0, (double)s->zc / s->frames);
         s->frames = 0; s->zc = 0; s->sq = 0;
     }
 }
@@ -1410,9 +1413,9 @@ static void ring_close_block(struct VpRing *r, uint32_t v, uint32_t frames_per_b
             r->stale_total++;
             if (s_ring_logged < 200) {
                 s_ring_logged++;
-                fprintf(stderr, "[APU-RING] stale v=%u blk=%u/%u lap=%u ms=%llu\n",
-                        v, b, r->nblk, r->laps,
-                        (unsigned long long)(qemu_clock_get_us(QEMU_CLOCK_REALTIME) / 1000));
+                xbox_HostLog("[APU-RING] stale v=%u blk=%u/%u lap=%u ms=%llu\n",
+                             v, b, r->nblk, r->laps,
+                             (unsigned long long)(qemu_clock_get_us(QEMU_CLOCK_REALTIME) / 1000));
             }
         }
     }
@@ -1509,11 +1512,11 @@ static void vp_ring_report(unsigned secs)
             if (r) r->entries = 0;
             continue;
         }
-        fprintf(stderr, "[APU-RING] t=%us v=%u bytes=%u entries=%u stale=%u"
-                " stale_total=%u lead_min=%u lead_avg=%llu\n",
-                secs, v, r->bytes, r->entries, r->stale, r->stale_total,
-                r->lead_n ? r->lead_min : 0,
-                (unsigned long long)(r->lead_n ? r->lead_sum / r->lead_n : 0));
+        xbox_HostLog("[APU-RING] t=%us v=%u bytes=%u entries=%u stale=%u"
+                     " stale_total=%u lead_min=%u lead_avg=%llu\n",
+                     secs, v, r->bytes, r->entries, r->stale, r->stale_total,
+                     r->lead_n ? r->lead_min : 0,
+                     (unsigned long long)(r->lead_n ? r->lead_sum / r->lead_n : 0));
         r->entries = 0;
         r->stale = 0;
         r->lead_min = ~0u;
@@ -1690,9 +1693,9 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
         if (samples_per_block > ADPCM_MAX_BLOCKS) {
             static int warned;
             if (!warned++)
-                fprintf(stderr, "[APU] voice %u: ADPCM samples per block %u "
-                        "is above %d; voice skipped\n",
-                        v, samples_per_block, ADPCM_MAX_BLOCKS);
+                xbox_HostLog("[APU] voice %u: ADPCM samples per block %u "
+                             "is above %d; voice skipped\n",
+                             v, samples_per_block, ADPCM_MAX_BLOCKS);
             return -1;
         }
         block_size = 36;
@@ -2224,11 +2227,11 @@ static void vp_trace_positions(MCPXAPUState *d)
             uint16_t v = (uint16_t)h;
             if (voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE))
-                apu_trace("[APU] voice %u pos=%u/%u\n", (unsigned)v,
-                        voice_get_mask(d, v, NV_PAVS_VOICE_PAR_OFFSET,
-                                       NV_PAVS_VOICE_PAR_OFFSET_CBO),
-                        voice_get_mask(d, v, NV_PAVS_VOICE_PAR_NEXT,
-                                       NV_PAVS_VOICE_PAR_NEXT_EBO));
+                xbox_HostLog("[APU] voice %u pos=%u/%u\n", (unsigned)v,
+                           voice_get_mask(d, v, NV_PAVS_VOICE_PAR_OFFSET,
+                                          NV_PAVS_VOICE_PAR_OFFSET_CBO),
+                           voice_get_mask(d, v, NV_PAVS_VOICE_PAR_NEXT,
+                                          NV_PAVS_VOICE_PAR_NEXT_EBO));
             h = voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
                                NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
         }
@@ -2253,23 +2256,23 @@ static void vp_dump_voice(MCPXAPUState *d, const char *where, uint16_t v,
     uint32_t fmt = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT, 0xFFFFFFFF);
     uint32_t ecnt = voice_get_mask(d, v, NV_PAVS_VOICE_CUR_ECNT, 0xFFFFFFFF);
 
-    fprintf(stderr, "  %s v%u%s%s%s ea=%u/%u ef=%u/%u rr=%u%s%s cbo=%u ebo=%u last=%s",
-            where, (unsigned)v,
-            st & NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE ? " active" : " IDLE",
-            st & NV_PAVS_VOICE_PAR_STATE_PAUSED ? " PAUSED" : "",
-            d->vp.voice_locked[v] ? " locked" : "",
-            (st & NV_PAVS_VOICE_PAR_STATE_EACUR) >> 28, ecnt & 0xFFFF,
-            (st & NV_PAVS_VOICE_PAR_STATE_EFCUR) >> 24, ecnt >> 16,
-            voice_get_mask(d, v, NV_PAVS_VOICE_TAR_LFO_ENV,
-                           NV_PAVS_VOICE_TAR_LFO_ENV_EA_RELEASERATE),
-            fmt & NV_PAVS_VOICE_CFG_FMT_DATA_TYPE ? " stream" : "",
-            fmt & NV_PAVS_VOICE_CFG_FMT_LOOP ? " loop" : "",
-            voice_get_mask(d, v, NV_PAVS_VOICE_PAR_OFFSET, NV_PAVS_VOICE_PAR_OFFSET_CBO),
-            voice_get_mask(d, v, NV_PAVS_VOICE_PAR_NEXT, NV_PAVS_VOICE_PAR_NEXT_EBO),
-            vp_cmd_name(d->vp.last_cmd[v]));
+    xbox_HostLog("  %s v%u%s%s%s ea=%u/%u ef=%u/%u rr=%u%s%s cbo=%u ebo=%u last=%s",
+                 where, (unsigned)v,
+                 st & NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE ? " active" : " IDLE",
+                 st & NV_PAVS_VOICE_PAR_STATE_PAUSED ? " PAUSED" : "",
+                 d->vp.voice_locked[v] ? " locked" : "",
+                 (st & NV_PAVS_VOICE_PAR_STATE_EACUR) >> 28, ecnt & 0xFFFF,
+                 (st & NV_PAVS_VOICE_PAR_STATE_EFCUR) >> 24, ecnt >> 16,
+                 voice_get_mask(d, v, NV_PAVS_VOICE_TAR_LFO_ENV,
+                 NV_PAVS_VOICE_TAR_LFO_ENV_EA_RELEASERATE),
+                 fmt & NV_PAVS_VOICE_CFG_FMT_DATA_TYPE ? " stream" : "",
+                 fmt & NV_PAVS_VOICE_CFG_FMT_LOOP ? " loop" : "",
+                 voice_get_mask(d, v, NV_PAVS_VOICE_PAR_OFFSET, NV_PAVS_VOICE_PAR_OFFSET_CBO),
+                 voice_get_mask(d, v, NV_PAVS_VOICE_PAR_NEXT, NV_PAVS_VOICE_PAR_NEXT_EBO),
+                 vp_cmd_name(d->vp.last_cmd[v]));
     if (d->vp.last_cmd_us[v])
-        fprintf(stderr, " %.1f ms ago", (now_us - d->vp.last_cmd_us[v]) / 1000.0);
-    fputc('\n', stderr);
+        xbox_HostLog(" %.1f ms ago", (now_us - d->vp.last_cmd_us[v]) / 1000.0);
+    xbox_HostLog("\n");
 }
 
 void mcpx_apu_vp_dump(MCPXAPUState *d, const char *why)
@@ -2278,9 +2281,9 @@ void mcpx_apu_vp_dump(MCPXAPUState *d, const char *why)
     uint8_t listed[MCPX_HW_MAX_VOICES] = { 0 };
     int64_t now_us = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
 
-    fprintf(stderr, "[APU-VOICES] %s at %.3f ms: FECTL=%08X idle traps %s\n", why,
-            now_us / 1000.0, d->regs[NV_PAPU_FECTL],
-            d->regs[NV_PAPU_FETFORCE1] & NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE ? "on" : "OFF");
+    xbox_HostLog("[APU-VOICES] %s at %.3f ms: FECTL=%08X idle traps %s\n", why,
+                 now_us / 1000.0, d->regs[NV_PAPU_FECTL],
+                 d->regs[NV_PAPU_FETFORCE1] & NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE ? "on" : "OFF");
     for (int list = 0; list < 3; list++) {
         uint32_t h = d->regs[voice_list_regs[list].top];
         for (int i = 0; h != 0xFFFF && i < MCPX_HW_MAX_VOICES; i++) {
@@ -2295,7 +2298,6 @@ void mcpx_apu_vp_dump(MCPXAPUState *d, const char *why)
         if (!listed[v] && voice_get_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_STATE,
                                          NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE))
             vp_dump_voice(d, "unlisted", (uint16_t)v, now_us);
-    fflush(stderr);
 }
 
 void mcpx_apu_debug_dump_voices(const char *why)
@@ -2322,7 +2324,7 @@ static void vp_audit(MCPXAPUState *d)
     }
     if (s_audit_secs <= 0 || ++s_audit_frames % (1500u * (unsigned)s_audit_secs))
         return;
-    fprintf(stderr, "[APU-AUDIT] t=%us\n", s_audit_frames / 1500u);
+    xbox_HostLog("[APU-AUDIT] t=%us\n", s_audit_frames / 1500u);
     for (int list = 0; list < 3; list++) {
         uint32_t h = d->regs[voice_list_regs[list].top];
         for (int i = 0; h != 0xFFFF && i < MCPX_HW_MAX_VOICES; i++) {
@@ -2333,20 +2335,20 @@ static void vp_audit(MCPXAPUState *d)
                                           NV_PAVS_VOICE_PAR_OFFSET_CBO);
             bool stream = (fmt & NV_PAVS_VOICE_CFG_FMT_DATA_TYPE) != 0;
             listed[v] = (uint8_t)(list + 1);
-            fprintf(stderr, "  %s v%u state=%08X%s%s%s%s fmt=%08X%s cbo=%u ebo=%u%s",
-                    names[list], (unsigned)v, st,
-                    st & NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE ? " active" : " idle",
-                    st & NV_PAVS_VOICE_PAR_STATE_PAUSED ? " paused" : "",
-                    d->vp.voice_locked[v] ? " locked" : "",
-                    (st & NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE) && cbo == s_audit_cbo[v] ? " still" : "",
-                    fmt, stream ? " stream" : "", cbo,
-                    voice_get_mask(d, v, NV_PAVS_VOICE_PAR_NEXT, NV_PAVS_VOICE_PAR_NEXT_EBO),
-                    stream ? "" : "\n");
+            xbox_HostLog("  %s v%u state=%08X%s%s%s%s fmt=%08X%s cbo=%u ebo=%u%s",
+                         names[list], (unsigned)v, st,
+                         st & NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE ? " active" : " idle",
+                         st & NV_PAVS_VOICE_PAR_STATE_PAUSED ? " paused" : "",
+                         d->vp.voice_locked[v] ? " locked" : "",
+                         (st & NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE) && cbo == s_audit_cbo[v] ? " still" : "",
+                         fmt, stream ? " stream" : "", cbo,
+                         voice_get_mask(d, v, NV_PAVS_VOICE_PAR_NEXT, NV_PAVS_VOICE_PAR_NEXT_EBO),
+                         stream ? "" : "\n");
             if (stream)
-                fprintf(stderr, " ssl=%d/%d A=%u+%u B=%u+%u\n",
-                        d->vp.ssl[v].ssl_index, d->vp.ssl[v].ssl_seg,
-                        d->vp.ssl[v].base[0], d->vp.ssl[v].count[0],
-                        d->vp.ssl[v].base[1], d->vp.ssl[v].count[1]);
+                xbox_HostLog(" ssl=%d/%d A=%u+%u B=%u+%u\n",
+                             d->vp.ssl[v].ssl_index, d->vp.ssl[v].ssl_seg,
+                             d->vp.ssl[v].base[0], d->vp.ssl[v].count[0],
+                             d->vp.ssl[v].base[1], d->vp.ssl[v].count[1]);
             s_audit_cbo[v] = cbo;
             h = voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
                                NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
@@ -2355,9 +2357,9 @@ static void vp_audit(MCPXAPUState *d)
     for (unsigned v = 0; v < MCPX_HW_MAX_VOICES; v++)
         if (!listed[v] && voice_get_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_STATE,
                                          NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE))
-            fprintf(stderr, "  unlisted v%u state=%08X%s\n", v,
-                    voice_get_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_STATE, 0xFFFFFFFF),
-                    d->vp.voice_locked[v] ? " locked" : "");
+            xbox_HostLog("  unlisted v%u state=%08X%s\n", v,
+                         voice_get_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_STATE, 0xFFFFFFFF),
+                         d->vp.voice_locked[v] ? " locked" : "");
 }
 
 /* The voices mixed in the last second, for a mark (apu_stats_voice_fn).
@@ -2419,8 +2421,8 @@ static unsigned s_self_linked, s_left_in_walk;
 static void walk_fault(unsigned *count, int list, uint16_t v, uint16_t prev, const char *what)
 {
     if ((++*count & (*count - 1)) == 0)
-        fprintf(stderr, "[APU] BUG: list %d: voice %04X links to itself but %s (after %04X, %u times)\n",
-                list, v, what, prev, *count);
+        xbox_HostLog("[APU] BUG: list %d: voice %04X links to itself but %s (after %04X, %u times)\n",
+                     list, v, what, prev, *count);
 }
 
 bool mcpx_apu_vp_frame(MCPXAPUState *d,

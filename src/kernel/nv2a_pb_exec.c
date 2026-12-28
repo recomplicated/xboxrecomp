@@ -10,7 +10,7 @@
  * What draws is a back end (nv2a_backend.h): each batch, clear and copy is
  * handed to the one registered. Nothing here depends on which it is.
  *
- * What this does not handle is listed under RECOMP_GPU_BRINGUP, so what remains
+ * What this does not handle is listed under RECOMP_BRINGUP, so what remains
  * is a list rather than a guess.
  *
  * Enabled with RECOMP_PB_EXEC. RECOMP_FB_DUMP=<prefix> writes the surface to
@@ -34,7 +34,7 @@
 #include "../d3d/d3d8_swizzle.h"
 #include "nv2a_vsh_interp.h"
 #include "nv2a_exec_private.h"
-#include "nv2a_bringup.h"
+#include "platform/bringup.h"
 #include "nv2a_capture.h"
 #include "../video/host_window.h"   /* HostFrame */
 
@@ -229,7 +229,7 @@ uint32_t g_gpu_reg[0x2000 / 4];
 static uint32_t s_sem_va;
 void nv2a_pb_set_semaphore_target(uint32_t guest_va) { s_sem_va = guest_va; }
 
-/* RECOMP_GPU_BRINGUP: the methods nothing here handles, in the order they were
+/* RECOMP_BRINGUP: the methods nothing here handles, in the order they were
  * first seen. Slot + 1 of each in s_unhandled: some come millions of times a
  * second, so no search. */
 #define PB_EXEC_MAX_UNHANDLED 2048
@@ -243,7 +243,7 @@ static void note_unhandled(uint32_t subch, uint32_t method, uint32_t param)
     uint16_t *slot = &s_unhandled_slot[subch & 7u][(method & 0x1FFC) / 4];
     PbUnhandled *u;
 
-    if (!nv2a_bringup_ms())
+    if (!xbox_BringupMs())
         return;
     if (!*slot) {
         if (s_unhandled_count == PB_EXEC_MAX_UNHANDLED)
@@ -2219,10 +2219,10 @@ static void bringup_report(void)
     }
 }
 
-/* Every report interval: RECOMP_GPU_BRINGUP's lines, RECOMP_FB_DUMP's picture. */
+/* Every report interval: RECOMP_BRINGUP's lines, RECOMP_FB_DUMP's picture. */
 void nv2a_pb_exec_report(void)
 {
-    if (nv2a_bringup_ms())
+    if (xbox_BringupMs())
         bringup_report();
     if (!g_flip_dumping)
         nv2a_dump_surface_bmp();

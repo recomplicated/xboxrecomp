@@ -28,6 +28,7 @@
  */
 
 #include "guest_phys.h"
+#include "platform/host_log.h"
 #include "xbox_memory_layout.h"
 #include "kernel.h"
 #include <stdio.h>
@@ -73,14 +74,14 @@ int xbox_mem2_place(void *ram, size_t ram_size, void *mapping,
              * 0x80000000 + physical. Best effort. */
             g_image_window_view = map_view(mapping, (size_t)span,
                 (void *)((uintptr_t)ram + XBOX_CONTIG_BASE + g_xbox_image_phys));
-            fprintf(stderr, "  Image physical numbers: 0x%08X..0x%08X%s\n",
-                    g_xbox_image_phys, (uint32_t)arena_top,
-                    g_image_window_view ? ", also through the window"
-                                        : " (no window view)");
+            xbox_HostLog("  Image physical numbers: 0x%08X..0x%08X%s\n",
+                         g_xbox_image_phys, (uint32_t)arena_top,
+                         g_image_window_view ? ", also through the window"
+                         : " (no window view)");
         } else {
-            fprintf(stderr, "  WARNING: no view for the image's physical "
-                    "numbers (error %lu); an image address stays its own "
-                    "physical number\n", (unsigned long)GetLastError());
+            xbox_HostLog("  WARNING: no view for the image's physical "
+                         "numbers (error %lu); an image address stays its own "
+                         "physical number\n", (unsigned long)GetLastError());
         }
     }
     g_xbox_arena_top = (uint32_t)arena_top;
@@ -90,26 +91,25 @@ int xbox_mem2_place(void *ram, size_t ram_size, void *mapping,
 
     g_arena_memory = commit_at((void *)((uintptr_t)ram + ram_size), bytes);
     if (!g_arena_memory) {
-        fprintf(stderr,
-                "  ERROR: no host memory for the %u MB arena above RAM at %p "
-                "(error %lu); the stack and the heap live there\n",
-                (unsigned)(bytes / MB), (void *)((uintptr_t)ram + ram_size),
-                (unsigned long)GetLastError());
+        xbox_HostLog("  ERROR: no host memory for the %u MB arena above RAM at %p "
+                     "(error %lu); the stack and the heap live there\n",
+                     (unsigned)(bytes / MB), (void *)((uintptr_t)ram + ram_size),
+                     (unsigned long)GetLastError());
         return 0;
     }
     g_xbox_arena_base = (uint32_t)ram_size;
     g_xbox_heap_top   = (uint32_t)arena_top;
-    fprintf(stderr, "  Arena (memory model 2): %u MB above RAM, Xbox VA "
-            "0x%08X..0x%08X\n", (unsigned)(bytes / MB), g_xbox_arena_base,
-            g_xbox_heap_top);
+    xbox_HostLog("  Arena (memory model 2): %u MB above RAM, Xbox VA "
+                 "0x%08X..0x%08X\n", (unsigned)(bytes / MB), g_xbox_arena_base,
+                 g_xbox_heap_top);
 
     /* The image does not compete with these for room: the arena is at least
      * 32 MB, so the stack keeps its 8 MB. */
     g_xbox_region_base = g_xbox_arena_base;
     g_xbox_stack_base  = g_xbox_arena_base + XBOX_REGION_STACK_OFF;
     g_xbox_stack_size  = 8 * MB;
-    fprintf(stderr, "  Toolkit region: 0x%08X, in the arena (image ends "
-            "0x%08X)\n", g_xbox_region_base, g_xbox_image_hi);
+    xbox_HostLog("  Toolkit region: 0x%08X, in the arena (image ends "
+                 "0x%08X)\n", g_xbox_region_base, g_xbox_image_hi);
     return 1;
 }
 
@@ -160,8 +160,8 @@ int xbox_mem2_phys_to_guest(uint32_t pa, uint32_t *va)
          * way, and say so. */
         static int said;
         if (!said++)
-            fprintf(stderr, "[PHYS] 0x%08X is an image address used as a "
-                    "physical number; resolved to the image (said once)\n", pa);
+            xbox_HostLog("[PHYS] 0x%08X is an image address used as a "
+                         "physical number; resolved to the image (said once)\n", pa);
         *va = pa;
     } else {
         *va = XBOX_CONTIG_BASE + pa;

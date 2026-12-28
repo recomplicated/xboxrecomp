@@ -1,5 +1,6 @@
 /* Mixbin capture. See apu_mixcap.h. */
 #include "apu_mixcap.h"
+#include "platform/host_log.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -76,8 +77,8 @@ static void close_file(void)
         if (s_fx)
             fclose(s_fx);
         s_fx = NULL;
-        fprintf(stderr, "[APU] mixbin capture closed: %u frames, %u dropped\n",
-                s_seq, s_dropped);
+        xbox_HostLog("[APU] mixbin capture closed: %u frames, %u dropped\n",
+                     s_seq, s_dropped);
     }
     IO_UNLOCK();
 }
@@ -110,7 +111,7 @@ static void open_capture(void)
     s_ring = (cap_frame *)malloc(sizeof(cap_frame) * RING);
     s_fp = s_ring ? fopen(path, "wb") : NULL;
     if (!s_fp) {
-        fprintf(stderr, "[APU] mixbin capture: cannot open %s\n", path);
+        xbox_HostLog("[APU] mixbin capture: cannot open %s\n", path);
         return;
     }
     memcpy(hdr, "XRMIXCAP", 8);
@@ -124,7 +125,7 @@ static void open_capture(void)
         snprintf(fx, sizeof fx, "%s.fx", path);
         s_fx = fopen(fx, "wb");
         if (!s_fx)
-            fprintf(stderr, "[APU] mixbin capture: cannot open %s\n", fx);
+            xbox_HostLog("[APU] mixbin capture: cannot open %s\n", fx);
     }
     s_cap = secs ? (uint32_t)(atof(secs) * 48000.0 / FRAME) : 0;
     atexit(close_file);
@@ -143,9 +144,9 @@ static void open_capture(void)
             pthread_detach(t);
     }
 #endif
-    fprintf(stderr, "[APU] mixbin capture to %s, %s the effects (%.1f MB/s)\n", path,
-            s_after ? "after" : "before",
-            sizeof(cap_frame) * 48000.0 / FRAME / 1e6);
+    xbox_HostLog("[APU] mixbin capture to %s, %s the effects (%.1f MB/s)\n", path,
+                 s_after ? "after" : "before",
+                 sizeof(cap_frame) * 48000.0 / FRAME / 1e6);
     s_state = 1;
 }
 

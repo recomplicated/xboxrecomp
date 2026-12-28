@@ -36,6 +36,7 @@
  * is the thing that receives the keys, so that is what has to remember
  * them. */
 #include "input_focus.h"        /* src/input */
+#include "platform/host_log.h"
 #include "keyboard.h"   /* src/input */
 #include "recomp_exit_hook.h"   /* src/platform */
 #include "../platform/win_dpi.h"
@@ -224,7 +225,7 @@ static void fb_present(uint32_t fb_va, uint32_t pitch)
                                              4);
         if (!s_present[next]) {
             ReleaseSRWLockExclusive(&s_present_lock);
-            fprintf(stderr, "  [FBWIN] cannot allocate a presentation frame\n");
+            xbox_HostLog("  [FBWIN] cannot allocate a presentation frame\n");
             return;
         }
     }
@@ -433,10 +434,10 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
          * closes the window, as before. */
         InterlockedExchange(&s_fb_running, 0);
         if (!getenv("RECOMP_CLOSE_KEEPS_RUNNING")) {
-            fprintf(stderr, "  [FBWIN] window closed: exiting\n");
+            xbox_HostLog("  [FBWIN] window closed: exiting\n");
             recomp_exit_hook_run("window");
+            xbox_HostLogFlush();
             fflush(stdout);
-            fflush(stderr);
             TerminateProcess(GetCurrentProcess(), 0);
         }
         return 0;
@@ -462,8 +463,7 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (getenv("RECOMP_KEY_TRACE")) {
             static unsigned n;
             if (n++ < 40) {
-                fprintf(stderr, "  [KEY] down vk=0x%02X\n", (unsigned)w);
-                fflush(stderr);
+                xbox_HostLog("  [KEY] down vk=0x%02X\n", (unsigned)w);
             }
         }
         /* System keys still go to Windows, or Alt+F4 stops closing us. */
@@ -585,8 +585,8 @@ int xbox_FramebufferDumpBmp(const char *path)
     }
     free(line);
     fclose(f);
-    fprintf(stderr, "  [FBWIN] wrote %s (%ux%u from 0x%08X)\n",
-            path, s_fb_width, s_fb_height, s_fb_va);
+    xbox_HostLog("  [FBWIN] wrote %s (%ux%u from 0x%08X)\n",
+                 path, s_fb_width, s_fb_height, s_fb_va);
     return 0;
 }
 
@@ -633,7 +633,7 @@ static void fb_ask_focus(HWND hwnd)
             || si.wShowWindow == SW_SHOWNA || si.wShowWindow == SW_SHOWMINNOACTIVE))
         return;
     if (GetForegroundWindow() != hwnd && !SetForegroundWindow(hwnd))
-        fprintf(stderr, "  [FBWIN] opened without the focus: click it to play\n");
+        xbox_HostLog("  [FBWIN] opened without the focus: click it to play\n");
 }
 
 /* The window for a frame drawn `scale` times its size, 0 for 2 times on a screen at
@@ -713,7 +713,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
         if (fs && strcmp(fs, "on") == 0)
             fb_toggle_fullscreen(hwnd);
         else if (fs && *fs && strcmp(fs, "off") != 0)
-            fprintf(stderr, "[FB] RECOMP_FULLSCREEN=%s ignored: it takes off on\n", fs);
+            xbox_HostLog("[FB] RECOMP_FULLSCREEN=%s ignored: it takes off on\n", fs);
     }
     {
         void (*open)(void *) = (void (*)(void *))InterlockedCompareExchangePointer(
@@ -734,8 +734,8 @@ static DWORD WINAPI fb_thread(LPVOID unused)
     /* A window pinned to one address shows that memory and nothing else. */
     fb_pinned = getenv("RECOMP_FB_VA") != NULL;
 
-    fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u)\n",
-            s_fb_width, s_fb_height);
+    xbox_HostLog("  [FBWIN] framebuffer window open (%ux%u)\n",
+                 s_fb_width, s_fb_height);
 
     while (InterlockedCompareExchange(&s_fb_running, 1, 1)) {
         MSG msg;

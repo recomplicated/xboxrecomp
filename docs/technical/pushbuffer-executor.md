@@ -4,7 +4,7 @@
 
 A title that statically links the XDK's Direct3D never calls the toolkit's
 D3D8 layer. It writes NV2A methods into a pushbuffer and kicks the GPU, and the
-only way to see its frames is to execute that pushbuffer. `RECOMP_GPU_BRINGUP`
+only way to see its frames is to execute that pushbuffer. `RECOMP_BRINGUP`
 surveys it; `RECOMP_PB_EXEC` executes it, on the NV2A poll thread, into guest
 memory with a CPU rasteriser or into a render back end the game project
 registers (`nv2a_backend.h`).
@@ -94,7 +94,7 @@ The NV2A poll thread paid for `getenv()` on every method — it scans the whole
 environment, and a 3D frame is millions of methods. Debug switches are read
 once, and the answer "not set" is cached as well as "set": a cache that only
 remembered "set" ran `getenv` on every pass of the default path, where neither
-`RECOMP_GPU_BRINGUP` nor `RECOMP_PB_EXEC` is set. The method inventories (the
+`RECOMP_BRINGUP` nor `RECOMP_PB_EXEC` is set. The method inventories (the
 survey's and the methods not used) are indexed by method instead of
 searched: the survey's search was about 40% of the thread in a *X-Men Legends*
 level.
@@ -108,7 +108,7 @@ memory for a thread of its own to write. What repeats in normal play is behind a
 switch that is off by default; what is said once, or tells of a fault, is not.
 Dumps, traces and captures do write files there, when asked for.
 
-For a new title, `RECOMP_GPU_BRINGUP=1` reports every 10 s. A method nothing
+For a new title, `RECOMP_BRINGUP=1` reports every 10 s. A method nothing
 here uses is listed once, when it is first seen, with a value: which ones a
 title sends is the order to look at them in. The list leaves out what a back end
 or a shader reads from the register file; the table is `s_used` in
@@ -310,7 +310,7 @@ implementation, not as tested behaviour of the code here:
 
 | Variable | Does |
 |---|---|
-| `RECOMP_GPU_BRINGUP` | a report every 10 s: submissions, fps, the methods seen and the ones nothing here uses (below) |
+| `RECOMP_BRINGUP` | a report every 10 s: submissions, fps, the methods seen and the ones nothing here uses (below) |
 | `RECOMP_PB_EXEC` | execute it; `RECOMP_NV2A_VK` must say who draws (`1` Vulkan, `0` the CPU) |
 | `RECOMP_FFP_TRACE` | composite matrix and sample vertices of the first fixed-function batches |
 | `RECOMP_TEX_BILINEAR` | the CPU rasteriser blends the four nearest texels of every textured pixel instead of taking the nearest one, whatever `SET_TEXTURE_FILTER` asked for. All three sampling paths: pixel-position batches, the perspective path and the register-combiner stages. Off by default: nearest texel. No mip levels, so a minified texture is not blurred by level. A GPU back end has its own filtering and is not affected |

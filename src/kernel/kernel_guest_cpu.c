@@ -13,6 +13,7 @@
  * loop's back edge, when a switch is due or a thread is ready.
  */
 #include "kernel.h"
+#include "platform/host_log.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -118,10 +119,9 @@ static void poll_note(uint32_t va, uint32_t addr, const char *device)
             break;
         if (!*v) {
             *v = va;
-            fprintf(stderr, "  [CPU] poll loop 0x%08X reads 0x%08X: %s%s\n",
-                    va, addr, device ? "a device wait, " : "not a device wait",
-                    device ? device : "");
-            fflush(stderr);
+            xbox_HostLog("  [CPU] poll loop 0x%08X reads 0x%08X: %s%s\n",
+                         va, addr, device ? "a device wait, " : "not a device wait",
+                         device ? device : "");
             break;
         }
     }

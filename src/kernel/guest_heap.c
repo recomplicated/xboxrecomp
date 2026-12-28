@@ -3,6 +3,8 @@
  * the contiguous window.
  */
 #include "xbox_memory_layout.h"
+#include "platform/bringup.h"
+#include "platform/host_log.h"
 #include "memory_layout_private.h"
 #include "kernel.h"
 #include "guest_guard.h"
@@ -407,19 +409,18 @@ static void mem_peak_check(void)
     LONG total_kb = (LONG)(xbox_ConsoleRamUsedBytes() / 1024);
     LONG seen = reported_kb;
 
-    if (total_kb < seen + 1024
+    if (!xbox_BringupMs() || total_kb < seen + 1024
             || InterlockedCompareExchange(&reported_kb, total_kb, seen) != seen)
         return;
-    fprintf(stderr, "  [MEM] peak %u KB of %u KB RAM: image %u KB (%u KB "
-            "preloaded), heap committed %u KB (%d thread stacks of %u KB in "
-            "it), contiguous %u KB. Not counted: %u KB reserved, the "
-            "toolkit's %u KB main stack. Heap extent %u KB\n",
-            (unsigned)total_kb, (unsigned)(g_xbox_total_ram / 1024), image_kb,
-            g_image_preload_bytes / 1024, heap_kb, g_thread_stacks_used,
-            XBOX_THREAD_STACK_SIZE / 1024, contig_kb, reserved / 1024,
-            (unsigned)(XBOX_STACK_SIZE / 1024),
-            g_heap_next ? (g_heap_next - XBOX_HEAP_BASE) / 1024 : 0);
-    fflush(stderr);
+    xbox_HostLog("  [MEM] peak %u KB of %u KB RAM: image %u KB (%u KB "
+                 "preloaded), heap committed %u KB (%d thread stacks of %u KB in "
+                 "it), contiguous %u KB. Not counted: %u KB reserved, the "
+                 "toolkit's %u KB main stack. Heap extent %u KB\n",
+                 (unsigned)total_kb, (unsigned)(g_xbox_total_ram / 1024), image_kb,
+                 g_image_preload_bytes / 1024, heap_kb, g_thread_stacks_used,
+                 XBOX_THREAD_STACK_SIZE / 1024, contig_kb, reserved / 1024,
+                 (unsigned)(XBOX_STACK_SIZE / 1024),
+                 g_heap_next ? (g_heap_next - XBOX_HEAP_BASE) / 1024 : 0);
 }
 
 /* Usage over time, at most a line per 2 MB of movement or per 1024 calls --
@@ -433,18 +434,17 @@ static void contig_report(const char *what, uint32_t va, uint32_t pages)
 
     if (!g_contig_t0)
         g_contig_t0 = GetTickCount();
-    if (++ops > 16 && delta < 512 && (ops & 1023) != 0)
+    if (!xbox_BringupMs() || (++ops > 16 && delta < 512 && (ops & 1023) != 0))
         return;
     last_pages = g_contig_pages_in_use;
-    fprintf(stderr, "  [CONTIG] t=%.1fs %s 0x%08X %u KB: in use %u KB, "
-            "peak %u KB, %s %u KB (allocs=%u frees=%u)\n",
-            (GetTickCount() - g_contig_t0) / 1000.0, what, va,
-            pages * (CONTIG_PAGE / 1024),
-            g_contig_pages_in_use * (CONTIG_PAGE / 1024),
-            g_contig_peak_pages * (CONTIG_PAGE / 1024),
-            "filled down to", g_contig_low / 1024,
-            g_contig_allocs, g_contig_frees);
-    fflush(stderr);
+    xbox_HostLog("  [CONTIG] t=%.1fs %s 0x%08X %u KB: in use %u KB, "
+                 "peak %u KB, %s %u KB (allocs=%u frees=%u)\n",
+                 (GetTickCount() - g_contig_t0) / 1000.0, what, va,
+                 pages * (CONTIG_PAGE / 1024),
+                 g_contig_pages_in_use * (CONTIG_PAGE / 1024),
+                 g_contig_peak_pages * (CONTIG_PAGE / 1024),
+                 "filled down to", g_contig_low / 1024,
+                 g_contig_allocs, g_contig_frees);
 }
 
 static void contig_take(uint32_t first, uint32_t n)
@@ -520,13 +520,12 @@ uint32_t xbox_ContiguousAllocEx(uint32_t size, uint32_t alignment,
             run = g_contig_used[q] ? 0 : run + 1;
             if (run > best) best = run;
         }
-        fprintf(stderr, "  [CONTIG] arena exhausted (%u requested, align %u, "
-                "phys 0x%08X..0x%08X; %u of %u KB in use, largest free run "
-                "%u KB)\n", size, alignment, phys_lo, phys_hi,
-                g_contig_pages_in_use * (CONTIG_PAGE / 1024),
-                (unsigned)(CONTIG_USABLE * (CONTIG_PAGE / 1024)),
-                best * (CONTIG_PAGE / 1024));
-        fflush(stderr);
+        xbox_HostLog("  [CONTIG] arena exhausted (%u requested, align %u, "
+                     "phys 0x%08X..0x%08X; %u of %u KB in use, largest free run "
+                     "%u KB)\n", size, alignment, phys_lo, phys_hi,
+                     g_contig_pages_in_use * (CONTIG_PAGE / 1024),
+                     (unsigned)(CONTIG_USABLE * (CONTIG_PAGE / 1024)),
+                     best * (CONTIG_PAGE / 1024));
     }
     contig_unlock();
 
@@ -595,9 +594,8 @@ int xbox_ContiguousFree(uint32_t va)
     if (!n) {
         contig_unlock();
         if (warned++ < 8) {
-            fprintf(stderr, "  [CONTIG] free of 0x%08X: not the start of a "
-                    "block, ignored\n", va);
-            fflush(stderr);
+            xbox_HostLog("  [CONTIG] free of 0x%08X: not the start of a "
+                         "block, ignored\n", va);
         }
         return 0;
     }
@@ -718,9 +716,9 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
     result = (g_heap_next + alignment - 1) & ~(alignment - 1);
 
     if (result + size > XBOX_HEAP_TOP) {
-        fprintf(stderr, "xbox_HeapAlloc: out of memory (requested %u, used %u/%u)\n",
-                size, g_heap_next - XBOX_HEAP_BASE,
-                (unsigned)(XBOX_HEAP_TOP - XBOX_HEAP_BASE));
+        xbox_HostLog("xbox_HeapAlloc: out of memory (requested %u, used %u/%u)\n",
+                     size, g_heap_next - XBOX_HEAP_BASE,
+                     (unsigned)(XBOX_HEAP_TOP - XBOX_HEAP_BASE));
         /* Who ate the heap? Group live blocks by size -- an exhausted heap is
          * nearly always one request size repeated, and the count names it. */
         {
@@ -742,11 +740,10 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
                 }
                 for (int j = 0; j < used; j++) {
                     if ((uint64_t)hist[j].n * hist[j].size < 1024 * 1024) continue;
-                    fprintf(stderr, "  [HEAP] %d live blocks of %u bytes (%u KB)\n",
-                            hist[j].n, hist[j].size,
-                            (unsigned)((uint64_t)hist[j].n * hist[j].size / 1024));
+                    xbox_HostLog("  [HEAP] %d live blocks of %u bytes (%u KB)\n",
+                                 hist[j].n, hist[j].size,
+                                 (unsigned)((uint64_t)hist[j].n * hist[j].size / 1024));
                 }
-                fflush(stderr);
             }
         }
         return 0;
@@ -768,12 +765,11 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
     g_heap_alloc_count++;
     /* Rate-limited: a debug title makes thousands of these and the log is a
      * diagnostic, not a transaction record. */
-    if (g_heap_alloc_count <= 32 || (g_heap_alloc_count % 512) == 0) {
-        fprintf(stderr, "  [HEAP] #%d: size=%u align=%u → 0x%08X..0x%08X (used %u/%u)\n",
-                g_heap_alloc_count, size, alignment, result, result + size,
-                g_heap_next - XBOX_HEAP_BASE,
-                (unsigned)(XBOX_HEAP_TOP - XBOX_HEAP_BASE));
-        fflush(stderr);
+    if (xbox_BringupMs() && (g_heap_alloc_count <= 32 || (g_heap_alloc_count % 512) == 0)) {
+        xbox_HostLog("  [HEAP] #%d: size=%u align=%u → 0x%08X..0x%08X (used %u/%u)\n",
+                     g_heap_alloc_count, size, alignment, result, result + size,
+                     g_heap_next - XBOX_HEAP_BASE,
+                     (unsigned)(XBOX_HEAP_TOP - XBOX_HEAP_BASE));
     }
 
     return result;
@@ -822,10 +818,9 @@ void xbox_HeapFree(uint32_t xbox_va)
     }
     AcquireSRWLockExclusive(&g_heap_lock);
     frees++;
-    if (frees <= 8) {
-        fprintf(stderr, "  [HEAP] free #%d va=0x%08X blocks=%d\n",
-                frees, xbox_va, g_heap_block_count);
-        fflush(stderr);
+    if (xbox_BringupMs() && frees <= 8) {
+        xbox_HostLog("  [HEAP] free #%d va=0x%08X blocks=%d\n",
+                     frees, xbox_va, g_heap_block_count);
     }
     for (int i = 0; i < g_heap_block_count; i++) {
         if (g_heap_blocks[i].addr != xbox_va || g_heap_blocks[i].free) {
@@ -834,10 +829,9 @@ void xbox_HeapFree(uint32_t xbox_va)
         g_heap_blocks[i].free = 1;
         g_heap_live_bytes -= g_heap_blocks[i].size;
         heap_forget_reservation(g_heap_blocks[i].addr, g_heap_blocks[i].size);
-        if (++matched % 512 == 0) {
-            fprintf(stderr, "  [HEAP] frees=%d matched=%d blocks=%d\n",
-                    frees, matched, g_heap_block_count);
-            fflush(stderr);
+        if (++matched % 512 == 0 && xbox_BringupMs()) {
+            xbox_HostLog("  [HEAP] frees=%d matched=%d blocks=%d\n",
+                         frees, matched, g_heap_block_count);
         }
 
         /* Coalesce with neighbours. Blocks are recorded in bump order, so

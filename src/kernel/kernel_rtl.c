@@ -8,6 +8,8 @@
  */
 
 #include "kernel.h"
+#include "platform/bringup.h"
+#include "platform/host_log.h"
 /* RECOMP_TLS, and the guest stack pointer the contention report walks. */
 #include "xbox_memory_layout.h"
 #include <stdio.h>
@@ -304,7 +306,7 @@ static void xbox_guest_backtrace(int depth)
         uint32_t word = *(const uint32_t *)((uintptr_t)(sp + i * 4)
                                             + g_xbox_mem_offset);
         if (word >= g_xbox_code_lo && word < g_xbox_code_hi) {
-            fprintf(stderr, "  [CS]     guest 0x%08X\n", word);
+            xbox_HostLog("  [CS]     guest 0x%08X\n", word);
             shown++;
         }
     }
@@ -375,16 +377,14 @@ static void crt_lock_trace(const char *what, PRTL_CRITICAL_SECTION guest)
      * missing or merely unrecognised by the index lookup are different bugs,
      * and only the raw address separates them. */
     if (all) {
-        fprintf(stderr, "  [CSTRACE] t%-6lu %-4s 0x%08X idx %d\n",
-                GetCurrentThreadId(), what, va, idx);
-        fflush(stderr);
+        xbox_HostLog("  [CSTRACE] t%-6lu %-4s 0x%08X idx %d\n",
+                     GetCurrentThreadId(), what, va, idx);
         return;
     }
     if (idx < 0)
         return;
-    fprintf(stderr, "  [CSTRACE] t%-6lu %-4s lock %d\n",
-            GetCurrentThreadId(), what, idx);
-    fflush(stderr);
+    xbox_HostLog("  [CSTRACE] t%-6lu %-4s lock %d\n",
+                 GetCurrentThreadId(), what, idx);
 }
 
 extern RECOMP_TLS uint32_t g_xbox_kernel_caller;
@@ -410,14 +410,13 @@ static void cs_watch(const char *what, PRTL_CRITICAL_SECTION guest)
     va = (uint32_t)((uintptr_t)guest - (uintptr_t)g_xbox_mem_offset);
     if (va != watch_va)
         return;
-    fprintf(stderr, "  [CSWATCH] t%-6lu %-5s 0x%08X count %ld rec %lu owner"
-                    " 0x%08X site 0x%08X\n",
-            GetCurrentThreadId(), what, va,
-            (long)*(const volatile int32_t*)(g + 0x10),
-            (unsigned long)*(const volatile uint32_t*)(g + 0x14),
-            *(const volatile uint32_t*)(g + 0x18), g_xbox_kernel_caller);
+    xbox_HostLog("  [CSWATCH] t%-6lu %-5s 0x%08X count %ld rec %lu owner"
+                 " 0x%08X site 0x%08X\n",
+                 GetCurrentThreadId(), what, va,
+                 (long)*(const volatile int32_t*)(g + 0x10),
+                 (unsigned long)*(const volatile uint32_t*)(g + 0x14),
+                 *(const volatile uint32_t*)(g + 0x18), g_xbox_kernel_caller);
     xbox_guest_backtrace(8);
-    fflush(stderr);
 }
 
 static void xbox_cs_note_owner(CRITICAL_SECTION* cs)
@@ -453,19 +452,19 @@ VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
         xbox_cs_note_owner(cs);
         return;
     }
-    if (InterlockedIncrement(&g_cs_contention_reports) <= 16) {
-        fprintf(stderr, "  [CS] thread %lu waiting on guest lock 0x%08X"
-                        " (held by thread %lu)\n",
-                GetCurrentThreadId(),
-                (uint32_t)((uintptr_t)CriticalSection
-                           - (uintptr_t)g_xbox_mem_offset),
-                (unsigned long)(uintptr_t)cs->OwningThread);
+    if (xbox_BringupMs() && InterlockedIncrement(&g_cs_contention_reports) <= 16) {
+        xbox_HostLog("  [CS] thread %lu waiting on guest lock 0x%08X"
+                     " (held by thread %lu)\n",
+                     GetCurrentThreadId(),
+                     (uint32_t)((uintptr_t)CriticalSection
+                     - (uintptr_t)g_xbox_mem_offset),
+                     (unsigned long)(uintptr_t)cs->OwningThread);
         {
             int idx = xbox_crt_lock_index(
                 (uint32_t)((uintptr_t)CriticalSection
                            - (uintptr_t)g_xbox_mem_offset));
             if (idx >= 0)
-                fprintf(stderr, "  [CS]   that is CRT lock %d\n", idx);
+                xbox_HostLog("  [CS]   that is CRT lock %d\n", idx);
         }
         {
             /* Where the holder took it. The waiter's own backtrace below
@@ -473,14 +472,13 @@ VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
              * at. */
             XBOX_CS_SLOT* slot = xbox_cs_slot_of(cs);
             if (slot && slot->owner_tid)
-                fprintf(stderr, "  [CS]   holder thread %lu took it at guest"
-                                " 0x%08X (depth %ld)\n",
-                        slot->owner_tid, slot->owner_site, slot->depth);
+                xbox_HostLog("  [CS]   holder thread %lu took it at guest"
+                             " 0x%08X (depth %ld)\n",
+                             slot->owner_tid, slot->owner_site, slot->depth);
         }
-        fprintf(stderr, "  [CS] enters=%ld leaves=%ld (outstanding %ld)\n",
-                g_cs_enters, g_cs_leaves, g_cs_enters - g_cs_leaves);
+        xbox_HostLog("  [CS] enters=%ld leaves=%ld (outstanding %ld)\n",
+                     g_cs_enters, g_cs_leaves, g_cs_enters - g_cs_leaves);
         xbox_guest_backtrace(10);
-        fflush(stderr);
     }
     /* Contended: the holder is a guest thread that needs the CPU to leave
      * it. */
@@ -488,12 +486,11 @@ VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
     xbox_GuestCpuBlocked();
     EnterCriticalSection(cs);
     xbox_cs_note_owner(cs);
-    if (g_cs_contention_reports <= 16) {
-        fprintf(stderr, "  [CS] thread %lu acquired 0x%08X\n",
-                GetCurrentThreadId(),
-                (uint32_t)((uintptr_t)CriticalSection
-                           - (uintptr_t)g_xbox_mem_offset));
-        fflush(stderr);
+    if (xbox_BringupMs() && g_cs_contention_reports <= 16) {
+        xbox_HostLog("  [CS] thread %lu acquired 0x%08X\n",
+                     GetCurrentThreadId(),
+                     (uint32_t)((uintptr_t)CriticalSection
+                     - (uintptr_t)g_xbox_mem_offset));
     }
 }
 

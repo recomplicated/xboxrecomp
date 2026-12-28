@@ -34,6 +34,7 @@
 #include <stdlib.h>
 
 #include "recomp_icall_feedback.h"
+#include "platform/host_log.h"
 
 /* One byte per guest VA in the image window. Zero-initialised in BSS; the OS
  * only commits the pages actually touched, so a title that reaches 4k distinct
@@ -124,18 +125,18 @@ static void dump_sites(const char *targets_path)
         fputc('\n', f);
     }
     fclose(f);
-    fprintf(stderr, "[icall-feedback] %s: %lu sites, %lu saturated;"
-            " guarded arms hit=%llu missed=%llu\n",
-            path, s_site_records, s_site_saturated,
-            (unsigned long long)g_icall_guard_hits,
-            (unsigned long long)g_icall_guard_misses);
+    xbox_HostLog("[icall-feedback] %s: %lu sites, %lu saturated;"
+                 " guarded arms hit=%llu missed=%llu\n",
+                 path, s_site_records, s_site_saturated,
+                 (unsigned long long)g_icall_guard_hits,
+                 (unsigned long long)g_icall_guard_misses);
 }
 
 void recomp_icall_feedback_dump(const char *path)
 {
     FILE *f = fopen(path, "w");
     if (!f) {
-        fprintf(stderr, "[icall-feedback] cannot write %s\n", path);
+        xbox_HostLog("[icall-feedback] cannot write %s\n", path);
         return;
     }
 
@@ -156,8 +157,8 @@ void recomp_icall_feedback_dump(const char *path)
     }
     fclose(f);
 
-    fprintf(stderr, "[icall-feedback] %s: %lu resolved, %lu unresolved targets\n",
-            path, resolved, unresolved);
+    xbox_HostLog("[icall-feedback] %s: %lu resolved, %lu unresolved targets\n",
+                 path, resolved, unresolved);
     dump_sites(path);
 }
 

@@ -12,6 +12,7 @@
  */
 
 #include "kernel.h"
+#include "platform/host_log.h"
 #include "kernel_missing.h"
 #include "xbox_memory_layout.h"   /* RECOMP_TLS, g_fs_base */
 #include <stdio.h>
@@ -152,17 +153,16 @@ void xbox_IrqlDumpHolders(void)
 {
     int i;
 
-    fprintf(stderr, "  [IRQLHOLD] depth=%d transitions=%d, raised threads:\n",
-            xbox_IrqlRaisedCount(), xbox_IrqlTransitions());
+    xbox_HostLog("  [IRQLHOLD] depth=%d transitions=%d, raised threads:\n",
+                 xbox_IrqlRaisedCount(), xbox_IrqlTransitions());
     for (i = 0; i < IRQL_HOLDERS; i++) {
         LONG t = InterlockedCompareExchange(&s_holders[i].tid, 0, 0);
         if (t)
-            fprintf(stderr, "  [IRQLHOLD]   tid %lu raised from host %p, "
-                    "guest ret %08X (esp %08X)\n",
-                    (unsigned long)t, s_holders[i].ra,
-                    s_holders[i].guest_ra, s_holders[i].guest_esp);
+            xbox_HostLog("  [IRQLHOLD]   tid %lu raised from host %p, "
+                         "guest ret %08X (esp %08X)\n",
+                         (unsigned long)t, s_holders[i].ra,
+                         s_holders[i].guest_ra, s_holders[i].guest_esp);
     }
-    fflush(stderr);
 }
 
 /* Whether this thread is in g_irql_raised_count. The count moves on this
@@ -280,9 +280,8 @@ static int irq_run_line(int line)
     if (slot < 0) {
         static volatile LONG said;
         if (!InterlockedExchange(&said, 1)) {
-            fprintf(stderr, "  [IRQ] no worker stack for the %s interrupt on "
-                    "the holder; it stays pending\n", s_irq_names[line]);
-            fflush(stderr);
+            xbox_HostLog("  [IRQ] no worker stack for the %s interrupt on "
+                         "the holder; it stays pending\n", s_irq_names[line]);
         }
         return 0;
     }
@@ -392,13 +391,12 @@ void xbox_IrqReport(void)
         any |= s.posted[i] | s.on_holder[i];
     if (!any)
         return;
-    fprintf(stderr, "  [IRQ] posted vbl/apu/ohci %ld/%ld/%ld, run on holder"
-            " %ld/%ld/%ld, longest wait %.2f/%.2f/%.2f ms\n",
-            s.posted[0], s.posted[1], s.posted[2],
-            s.on_holder[0], s.on_holder[1], s.on_holder[2],
-            s.max_wait_us[0] / 1000.0, s.max_wait_us[1] / 1000.0,
-            s.max_wait_us[2] / 1000.0);
-    fflush(stderr);
+    xbox_HostLog("  [IRQ] posted vbl/apu/ohci %ld/%ld/%ld, run on holder"
+                 " %ld/%ld/%ld, longest wait %.2f/%.2f/%.2f ms\n",
+                 s.posted[0], s.posted[1], s.posted[2],
+                 s.on_holder[0], s.on_holder[1], s.on_holder[2],
+                 s.max_wait_us[0] / 1000.0, s.max_wait_us[1] / 1000.0,
+                 s.max_wait_us[2] / 1000.0);
 }
 
 static void irql_track(KIRQL old_level, KIRQL new_level, void *ra)
@@ -425,10 +423,9 @@ static void irql_track(KIRQL old_level, KIRQL new_level, void *ra)
     if (s_trace < 0)
         s_trace = getenv("RECOMP_IRQL_TRACE") ? 1 : 0;
     if (s_trace && InterlockedIncrement(&s_traced) <= 20) {
-        fprintf(stderr, "  [IRQL] tid %lu %s %d->%d depth=%ld\n",
-                (unsigned long)GetCurrentThreadId(),
-                now ? "raise" : "lower", old_level, new_level, (long)d);
-        fflush(stderr);
+        xbox_HostLog("  [IRQL] tid %lu %s %d->%d depth=%ld\n",
+                     (unsigned long)GetCurrentThreadId(),
+                     now ? "raise" : "lower", old_level, new_level, (long)d);
     }
 }
 
@@ -479,9 +476,9 @@ int xbox_IrqlCurrent(void)
  * here as a level with no raise of its own to explain it. */
 void xbox_IrqlReportThread(void)
 {
-    fprintf(stderr, "  [IRQLHOLD] tid %lu: irql %d, counted %d\n",
-            (unsigned long)GetCurrentThreadId(), (int)g_current_irql,
-            t_irql_counted);
+    xbox_HostLog("  [IRQLHOLD] tid %lu: irql %d, counted %d\n",
+                 (unsigned long)GetCurrentThreadId(), (int)g_current_irql,
+                 t_irql_counted);
     xbox_IrqlDumpHolders();
 }
 
@@ -521,11 +518,10 @@ VOID __fastcall xbox_KfLowerIrql(KIRQL NewIrql)
          * quiet much later. */
         static volatile LONG n;
         if (InterlockedIncrement(&n) <= 20) {
-            fprintf(stderr, "  [IRQLBUG] tid %lu KfLowerIrql(%d) while at %d"
-                    " -- counted as a raise, depth is now stuck\n",
-                    (unsigned long)GetCurrentThreadId(),
-                    (int)NewIrql, (int)g_current_irql);
-            fflush(stderr);
+            xbox_HostLog("  [IRQLBUG] tid %lu KfLowerIrql(%d) while at %d"
+                         " -- counted as a raise, depth is now stuck\n",
+                         (unsigned long)GetCurrentThreadId(),
+                         (int)NewIrql, (int)g_current_irql);
         }
         xbox_log(XBOX_LOG_WARN, XBOX_LOG_HAL,
             "KfLowerIrql: attempt to raise IRQL from %d to %d (use KfRaiseIrql)",
@@ -753,7 +749,7 @@ VOID __stdcall xbox_KeBugCheck(ULONG BugCheckCode)
 {
     xbox_log(XBOX_LOG_ERROR, XBOX_LOG_HAL,
         "*** KeBugCheck: code=0x%08X ***", BugCheckCode);
-    fprintf(stderr, "[EXIT] KeBugCheck 0x%08X\n", (unsigned)BugCheckCode);
+    xbox_HostLog("[EXIT] KeBugCheck 0x%08X\n", (unsigned)BugCheckCode);
 
 #ifdef _DEBUG
     DebugBreak();
@@ -775,7 +771,7 @@ VOID __stdcall xbox_KeBugCheckEx(
     xbox_log(XBOX_LOG_ERROR, XBOX_LOG_HAL,
         "*** KeBugCheckEx: code=0x%08X, params=(0x%p, 0x%p, 0x%p, 0x%p) ***",
         BugCheckCode, (void*)Param1, (void*)Param2, (void*)Param3, (void*)Param4);
-    fprintf(stderr, "[EXIT] KeBugCheckEx 0x%08X\n", (unsigned)BugCheckCode);
+    xbox_HostLog("[EXIT] KeBugCheckEx 0x%08X\n", (unsigned)BugCheckCode);
 
 #ifdef _DEBUG
     DebugBreak();
@@ -829,16 +825,16 @@ VOID __stdcall xbox_HalReturnToFirmware(ULONG Routine)
 {
     xbox_log(XBOX_LOG_INFO, XBOX_LOG_HAL,
         "HalReturnToFirmware: routine=%u (exiting)", Routine);
-    /* stderr too: the kernel log file is rewritten on every run, so a title
-     * that ends itself otherwise leaves no trace in the run's own log. */
-    fprintf(stderr, "[EXIT] HalReturnToFirmware routine=%u\n", (unsigned)Routine);
+    xbox_HostLog("[EXIT] HalReturnToFirmware routine=%u\n", (unsigned)Routine);
+    xbox_HostLogFlush();
     ExitProcess(0);
 }
 
 VOID __stdcall xbox_HalInitiateShutdown(void)
 {
     xbox_log(XBOX_LOG_INFO, XBOX_LOG_HAL, "HalInitiateShutdown (exiting)");
-    fprintf(stderr, "[EXIT] HalInitiateShutdown\n");
+    xbox_HostLog("[EXIT] HalInitiateShutdown\n");
+    xbox_HostLogFlush();
     ExitProcess(0);
 }
 
@@ -1436,9 +1432,8 @@ uint32_t xbox_PortIn(uint32_t port, int width)
         return v;
     }
     if (port_first_use(port, 0)) {
-        fprintf(stderr, "  [PORT] in%c 0x%04X -> 0 (not modelled)\n",
-                width == 1 ? 'b' : width == 2 ? 'w' : 'd', port);
-        fflush(stderr);
+        xbox_HostLog("  [PORT] in%c 0x%04X -> 0 (not modelled)\n",
+                     width == 1 ? 'b' : width == 2 ? 'w' : 'd', port);
     }
     return v;
 }
@@ -1447,9 +1442,8 @@ void xbox_PortOut(uint32_t port, uint32_t value, int width)
 {
     port &= 0xFFFFu;
     if (port_first_use(port, 1)) {
-        fprintf(stderr, "  [PORT] out%c 0x%04X = 0x%X (ignored)\n",
-                width == 1 ? 'b' : width == 2 ? 'w' : 'd', port, value);
-        fflush(stderr);
+        xbox_HostLog("  [PORT] out%c 0x%04X = 0x%X (ignored)\n",
+                     width == 1 ? 'b' : width == 2 ? 'w' : 'd', port, value);
     }
 }
 

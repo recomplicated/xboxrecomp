@@ -487,7 +487,7 @@ int main(void)
         fflush(stderr);
         if (freopen("xa2_init_line.txt", "w", stderr)) {
             xa2_init();
-            fflush(stderr);
+            xbox_HostLogFlush();
             xa2_shutdown();
             fclose(stderr);
             f = fopen("xa2_init_line.txt", "r");

@@ -3,7 +3,7 @@
  * DMA engine does, up to DMA_PUT, and moves DMA_GET as it goes.
  *
  * Each method goes to the executor (nv2a_pb_exec.c) under RECOMP_PB_EXEC.
- * RECOMP_GPU_BRINGUP also counts the methods by (subchannel, method), an
+ * RECOMP_BRINGUP also counts the methods by (subchannel, method), an
  * inventory of what a title asks for, printed with the walk's report.
  *
  * Pushbuffer encoding (NV20/NV2A), one dword per command header:
@@ -21,7 +21,7 @@
 #include <stdlib.h>
 
 #include "guest_guard.h"
-#include "nv2a_bringup.h"
+#include "platform/bringup.h"
 #include "nv2a_capture.h"
 #include "../platform/host_log.h"
 
@@ -78,13 +78,13 @@ static int pb_walk_enabled(void)
     if (s_exec_enabled < 0)
         s_exec_enabled = getenv("RECOMP_PB_EXEC") != NULL;
     if (s_scan_enabled < 0)
-        s_scan_enabled = nv2a_bringup_ms() != 0;
+        s_scan_enabled = xbox_BringupMs() != 0;
     return s_exec_enabled || s_scan_enabled;
 }
 
 /* Slot + 1 of each (subchannel, method) in s_seen. note() runs for every
  * pushbuffer word, so a linear search here was the executor's largest cost
- * (about 40% of its thread in X-Men Legends' levels). Only RECOMP_GPU_BRINGUP
+ * (about 40% of its thread in X-Men Legends' levels). Only RECOMP_BRINGUP
  * prints the inventory, so without it nothing is kept: the count alone was
  * an eighth of the walk's own time in a title's busy scenes. */
 static uint16_t s_seen_slot[8][0x2000 / 4];
@@ -186,7 +186,7 @@ void nv2a_pb_scan_report(void)
 {
     static int said;
 
-    if (nv2a_bringup_ms())
+    if (xbox_BringupMs())
         xbox_HostLog("[PB] %u walks, %u words, %u jumps, %u calls, %u unrecognised;"
                      " %d methods seen\n",
                      s_tot_walks, s_tot_words, s_tot_jumps, s_tot_calls,

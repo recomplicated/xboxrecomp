@@ -34,6 +34,7 @@
 #include "vblank_rate.h"
 #include "nv2a_perf.h"
 #include "nv2a_late.h"
+#include "platform/bringup.h"
 #include "platform/host_log.h"
 #include "platform/host_time.h"
 #include "apu/apu_stats.h"
@@ -139,11 +140,9 @@ static int bridge_buf_ok(uint32_t va, uint32_t bytes, const char *export_name)
     if (distinct < (int)(sizeof(seen) / sizeof(seen[0])))
         seen[distinct++] = export_name;
 
-    fprintf(stderr,
-            "  [KERNEL] %s: buffer 0x%08X length %u is not mapped guest "
-            "memory; returning STATUS_ACCESS_VIOLATION\n",
-            export_name, va, (unsigned)bytes);
-    fflush(stderr);
+    xbox_HostLog("  [KERNEL] %s: buffer 0x%08X length %u is not mapped guest "
+                 "memory; returning STATUS_ACCESS_VIOLATION\n",
+                 export_name, va, (unsigned)bytes);
     return 0;
 }
 
@@ -308,8 +307,8 @@ static void kernel_data_init(void)
             remove(relaunch);
             if (page && got == 0x1000) {
                 BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_LAUNCH_DATA_PAGE) = page;
-                fprintf(stderr, "  Launch data: restored from the previous"
-                        " image at 0x%08X (type %u)\n", page, BRIDGE_MEM32(page));
+                xbox_HostLog("  Launch data: restored from the previous"
+                             " image at 0x%08X (type %u)\n", page, BRIDGE_MEM32(page));
             } else {
                 BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_LAUNCH_DATA_PAGE) = 0;
             }
@@ -330,8 +329,8 @@ static void kernel_data_init(void)
 
                 BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_LAUNCH_DATA_PAGE) =
                     page;
-                fprintf(stderr, "  Launch data: type 3 at 0x%08X, "
-                                "command line %s\n", page, cmdline);
+                xbox_HostLog("  Launch data: type 3 at 0x%08X, "
+                             "command line %s\n", page, cmdline);
             } else {
                 BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_LAUNCH_DATA_PAGE) = 0;
             }
@@ -434,8 +433,8 @@ static void kernel_data_init(void)
         }
     }
 
-    fprintf(stderr, "  Kernel data exports: initialized at Xbox VA 0x%08X\n",
-            XBOX_KERNEL_DATA_BASE);
+    xbox_HostLog("  Kernel data exports: initialized at Xbox VA 0x%08X\n",
+                 XBOX_KERNEL_DATA_BASE);
 }
 
 /* ── Per-slot ordinal and bridge function ────────────────── */
@@ -459,7 +458,7 @@ static long long g_kernel_call_count = 0;
  * console, but a bring-up that gets past early init then has no visibility at
  * exactly the point it stops being obvious. Override with
  * RECOMP_KERNEL_LOG_BUDGET, the same way RECOMP_TRACE_BUDGET works for the
- * function tracer. 0 silences the log entirely.
+ * function tracer. Without it: 200 under RECOMP_BRINGUP, else none.
  */
 static long kernel_log_budget(void)
 {
@@ -467,7 +466,7 @@ static long kernel_log_budget(void)
 
     if (budget < 0) {
         const char *env = getenv("RECOMP_KERNEL_LOG_BUDGET");
-        budget = env ? strtol(env, NULL, 0) : 200;
+        budget = env ? strtol(env, NULL, 0) : xbox_BringupMs() ? 200 : 0;
         if (budget < 0)
             budget = 0;
     }
@@ -679,9 +678,8 @@ static uint32_t thobj_alloc(void)
     thobj_unlock();
 
     if (!va) {
-        fprintf(stderr, "  [KERNEL] no guest thread object (pool of %d full)\n",
-                THOBJ_MAX);
-        fflush(stderr);
+        xbox_HostLog("  [KERNEL] no guest thread object (pool of %d full)\n",
+                     THOBJ_MAX);
         return 0;
     }
     memset(XBOX_TO_NATIVE(va), 0, THOBJ_SIZE);
@@ -797,10 +795,10 @@ static void bridge_no_thread_stack(const char *who, uint32_t start_routine)
     int live, cap;
 
     xbox_ThreadStackCounts(&live, &cap);
-    fprintf(stderr, "  [KERNEL] %s: no stack for worker 0x%08X: %s (%d live, "
-            "cap %d); stopping\n", who, start_routine,
-            live >= cap ? "cap reached" : "heap exhausted", live, cap);
-    fflush(stderr);
+    xbox_HostLog("  [KERNEL] %s: no stack for worker 0x%08X: %s (%d live, "
+                 "cap %d); stopping\n", who, start_routine,
+                 live >= cap ? "cap reached" : "heap exhausted", live, cap);
+    xbox_HostLogFlush();
     ExitProcess(1);
 }
 
@@ -829,8 +827,8 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
         if (tib)
             g_fs_base = tib;
         else
-            fprintf(stderr, "  [KERNEL] worker thread has no TIB of its own;"
-                            " it shares the main thread's\n");
+            xbox_HostLog("  [KERNEL] worker thread has no TIB of its own;"
+                         " it shares the main thread's\n");
         /* The thread object stands in for the KTHREAD, so fs:[0x28] names it
          * and its TlsData is this thread's own, at the top of its stack. */
         if (tib && s->obj_va && s->tls_size) {
@@ -851,8 +849,8 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
     bridge_run_thread_inline(fn, ctx1, ctx2);
     guest_cpu_part();
 
-    fprintf(stderr, "  [KERNEL] worker thread returned (eax=0x%08X)\n", g_eax);
-    fflush(stderr);
+    if (xbox_BringupMs())
+        xbox_HostLog("  [KERNEL] worker thread returned (eax=0x%08X)\n", g_eax);
     /* The routine returned instead of calling PsTerminateSystemThread; the
      * stack is still ours to give back. */
     xbox_FreeThreadStack(g_thread_stack_top);
@@ -958,9 +956,9 @@ static void bridge_PsCreateSystemThreadEx(void)
                         && (g_thread_call_count == 0);
     g_thread_call_count++;
 
-    fprintf(stderr, "  [KERNEL] PsCreateSystemThreadEx #%d: routine=0x%08X ctx1=0x%08X ctx2=0x%08X\n",
-            g_thread_call_count, start_routine, start_context1, start_context2);
-    fflush(stderr);
+    if (xbox_BringupMs())
+        xbox_HostLog("  [KERNEL] PsCreateSystemThreadEx #%d: routine=0x%08X ctx1=0x%08X ctx2=0x%08X\n",
+                     g_thread_call_count, start_routine, start_context1, start_context2);
 
     /* Write a fake handle to the output pointer */
     if (xbox_handle_ptr) {
@@ -992,10 +990,9 @@ static void bridge_PsCreateSystemThreadEx(void)
                     uint32_t fs4 = blk ? bridge_layout_tls(
                         BRIDGE_MEM32(g_fs_base + 0x28),
                         blk + ((tls_size + 0xFu) & ~0xFu), tls_size) : 0;
-                    fprintf(stderr, "  [KERNEL] PsCreateSystemThreadEx: %u-byte"
-                            " TLS at 0x%08X, fs:[4] = 0x%08X\n", tls_size,
-                            fs4 ? fs4 - tls_size : 0, fs4);
-                    fflush(stderr);
+                    xbox_HostLog("  [KERNEL] PsCreateSystemThreadEx: %u-byte"
+                                 " TLS at 0x%08X, fs:[4] = 0x%08X\n", tls_size,
+                                 fs4 ? fs4 - tls_size : 0, fs4);
                 }
                             g_esp -= 4; BRIDGE_MEM32(g_esp) = start_context2;
                 g_esp -= 4; BRIDGE_MEM32(g_esp) = start_context1;
@@ -1010,8 +1007,7 @@ static void bridge_PsCreateSystemThreadEx(void)
                     xbox_GuestCpuLeaveCallback(took);
                 }
                 g_esp += 12;
-                fprintf(stderr, "  [KERNEL] PsCreateSystemThreadEx: main thread returned (g_eax=0x%08X)\n", g_eax);
-                fflush(stderr);
+                xbox_HostLog("  [KERNEL] PsCreateSystemThreadEx: main thread returned (g_eax=0x%08X)\n", g_eax);
             } else {
                 /* Worker thread: a real one.
                  *
@@ -1032,16 +1028,16 @@ static void bridge_PsCreateSystemThreadEx(void)
                     bridge_spawn_guest_thread(fn, start_context1, start_context2,
                                               stack_top, xbox_handle_ptr,
                                               tls_size, create_suspended);
-                    fprintf(stderr, "  [KERNEL] PsCreateSystemThreadEx: spawned "
-                            "worker 0x%08X (ctx=0x%08X, stack top 0x%08X)%s\n",
-                            start_routine, start_context1, stack_top,
-                            create_suspended ? ", suspended" : "");
-                    fflush(stderr);
+                    if (xbox_BringupMs())
+                        xbox_HostLog("  [KERNEL] PsCreateSystemThreadEx: spawned "
+                                     "worker 0x%08X (ctx=0x%08X, stack top 0x%08X)%s\n",
+                                     start_routine, start_context1, stack_top,
+                                     create_suspended ? ", suspended" : "");
                 }
             }
         } else {
-            fprintf(stderr, "  [KERNEL] PsCreateSystemThreadEx: start routine 0x%08X not found in dispatch!\n",
-                    start_routine);
+            xbox_HostLog("  [KERNEL] PsCreateSystemThreadEx: start routine 0x%08X not found in dispatch!\n",
+                         start_routine);
         }
     }
 
@@ -1069,8 +1065,7 @@ static void bridge_NtClose(void)
     uint32_t raw_handle = STACK_ARG(0);
 
     if (KERNEL_LOG_ON()) {
-        fprintf(stderr, "  [KERNEL] NtClose: handle=0x%08X\n", raw_handle);
-        fflush(stderr);
+        xbox_HostLog("  [KERNEL] NtClose: handle=0x%08X\n", raw_handle);
     }
 
     bridge_forget_async_handle(raw_handle);
@@ -1137,8 +1132,8 @@ void xbox_PersistMark(uint32_t va, uint32_t size, int on)
         return;
     }
     if (slot < 0) {
-        fprintf(stderr, "  [KERNEL] MmPersistContiguousMemory: more than %d"
-                " ranges, 0x%08X not kept\n", PERSIST_MAX, va);
+        xbox_HostLog("  [KERNEL] MmPersistContiguousMemory: more than %d"
+                     " ranges, 0x%08X not kept\n", PERSIST_MAX, va);
         return;
     }
     s_persist[slot].va = va;
@@ -1170,16 +1165,16 @@ static int persist_save(const char *file)
         if (!r[1] || r[0] == launch)
             continue;
         if (!persist_range_ok(r[0], r[1])) {
-            fprintf(stderr, "  [KERNEL] persisted 0x%08X (%u bytes) is not an"
-                    " allocated contiguous block; not kept\n", r[0], r[1]);
+            xbox_HostLog("  [KERNEL] persisted 0x%08X (%u bytes) is not an"
+                         " allocated contiguous block; not kept\n", r[0], r[1]);
             continue;
         }
         guest_guard_access(XBOX_TO_NATIVE(r[0]), r[1], 0);
         ok = fwrite(r, sizeof r, 1, f) == 1
           && fwrite(XBOX_TO_NATIVE(r[0]), 1, r[1], f) == r[1];
         if (ok)
-            fprintf(stderr, "  [KERNEL] persisted 0x%08X (%u bytes) kept for"
-                    " the next image\n", r[0], r[1]);
+            xbox_HostLog("  [KERNEL] persisted 0x%08X (%u bytes) kept for"
+                         " the next image\n", r[0], r[1]);
     }
     return (fclose(f) == 0) && ok;
 }
@@ -1213,8 +1208,8 @@ static void persist_restore(void)
             xbox_PersistMark(r[0], r[1], 1);
             if (hd[1] >= r[0] && hd[1] - r[0] < r[1])
                 saved_back = 1;
-            fprintf(stderr, "  [KERNEL] persisted 0x%08X (%u bytes) restored"
-                    " from the previous image\n", r[0], r[1]);
+            xbox_HostLog("  [KERNEL] persisted 0x%08X (%u bytes) restored"
+                         " from the previous image\n", r[0], r[1]);
         }
         if (saved_back)
             xbox_AvSetSavedDataAddress(hd[1]);
@@ -1239,9 +1234,8 @@ static void bridge_MmAllocateContiguousMemory(void)
     contig_protect(xbox_va, size, 0x04);   /* PAGE_READWRITE */
 
     if (KERNEL_LOG_ON_HALF()) {
-        fprintf(stderr, "  [KERNEL] MmAllocateContiguousMemory: size=%u → Xbox VA 0x%08X\n",
-                size, xbox_va);
-        fflush(stderr);
+        xbox_HostLog("  [KERNEL] MmAllocateContiguousMemory: size=%u → Xbox VA 0x%08X\n",
+                     size, xbox_va);
     }
 
     g_eax = xbox_va;
@@ -1279,8 +1273,8 @@ static void bridge_MmAllocateSystemMemory(void)
     if (xbox_va)
         memset((void *)((uintptr_t)xbox_va + g_xbox_mem_offset), 0, size);
     else
-        fprintf(stderr, "  [KERNEL] MmAllocateSystemMemory: %u bytes REFUSED\n",
-                size);
+        xbox_HostLog("  [KERNEL] MmAllocateSystemMemory: %u bytes REFUSED\n",
+                     size);
     g_eax = xbox_va;
 }
 
@@ -1326,10 +1320,9 @@ static void bridge_MmAllocateContiguousMemoryEx(void)
         xbox_ContiguousClaim(xbox_va, size);
 
         if (KERNEL_LOG_ON_HALF()) {
-            fprintf(stderr, "  [KERNEL] MmAllocateContiguousMemoryEx: size=%u "
-                    "pinned phys 0x%08X -> Xbox VA 0x%08X (zeroed)\n",
-                    size, low, xbox_va);
-            fflush(stderr);
+            xbox_HostLog("  [KERNEL] MmAllocateContiguousMemoryEx: size=%u "
+                         "pinned phys 0x%08X -> Xbox VA 0x%08X (zeroed)\n",
+                         size, low, xbox_va);
         }
         g_eax = xbox_va;
         return;
@@ -1351,19 +1344,18 @@ static void bridge_MmAllocateContiguousMemoryEx(void)
         static int n;
         if (n++ < 8) {
             int k;
-            fprintf(stderr, "  [CONTIG] refused: caller 0x%08X size=%u low=0x%08X "
-                    "high=0x%08X align=%u prot=0x%X stack:", g_xbox_kernel_caller,
-                    size, low, high, align, prot);
+            xbox_HostLog("  [CONTIG] refused: caller 0x%08X size=%u low=0x%08X "
+                         "high=0x%08X align=%u prot=0x%X stack:", g_xbox_kernel_caller,
+                         size, low, high, align, prot);
             for (k = 5; k < 40; k++)
-                fprintf(stderr, " %08X", STACK_ARG(k));
-            fprintf(stderr, "\n");
+                xbox_HostLog(" %08X", STACK_ARG(k));
+            xbox_HostLog("\n");
         }
     }
 
     if (KERNEL_LOG_ON_HALF()) {
-        fprintf(stderr, "  [KERNEL] MmAllocateContiguousMemoryEx: size=%u align=%u → Xbox VA 0x%08X\n",
-                size, align, xbox_va);
-        fflush(stderr);
+        xbox_HostLog("  [KERNEL] MmAllocateContiguousMemoryEx: size=%u align=%u → Xbox VA 0x%08X\n",
+                     size, align, xbox_va);
     }
 
     g_eax = xbox_va;
@@ -1401,9 +1393,8 @@ static void bridge_NtAllocateVirtualMemory(void)
     uint32_t base_hint = base_ptr ? BRIDGE_MEM32(base_ptr) : 0;
 
     if (KERNEL_LOG_ON()) {
-        fprintf(stderr, "  [KERNEL] NtAllocateVirtualMemory: base=0x%08X size=%u type=0x%X prot=0x%X\n",
-                base_hint, size, alloc_type, protect);
-        fflush(stderr);
+        xbox_HostLog("  [KERNEL] NtAllocateVirtualMemory: base=0x%08X size=%u type=0x%X prot=0x%X\n",
+                     base_hint, size, alloc_type, protect);
     }
 
     /* RECOMP_EXT_VMA: a request for a specific address above the arena
@@ -1419,10 +1410,9 @@ static void bridge_NtAllocateVirtualMemory(void)
 
         if (guest_vmem_allocate(&vm_base, &vm_size, alloc_type, protect, &vm_status)) {
             if (KERNEL_LOG_ON()) {
-                fprintf(stderr, "  [KERNEL] NtAllocateVirtualMemory (extended VMA): "
-                                "base=0x%08X size=%u status=0x%08X\n",
-                        vm_base, vm_size, vm_status);
-                fflush(stderr);
+                xbox_HostLog("  [KERNEL] NtAllocateVirtualMemory (extended VMA): "
+                             "base=0x%08X size=%u status=0x%08X\n",
+                             vm_base, vm_size, vm_status);
             }
             if (vm_status == 0) {
                 BRIDGE_MEM32(base_ptr) = vm_base;
@@ -1455,11 +1445,9 @@ static void bridge_NtAllocateVirtualMemory(void)
     if (base_hint >= g_xbox_total_ram && !xbox_mem2_arena_has(base_hint, 1)) {
         static unsigned warned;
         if (warned++ < 8)
-            fprintf(stderr,
-                    "  [KERNEL] WARNING: allocation at 0x%08X is above RAM and "
-                    "outside the arena; ignored, a heap address given\n",
-                    base_hint);
-        fflush(stderr);
+            xbox_HostLog("  [KERNEL] WARNING: allocation at 0x%08X is above RAM and "
+                         "outside the arena; ignored, a heap address given\n",
+                         base_hint);
     }
 
     if (base_hint != 0 && (alloc_type & 0x2000) == 0) {
@@ -1467,8 +1455,7 @@ static void bridge_NtAllocateVirtualMemory(void)
          * The memory is already committed by our bump allocator.
          * Don't change the base address - just return success. */
         if (KERNEL_LOG_ON()) {
-            fprintf(stderr, "  [KERNEL] → MEM_COMMIT on existing region 0x%08X, no-op\n", base_hint);
-            fflush(stderr);
+            xbox_HostLog("  [KERNEL] → MEM_COMMIT on existing region 0x%08X, no-op\n", base_hint);
         }
         xbox_HeapNoteCommit(base_hint, size, 1);   /* console usage */
         g_eax = 0; /* STATUS_SUCCESS */
@@ -1510,10 +1497,9 @@ static void bridge_NtAllocateVirtualMemory(void)
             xbox_va = xbox_HeapAlloc(want, va_align);
         }
         if (xbox_va) {
-            fprintf(stderr, "  [KERNEL] NtAllocateVirtualMemory: reserve of %u "
-                            "clamped to %u (heap cannot back the full range)\n",
-                    size, want);
-            fflush(stderr);
+            xbox_HostLog("  [KERNEL] NtAllocateVirtualMemory: reserve of %u "
+                         "clamped to %u (heap cannot back the full range)\n",
+                         size, want);
             size = want;
         }
     }
@@ -1642,11 +1628,10 @@ static void bridge_NtQueryVirtualMemory(void)
     }
 
     if (KERNEL_LOG_ON()) {
-        fprintf(stderr, "  [KERNEL] NtQueryVirtualMemory: base=0x%08X -> "
-                        "state=0x%X size=%u\n", base_va,
-                        BRIDGE_MEM32(info_va + 0x10),
-                        BRIDGE_MEM32(info_va + 0x0C));
-        fflush(stderr);
+        xbox_HostLog("  [KERNEL] NtQueryVirtualMemory: base=0x%08X -> "
+                     "state=0x%X size=%u\n", base_va,
+                     BRIDGE_MEM32(info_va + 0x10),
+                     BRIDGE_MEM32(info_va + 0x0C));
     }
     g_eax = 0;                                          /* STATUS_SUCCESS */
 }
@@ -1705,10 +1690,9 @@ static void bridge_free_guest_pages(uint32_t base_ptr, uint32_t size_ptr,
             || (free_type == BRIDGE_MEM_RELEASE && size != 0)) {
         g_eax = 0xC00000F0u;           /* STATUS_INVALID_PARAMETER_2..3 */
         if (refused++ < 8) {
-            fprintf(stderr, "  [KERNEL] NtFreeVirtualMemory: base=0x%08X "
-                    "size=%u type=0x%X refused (bad type/size)\n",
-                    base, size, free_type);
-            fflush(stderr);
+            xbox_HostLog("  [KERNEL] NtFreeVirtualMemory: base=0x%08X "
+                         "size=%u type=0x%X refused (bad type/size)\n",
+                         base, size, free_type);
         }
         return;
     }
@@ -1720,9 +1704,8 @@ static void bridge_free_guest_pages(uint32_t base_ptr, uint32_t size_ptr,
     if (page_base < XBOX_HEAP_BASE || page_base >= mapped) {
         g_eax = 0xC00000A0u;                /* STATUS_MEMORY_NOT_ALLOCATED */
         if (refused++ < 8) {
-            fprintf(stderr, "  [KERNEL] NtFreeVirtualMemory: base=0x%08X "
-                    "type=0x%X outside guest memory\n", base, free_type);
-            fflush(stderr);
+            xbox_HostLog("  [KERNEL] NtFreeVirtualMemory: base=0x%08X "
+                         "type=0x%X outside guest memory\n", base, free_type);
         }
         return;
     }
@@ -1732,9 +1715,8 @@ static void bridge_free_guest_pages(uint32_t base_ptr, uint32_t size_ptr,
         if (base != page_base || bridge_heap_interior(page_base, left)) {
             g_eax = BRIDGE_FREE_VM_NOT_AT_BASE;
             if (refused++ < 8) {
-                fprintf(stderr, "  [KERNEL] NtFreeVirtualMemory: base=0x%08X "
-                        "release inside a block refused\n", base);
-                fflush(stderr);
+                xbox_HostLog("  [KERNEL] NtFreeVirtualMemory: base=0x%08X "
+                             "release inside a block refused\n", base);
             }
             return;
         }
@@ -1766,13 +1748,12 @@ static void bridge_free_guest_pages(uint32_t base_ptr, uint32_t size_ptr,
 
     /* Hot on a title with a growable heap (hundreds of decommits a second):
      * a running summary, not a line per call. */
-    if (KERNEL_LOG_ON() || decommits + releases <= 4
-            || ((decommits + releases) & 0x3FFFu) == 0) {
-        fprintf(stderr, "  [KERNEL] NtFreeVirtualMemory: base=0x%08X size=%u "
-                "type=0x%X (decommits=%lu/%llu KB releases=%lu)\n",
-                page_base, size, free_type, decommits,
-                (unsigned long long)(decommit_bytes / 1024), releases);
-        fflush(stderr);
+    if (xbox_BringupMs() && (KERNEL_LOG_ON() || decommits + releases <= 4
+            || ((decommits + releases) & 0x3FFFu) == 0)) {
+        xbox_HostLog("  [KERNEL] NtFreeVirtualMemory: base=0x%08X size=%u "
+                     "type=0x%X (decommits=%lu/%llu KB releases=%lu)\n",
+                     page_base, size, free_type, decommits,
+                     (unsigned long long)(decommit_bytes / 1024), releases);
     }
 }
 
@@ -1981,18 +1962,18 @@ static void bridge_HalReturnToFirmware(void)
                 path[i] = (char)c;
             }
             path[i] = 0;
-            fprintf(stderr, "  [KERNEL] launch data page 0x%08X:"
-                            " type=%u titleid=0x%08X path='%s'\n",
-                    page, BRIDGE_MEM32(page), BRIDGE_MEM32(page + 4), path);
+            xbox_HostLog("  [KERNEL] launch data page 0x%08X:"
+                         " type=%u titleid=0x%08X path='%s'\n",
+                         page, BRIDGE_MEM32(page), BRIDGE_MEM32(page + 4), path);
             /* XapiBootToDash packs its reason and two parameters into the
              * front of the launch data, so this says why the title asked to
              * leave rather than merely that it did. */
-            fprintf(stderr, "  [KERNEL]   launch data:");
+            xbox_HostLog("  [KERNEL]   launch data:");
             for (i = 0; i < 8; i++)
-                fprintf(stderr, " %08X", BRIDGE_MEM32(page + 1024 + i * 4));
-            fprintf(stderr, "\n");
+                xbox_HostLog(" %08X", BRIDGE_MEM32(page + 1024 + i * 4));
+            xbox_HostLog("\n");
         } else {
-            fprintf(stderr, "  [KERNEL] no launch data page set\n");
+            xbox_HostLog("  [KERNEL] no launch data page set\n");
         }
     }
 
@@ -2006,20 +1987,18 @@ static void bridge_HalReturnToFirmware(void)
         const uint8_t *mem = (const uint8_t *)g_xbox_mem_offset;
         uint32_t i;
 
-        fprintf(stderr, "  [KERNEL] exit requested, guest esp=0x%08X:\n", g_esp);
+        xbox_HostLog("  [KERNEL] exit requested, guest esp=0x%08X:\n", g_esp);
         for (i = 0; i < 200; i++) {
             uint32_t a = g_esp + i * 4;
             if (a < 0x00010000u || !xbox_GuestMapped(a, 4)) break;
-            fprintf(stderr, "    GS %08X %08X\n", a,
-                    *(const uint32_t *)(mem + a));
+            xbox_HostLog("    GS %08X %08X\n", a,
+                         *(const uint32_t *)(mem + a));
         }
-        fflush(stderr);
     }
 
     xbox_PeekSample("exit peek");
-    fprintf(stderr, "  [KERNEL] HalReturnToFirmware: routine=%u - title is exiting\n",
-            routine);
-    fflush(stderr);
+    xbox_HostLog("  [KERNEL] HalReturnToFirmware: routine=%u - title is exiting\n",
+                 routine);
 
     /* Write the indirect-branch targets before the process goes away. This
      * path ends in ExitProcess, which does not run atexit handlers, so the
@@ -2104,24 +2083,24 @@ static void bridge_HalReturnToFirmware(void)
                                     GetCommandLineW(), NULL, NULL, TRUE,
                                     0, NULL, NULL, &si, &pi);
                 if (ok) {
-                    fprintf(stderr, "  [KERNEL] relaunching the title with its"
-                            " launch data (pid %lu)\n",
-                            (unsigned long)pi.dwProcessId);
-                    fflush(stderr);
+                    xbox_HostLog("  [KERNEL] relaunching the title with its"
+                                 " launch data (pid %lu)\n",
+                                 (unsigned long)pi.dwProcessId);
                     fflush(stdout);
                     CloseHandle(pi.hThread);
                     CloseHandle(pi.hProcess);
                     /* The child inherits stdout and stderr; a wrapper
                      * waiting on this process stops here. */
+                    xbox_HostLogFlush();
                     ExitProcess(0);
                 }
-                fprintf(stderr, "  [KERNEL] relaunch failed (%lu); exiting\n",
-                        (unsigned long)GetLastError());
+                xbox_HostLog("  [KERNEL] relaunch failed (%lu); exiting\n",
+                             (unsigned long)GetLastError());
                 remove(file);
             }
         } else if (routine == 2 && page) {
-            fprintf(stderr, "  [KERNEL] launch of \"%s\" is not this image"
-                    " (\"%s\"); not relaunched\n", path, self);
+            xbox_HostLog("  [KERNEL] launch of \"%s\" is not this image"
+                         " (\"%s\"); not relaunched\n", path, self);
         }
     }
 #endif
@@ -2135,9 +2114,8 @@ static void bridge_ExAllocatePool(void)
     uint32_t xbox_va = xbox_HeapAlloc(size, 16);
 
     if (KERNEL_LOG_ON()) {
-        fprintf(stderr, "  [KERNEL] ExAllocatePool: size=%u → Xbox VA 0x%08X\n",
-                size, xbox_va);
-        fflush(stderr);
+        xbox_HostLog("  [KERNEL] ExAllocatePool: size=%u → Xbox VA 0x%08X\n",
+                     size, xbox_va);
     }
 
     g_eax = xbox_va;
@@ -2150,12 +2128,11 @@ static void bridge_ExAllocatePoolWithTag(void)
     uint32_t xbox_va = xbox_HeapAlloc(size, 16);
 
     if (KERNEL_LOG_ON()) {
-        fprintf(stderr, "  [KERNEL] ExAllocatePoolWithTag: size=%u tag='%c%c%c%c' → Xbox VA 0x%08X\n",
-                size,
-                (char)(tag & 0xFF), (char)((tag >> 8) & 0xFF),
-                (char)((tag >> 16) & 0xFF), (char)((tag >> 24) & 0xFF),
-                xbox_va);
-        fflush(stderr);
+        xbox_HostLog("  [KERNEL] ExAllocatePoolWithTag: size=%u tag='%c%c%c%c' → Xbox VA 0x%08X\n",
+                     size,
+                     (char)(tag & 0xFF), (char)((tag >> 8) & 0xFF),
+                     (char)((tag >> 16) & 0xFF), (char)((tag >> 24) & 0xFF),
+                     xbox_va);
     }
 
     g_eax = xbox_va;
@@ -2253,9 +2230,10 @@ static void bridge_NtCreateEvent(void)
         bridge_write_handle(handle_ptr, local_handle);
     }
 
-    fprintf(stderr, "  [BRIDGE] NtCreateEvent: handle_ptr=0x%08X type=%u init=%u → status=0x%08X handle=0x%08X\n",
-            handle_ptr, event_type, initial_state, (uint32_t)status,
-            (uint32_t)(uintptr_t)local_handle);
+    if (xbox_BringupMs())
+        xbox_HostLog("  [BRIDGE] NtCreateEvent: handle_ptr=0x%08X type=%u init=%u → status=0x%08X handle=0x%08X\n",
+                     handle_ptr, event_type, initial_state, (uint32_t)status,
+                     (uint32_t)(uintptr_t)local_handle);
 
     g_eax = (uint32_t)status;
 }
@@ -2430,11 +2408,10 @@ static void bridge_NtWaitForSingleObjectEx(void)
     uint32_t timeout_ptr = STACK_ARG(3);
 
     static int logged = 0;
-    if (logged++ < 20) {
-        fprintf(stderr, "  [KERNEL] NtWaitForSingleObjectEx: token=0x%08X "
-                "handle=%p timeout=%s\n",
-                STACK_ARG(0), handle, timeout_ptr ? "finite" : "INFINITE");
-        fflush(stderr);
+    if (xbox_BringupMs() && logged++ < 20) {
+        xbox_HostLog("  [KERNEL] NtWaitForSingleObjectEx: token=0x%08X "
+                     "handle=%p timeout=%s\n",
+                     STACK_ARG(0), handle, timeout_ptr ? "finite" : "INFINITE");
     }
 
     if (bridge_run_io_apcs(alertable, wait_mode))
@@ -2500,13 +2477,12 @@ static void bridge_NtWaitForMultipleObjectsEx(void)
 
     {
         static int logged;
-        if (logged++ < 20) {
-            fprintf(stderr, "  [KERNEL] NtWaitForMultipleObjectsEx: count=%u type=%u timeout=%s\n",
-                    count, wait_type, timeout_ptr ? "finite" : "INFINITE");
+        if (xbox_BringupMs() && logged++ < 20) {
+            xbox_HostLog("  [KERNEL] NtWaitForMultipleObjectsEx: count=%u type=%u timeout=%s\n",
+                         count, wait_type, timeout_ptr ? "finite" : "INFINITE");
             for (i = 0; i < count; i++)
-                fprintf(stderr, "      [%u] token=0x%08X host=%p\n", i,
-                        BRIDGE_MEM32(handles_va + i * 4), handles[i]);
-            fflush(stderr);
+                xbox_HostLog("      [%u] token=0x%08X host=%p\n", i,
+                             BRIDGE_MEM32(handles_va + i * 4), handles[i]);
         }
     }
 
@@ -2583,9 +2559,8 @@ static void bridge_NtUserIoApcDispatcher(void)
     fn = recomp_lookup(apc_context);
     if (!fn) fn = recomp_lookup_manual(apc_context);
     if (!fn) {
-        fprintf(stderr, "  [KERNEL] NtUserIoApcDispatcher: completion routine "
-                "0x%08X not in dispatch\n", apc_context);
-        fflush(stderr);
+        xbox_HostLog("  [KERNEL] NtUserIoApcDispatcher: completion routine "
+                     "0x%08X not in dispatch\n", apc_context);
         g_eax = 0;
         return;
     }
@@ -2640,33 +2615,31 @@ static void bugcheck_log_site(void)
 {
     uint32_t i;
 
-    fprintf(stderr, "  [KERNEL]   from=0x%08X esp=0x%08X stack:",
-            g_xbox_kernel_caller, g_esp);
+    xbox_HostLog("  [KERNEL]   from=0x%08X esp=0x%08X stack:",
+                 g_xbox_kernel_caller, g_esp);
     for (i = 0; i < 24; i++)
-        fprintf(stderr, "%s%08X", (i % 8) ? " " : "\n    ",
-                (uint32_t)BRIDGE_MEM32(g_esp + i * 4));
-    fprintf(stderr, "\n");
+        xbox_HostLog("%s%08X", (i % 8) ? " " : "\n    ",
+                     (uint32_t)BRIDGE_MEM32(g_esp + i * 4));
+    xbox_HostLog("\n");
     /* Code 0xA is IRQL_NOT_LESS_OR_EQUAL: say which raise left it up. */
     xbox_IrqlReportThread();
 }
 
 static void bridge_KeBugCheck(void)
 {
-    fprintf(stderr, "  [KERNEL] *** KeBugCheck: code=0x%08X ***\n",
-            STACK_ARG(0));
+    xbox_HostLog("  [KERNEL] *** KeBugCheck: code=0x%08X ***\n",
+                 STACK_ARG(0));
     bugcheck_log_site();
-    fflush(stderr);
     g_eax = 0;
 }
 
 static void bridge_KeBugCheckEx(void)
 {
-    fprintf(stderr, "  [KERNEL] *** KeBugCheckEx: code=0x%08X "
-            "(0x%08X, 0x%08X, 0x%08X, 0x%08X) ***\n",
-            STACK_ARG(0), STACK_ARG(1), STACK_ARG(2),
-            STACK_ARG(3), STACK_ARG(4));
+    xbox_HostLog("  [KERNEL] *** KeBugCheckEx: code=0x%08X "
+                 "(0x%08X, 0x%08X, 0x%08X, 0x%08X) ***\n",
+                 STACK_ARG(0), STACK_ARG(1), STACK_ARG(2),
+                 STACK_ARG(3), STACK_ARG(4));
     bugcheck_log_site();
-    fflush(stderr);
     g_eax = 0;
 }
 
@@ -2713,9 +2686,8 @@ static void bridge_AvSetDisplayMode(void)
      * in. This is the only place the address is stated: the title never writes
      * PCRTC_START itself, so without this there is nothing that says where the
      * guest believes its picture is. */
-    fprintf(stderr, "  [AV] SetDisplayMode mode=0x%08X format=0x%08X"
-                    " pitch=%u fb=0x%08X\n", mode, format, pitch, fb);
-    fflush(stderr);
+    xbox_HostLog("  [AV] SetDisplayMode mode=0x%08X format=0x%08X"
+                 " pitch=%u fb=0x%08X\n", mode, format, pitch, fb);
 
     {
         /* Point the framebuffer window at whatever the title just set, and
@@ -2766,9 +2738,9 @@ static void bridge_PsTerminateSystemThread(void)
 {
     uint32_t exit_status = STACK_ARG(0);
 
-    fprintf(stderr, "  [KERNEL] PsTerminateSystemThread: status=0x%08X%s\n",
-            exit_status, g_is_spawned_thread ? " (worker)" : " (main)");
-    fflush(stderr);
+    if (xbox_BringupMs())
+        xbox_HostLog("  [KERNEL] PsTerminateSystemThread: status=0x%08X%s\n",
+                     exit_status, g_is_spawned_thread ? " (worker)" : " (main)");
 
     g_eax = exit_status;
 
@@ -2854,9 +2826,8 @@ static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
     fn = recomp_lookup(routine);
     if (!fn) fn = recomp_lookup_manual(routine);
     if (!fn) {
-        fprintf(stderr, "  [KERNEL] DPC routine 0x%08X not in dispatch\n",
-                routine);
-        fflush(stderr);
+        xbox_HostLog("  [KERNEL] DPC routine 0x%08X not in dispatch\n",
+                     routine);
         return 0;
     }
 
@@ -2901,9 +2872,8 @@ static void bridge_KeSynchronizeExecution(void)
     fn = routine ? recomp_lookup(routine) : NULL;
     if (!fn && routine) fn = recomp_lookup_manual(routine);
     if (!fn) {
-        fprintf(stderr, "  [KERNEL] KeSynchronizeExecution: routine 0x%08X "
-                        "not in dispatch\n", routine);
-        fflush(stderr);
+        xbox_HostLog("  [KERNEL] KeSynchronizeExecution: routine 0x%08X "
+                     "not in dispatch\n", routine);
         g_eax = 0;
         return;
     }
@@ -3004,8 +2974,7 @@ int xbox_DpcQueue(uint32_t dpc, uint32_t arg1, uint32_t arg2)
     next = (tail + 1) % XBOX_MAX_PENDING_DPC;
     if (next == g_dpc_head) {
         LeaveCriticalSection(&g_dpc_lock);
-        fprintf(stderr, "  [KERNEL] DPC queue full, dropping 0x%08X\n", dpc);
-        fflush(stderr);
+        xbox_HostLog("  [KERNEL] DPC queue full, dropping 0x%08X\n", dpc);
         return 0;
     }
     g_dpc_queue[tail].dpc  = dpc;
@@ -3187,12 +3156,11 @@ static void kernel_vblank_count(long long now)
         if (g > gap_max) gap_max = g;
     }
     qlast = q;
-    if (++total % 600 == 0) {
-        fprintf(stderr, "  [NV2A] vblank %llu: last 600 in %lld ms,"
-                " gap %.1f-%.1f ms, declined %ld\n",
-                total, last_ms ? now - last_ms : 0, gap_min, gap_max,
-                (long)InterlockedExchange(&g_vbl_declined, 0));
-        fflush(stderr);
+    if (++total % 600 == 0 && xbox_BringupMs()) {
+        xbox_HostLog("  [NV2A] vblank %llu: last 600 in %lld ms,"
+                     " gap %.1f-%.1f ms, declined %ld\n",
+                     total, last_ms ? now - last_ms : 0, gap_min, gap_max,
+                     (long)InterlockedExchange(&g_vbl_declined, 0));
         xbox_IrqReport();
         xbox_GuestCpuReport();
         gap_min = 1e9;
@@ -3215,11 +3183,10 @@ static void kernel_vblank_deliver(void)
     claimed = kernel_call_isr(NV2A_VECTOR);
     if (claimed == 0)
         InterlockedIncrement(&g_vbl_declined);
-    if (n++ < 3) {
-        fprintf(stderr, "  [NV2A] vblank -> ISR %s\n",
-                claimed < 0 ? "not callable" :
-                claimed ? "claimed it" : "declined it");
-        fflush(stderr);
+    if (xbox_BringupMs() && n++ < 3) {
+        xbox_HostLog("  [NV2A] vblank -> ISR %s\n",
+                     claimed < 0 ? "not callable" :
+                     claimed ? "claimed it" : "declined it");
     }
 }
 
@@ -3242,7 +3209,7 @@ static void kernel_vblank_raise(void)
           & NV2A_PCRTC_INTR_VBLANK)) {
         static int said;
         if (!said++)
-            fprintf(stderr, "  [NV2A] vblank held: PCRTC_INTR_EN_0 off\n");
+            xbox_HostLog("  [NV2A] vblank held: PCRTC_INTR_EN_0 off\n");
         return;
     }
 
@@ -3327,9 +3294,9 @@ static int kernel_vblank_tick_ns(uint64_t now_ns, uint64_t *next_due_ns)
         count = 0;
         rate = r;
         nv2a_perf_vblank(1000.0 * r.den / r.num);
-        fprintf(stderr, "  [NV2A] vblanks at %.3f Hz (display mode 0x%08X%s)\n",
-                (double)r.num / r.den, xbox_DisplayMode(),
-                r.den == 1000 ? ", RECOMP_VBLANK_HZ" : "");
+        xbox_HostLog("  [NV2A] vblanks at %.3f Hz (display mode 0x%08X%s)\n",
+                     (double)r.num / r.den, xbox_DisplayMode(),
+                     r.den == 1000 ? ", RECOMP_VBLANK_HZ" : "");
     }
     due = xbox_VblankDueNs(t0_ns, count, rate);
     if (now_ns < due) {
@@ -3510,12 +3477,11 @@ static void bridge_KeConnectInterrupt(void)
         if (level < XBOX_MAX_VECTORS) {
             g_connected_isr[level] = interrupt_va;
             BRIDGE_MEM8(interrupt_va + 16) = 1;     /* Connected */
-            fprintf(stderr, "  [KERNEL] KeConnectInterrupt: vector 0x%X irql %u"
-                            " -> routine 0x%08X context 0x%08X\n",
-                    vector, BRIDGE_MEM8(interrupt_va + 12),
-                    BRIDGE_MEM32(interrupt_va + 0),
-                    BRIDGE_MEM32(interrupt_va + 4));
-            fflush(stderr);
+            xbox_HostLog("  [KERNEL] KeConnectInterrupt: vector 0x%X irql %u"
+                         " -> routine 0x%08X context 0x%08X\n",
+                         vector, BRIDGE_MEM8(interrupt_va + 12),
+                         BRIDGE_MEM32(interrupt_va + 0),
+                         BRIDGE_MEM32(interrupt_va + 4));
         }
         kernel_timer_start();       /* it raises the vertical blank */
     }
@@ -3606,8 +3572,8 @@ static void bridge_KeInitializeTimerEx(void)
 
     ev = CreateEventW(NULL, (type == 0) ? TRUE : FALSE, FALSE, NULL);
     if (!ev) {
-        fprintf(stderr, "  [KERNEL] KeInitializeTimerEx: CreateEventW failed "
-                        "(error %u)\n", GetLastError());
+        xbox_HostLog("  [KERNEL] KeInitializeTimerEx: CreateEventW failed "
+                     "(error %u)\n", GetLastError());
         g_eax = 0;
         return;
     }
@@ -3727,8 +3693,8 @@ static void kernel_timer_loop_ns(void)
 
     spin = xbox_VblankSpinUs(e, &bad) * 1000ull;
     if (bad)
-        fprintf(stderr, "  [NV2A] RECOMP_VBLANK_SPIN_US=%s is not 0 to 5000:"
-                " %u is used\n", e, XBOX_VBLANK_SPIN_US);
+        xbox_HostLog("  [NV2A] RECOMP_VBLANK_SPIN_US=%s is not 0 to 5000:"
+                     " %u is used\n", e, XBOX_VBLANK_SPIN_US);
     xbox_HostTimerThreadInit();
     for (;;) {
         uint64_t now, vbl_next, target;
@@ -3781,9 +3747,8 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
 
     (void)unused;
     if (slot < 0) {
-        fprintf(stderr, "  [KERNEL] timer thread has no worker stack; "
-                        "timer DPCs will not run\n");
-        fflush(stderr);
+        xbox_HostLog("  [KERNEL] timer thread has no worker stack; "
+                     "timer DPCs will not run\n");
         return 0;
     }
     g_esp = XBOX_WORKER_STACK_TOP(slot);
@@ -3794,9 +3759,8 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
          * before the routine runs. */
         uint32_t tib = xbox_AllocThreadTib();
         if (!tib) {
-            fprintf(stderr, "  [KERNEL] timer thread has no TIB; "
-                            "timer DPCs will not run\n");
-            fflush(stderr);
+            xbox_HostLog("  [KERNEL] timer thread has no TIB; "
+                         "timer DPCs will not run\n");
             return 0;
         }
         g_fs_base = tib;
@@ -4088,7 +4052,7 @@ static uint32_t bridge_handle_token_ex(HANDLE h, int fresh)
             return BRIDGE_HANDLE_TAG | (uint32_t)i;
         }
     handle_unlock();
-    fprintf(stderr, "  [BRIDGE] handle table full\n");
+    xbox_HostLog("  [BRIDGE] handle table full\n");
     return 0;
 }
 
@@ -4457,9 +4421,8 @@ static void deliver_one_apc(uint32_t apc_routine, uint32_t apc_context,
         if (apc_routine >= KERNEL_VA_BASE && apc_routine < KERNEL_VA_END) {
             ord = g_slot_ordinals[(apc_routine - KERNEL_VA_BASE) / 4];
         }
-        fprintf(stderr, "  [KERNEL] file I/O APC 0x%08X unresolved"
-                " (kernel ordinal %u)\n", apc_routine, ord);
-        fflush(stderr);
+        xbox_HostLog("  [KERNEL] file I/O APC 0x%08X unresolved"
+                     " (kernel ordinal %u)\n", apc_routine, ord);
     }
 }
 
@@ -4541,8 +4504,8 @@ static void bridge_XeSection(int load)
     BRIDGE_MEM32(section + XBE_SECTION_REFCOUNT_OFFSET) = count;
 
     if (KERNEL_LOG_ON())
-        fprintf(stderr, "  [XBE] Xe%sSection(0x%08X) refcount=%u\n",
-                load ? "Load" : "Unload", section, count);
+        xbox_HostLog("  [XBE] Xe%sSection(0x%08X) refcount=%u\n",
+                     load ? "Load" : "Unload", section, count);
     g_eax = 0;
 }
 
@@ -5116,12 +5079,10 @@ static void bridge_NtQuerySymbolicLinkObject(void)
         if (!buf_va || len >= max_len) {
             static unsigned warned;
             if (warned++ < 4) {
-                fprintf(stderr,
-                        "  [KERNEL] NtQuerySymbolicLinkObject: buffer 0x%08X "
-                        "max=%u cannot hold %u bytes; returning "
-                        "STATUS_BUFFER_TOO_SMALL\n",
-                        buf_va, (unsigned)max_len, (unsigned)len + 1);
-                fflush(stderr);
+                xbox_HostLog("  [KERNEL] NtQuerySymbolicLinkObject: buffer 0x%08X "
+                             "max=%u cannot hold %u bytes; returning "
+                             "STATUS_BUFFER_TOO_SMALL\n",
+                             buf_va, (unsigned)max_len, (unsigned)len + 1);
             }
             g_eax = 0xC0000023u;         /* STATUS_BUFFER_TOO_SMALL */
             return;
@@ -5467,8 +5428,7 @@ static void cxx_call(uint32_t va, uint32_t frame_ebp, uint32_t this_ptr,
     if (!fn)
         fn = recomp_lookup_manual(va);
     if (!fn) {
-        fprintf(stderr, "[CXX-EH] no recompiled code for %s 0x%08X\n", what, va);
-        fflush(stderr);
+        xbox_HostLog("[CXX-EH] no recompiled code for %s 0x%08X\n", what, va);
         g_eax = 0;
         return;
     }
@@ -5586,23 +5546,20 @@ static int recomp_cxx_throw(uint32_t record)
             break;
     }
     if (!found) {
-        fprintf(stderr, "[CXX-EH] no catch for a C++ exception (object 0x%08X)\n", obj);
-        fflush(stderr);
+        xbox_HostLog("[CXX-EH] no catch for a C++ exception (object 0x%08X)\n", obj);
         return 0;
     }
     jb = recomp_cxx_eh_find(node);
     if (!jb) {
-        fprintf(stderr, "[CXX-EH] catching frame 0x%08X was never armed"
-                " (its function is not marked as a C++ EH function)\n", node);
-        fflush(stderr);
+        xbox_HostLog("[CXX-EH] catching frame 0x%08X was never armed"
+                     " (its function is not marked as a C++ EH function)\n", node);
         return 0;
     }
     ebp_f = node + 0xC;
     if (traced) {
-        fprintf(stderr, "[CXX-EH] throw obj 0x%08X caught by frame 0x%08X"
-                " (FuncInfo 0x%08X, handler 0x%08X)\n",
-                obj, node, fi, BRIDGE_MEM32(ht + 12));
-        fflush(stderr);
+        xbox_HostLog("[CXX-EH] throw obj 0x%08X caught by frame 0x%08X"
+                     " (FuncInfo 0x%08X, handler 0x%08X)\n",
+                     obj, node, fi, BRIDGE_MEM32(ht + 12));
     }
 
     /* Unwind every frame above the catching one, innermost first. */
@@ -5657,8 +5614,7 @@ static int recomp_cxx_throw(uint32_t record)
     }
 
     if (traced) {
-        fprintf(stderr, "[CXX-EH] resuming at 0x%08X\n", cont);
-        fflush(stderr);
+        xbox_HostLog("[CXX-EH] resuming at 0x%08X\n", cont);
     }
     g_esp = BRIDGE_MEM32(ebp_f - 0x10);
     g_ebp = g_seh_ebp = ebp_f;
@@ -5683,9 +5639,8 @@ static void bridge_RtlRaiseException(void)
     static int raise_count = 0;
     raise_count++;
     if (raise_count <= 10) {
-        fprintf(stderr, "  [KERNEL] RtlRaiseException: record=0x%08X code=0x%08X (#%d)\n",
-                record_ptr, code, raise_count);
-        fflush(stderr);
+        xbox_HostLog("  [KERNEL] RtlRaiseException: record=0x%08X code=0x%08X (#%d)\n",
+                     record_ptr, code, raise_count);
     }
 
     /* Handle float exceptions by clearing the FPU status.
@@ -5718,9 +5673,9 @@ static void bridge_MmMapIoSpace(void)
     uint32_t protect = STACK_ARG(2);
     uint32_t xbox_va = xbox_HeapAlloc(num_bytes, 4096);
 
-    fprintf(stderr, "  [KERNEL] MmMapIoSpace: phys=0x%08X size=%u → Xbox VA 0x%08X\n",
-            phys_addr, num_bytes, xbox_va);
-    fflush(stderr);
+    if (xbox_BringupMs())
+        xbox_HostLog("  [KERNEL] MmMapIoSpace: phys=0x%08X size=%u → Xbox VA 0x%08X\n",
+                     phys_addr, num_bytes, xbox_va);
 
     g_eax = xbox_va;
 }
@@ -6895,10 +6850,9 @@ static void bridge_NtDuplicateObject(void)
                          &dup, 0, FALSE, opts)) {
         static int logged = 0;
         if (logged++ < 8) {
-            fprintf(stderr, "  [KERNEL] NtDuplicateObject: token=0x%08X "
-                    "handle=%p failed (error %lu)\n",
-                    STACK_ARG(0), src, (unsigned long)GetLastError());
-            fflush(stderr);
+            xbox_HostLog("  [KERNEL] NtDuplicateObject: token=0x%08X "
+                         "handle=%p failed (error %lu)\n",
+                         STACK_ARG(0), src, (unsigned long)GetLastError());
         }
         g_eax = 0xC0000001u;   /* STATUS_UNSUCCESSFUL */
         return;
@@ -7879,8 +7833,8 @@ static void ke_shadow_insert(uint32_t guest_va, HANDLE host)
 
     /* Table full -- log and drop the new object. The caller's subsequent
      * waits will fall back to XBOX_TO_NATIVE and fail gracefully. */
-    fprintf(stderr, "  [KERNEL] Ke shadow table full; dropping VA 0x%08X\n",
-            guest_va);
+    xbox_HostLog("  [KERNEL] Ke shadow table full; dropping VA 0x%08X\n",
+                 guest_va);
     LeaveCriticalSection(&g_ke_shadow_cs);
     CloseHandle(host);
 }
@@ -8048,9 +8002,9 @@ static HANDLE ke_guest_event(uint32_t guest_va, int *type)
     LeaveCriticalSection(&g_ke_shadow_cs);
     if (h) {
         static int shown;
-        if (shown++ < 16)
-            fprintf(stderr, "  [KERNEL] event 0x%08X built by the title: host event created "
-                            "(%s)\n", guest_va, *type ? "synchronization" : "notification");
+        if (xbox_BringupMs() && shown++ < 16)
+            xbox_HostLog("  [KERNEL] event 0x%08X built by the title: host event created "
+                         "(%s)\n", guest_va, *type ? "synchronization" : "notification");
     }
     return h;
 }
@@ -8144,9 +8098,7 @@ static void bridge_DbgPrint(void)
         size_t i, n = 0;
         for (i = 0; i < 512 && fmt[i]; i++)
             n++;
-        fwrite(fmt, 1, n, stderr);
-        fputc('\n', stderr);
-        fflush(stderr);
+        xbox_HostLog("%.*s\n", (int)n, fmt);
     }
     g_eax = 0;
 }
@@ -8561,7 +8513,7 @@ static void bridge_IoAllocateIrp(void)
     if (va)
         memset((void *)((uintptr_t)va + g_xbox_mem_offset), 0, total);
     else
-        fprintf(stderr, "  [KERNEL] IoAllocateIrp: %u bytes REFUSED\n", total);
+        xbox_HostLog("  [KERNEL] IoAllocateIrp: %u bytes REFUSED\n", total);
     g_eax = va;
 }
 
@@ -8693,8 +8645,8 @@ static void bridge_KeInitializeEvent(void)
     BOOL manual_reset = (event_type == 0) ? TRUE : FALSE;
     HANDLE h = CreateEventW(NULL, manual_reset, initial_state ? TRUE : FALSE, NULL);
     if (!h) {
-        fprintf(stderr, "  [KERNEL] KeInitializeEvent: CreateEventW failed (error %u)\n",
-                GetLastError());
+        xbox_HostLog("  [KERNEL] KeInitializeEvent: CreateEventW failed (error %u)\n",
+                     GetLastError());
         g_eax = 0;
         return;
     }
@@ -8725,8 +8677,8 @@ static void bridge_KeInitializeMutant(void)
 
     HANDLE h = CreateMutexW(NULL, initial_owner ? TRUE : FALSE, NULL);
     if (!h) {
-        fprintf(stderr, "  [KERNEL] KeInitializeMutant: CreateMutexW failed (error %u)\n",
-                GetLastError());
+        xbox_HostLog("  [KERNEL] KeInitializeMutant: CreateMutexW failed (error %u)\n",
+                     GetLastError());
         g_eax = 0;
         return;
     }
@@ -8756,8 +8708,8 @@ static void bridge_KeInitializeSemaphore(void)
 
     HANDLE h = CreateSemaphoreW(NULL, (LONG)count, (LONG)limit, NULL);
     if (!h) {
-        fprintf(stderr, "  [KERNEL] KeInitializeSemaphore: CreateSemaphoreW failed (error %u)\n",
-                GetLastError());
+        xbox_HostLog("  [KERNEL] KeInitializeSemaphore: CreateSemaphoreW failed (error %u)\n",
+                     GetLastError());
         g_eax = 0;
         return;
     }
@@ -9311,8 +9263,8 @@ static void bridge_NtCreateTimer(void)
      * CreateWaitableTimer(bManualReset = FALSE) asks for the second. */
     h = CreateWaitableTimerW(NULL, STACK_ARG(2) == 0, NULL);
     if (!h) {
-        fprintf(stderr, "  [KERNEL] NtCreateTimer: CreateWaitableTimerW failed (error %u)\n",
-                GetLastError());
+        xbox_HostLog("  [KERNEL] NtCreateTimer: CreateWaitableTimerW failed (error %u)\n",
+                     GetLastError());
         g_eax = 0xC000009Au;  /* STATUS_INSUFFICIENT_RESOURCES */
         return;
     }
@@ -9501,7 +9453,7 @@ static void bridge_NtSetTimerEx(void)
     if (apc) {
         static int warned;
         if (!warned++)
-            fprintf(stderr, "  [KERNEL] NtSetTimerEx: timer APC 0x%08X not delivered\n", apc);
+            xbox_HostLog("  [KERNEL] NtSetTimerEx: timer APC 0x%08X not delivered\n", apc);
     }
     if (prev_va)                    /* the prior state is not tracked: "was not signalled" */
         BRIDGE_MEM8(prev_va) = 0;
@@ -9658,8 +9610,8 @@ static void bridge_PsCreateSystemThread(void)
                 }
             }
         } else {
-            fprintf(stderr, "  [KERNEL] PsCreateSystemThread: start routine 0x%08X not found in dispatch!\n",
-                    start_routine);
+            xbox_HostLog("  [KERNEL] PsCreateSystemThread: start routine 0x%08X not found in dispatch!\n",
+                         start_routine);
         }
     }
     g_eax = 0;  /* STATUS_SUCCESS */
@@ -9810,7 +9762,7 @@ static void bridge_RtlFreeAnsiString(void)
 static void bridge_RtlRaiseStatus(void)
 {
     uint32_t status = STACK_ARG(0);
-    fprintf(stderr, "  [KERNEL] RtlRaiseStatus: 0x%08X (swallowed)\n", status);
+    xbox_HostLog("  [KERNEL] RtlRaiseStatus: 0x%08X (swallowed)\n", status);
     g_eax = 0;
 }
 
@@ -11209,7 +11161,7 @@ static void kernel_thunk_dispatch_body(int slot)
     ULONG ordinal;
 
     if (slot < 0 || slot >= XBOX_KERNEL_THUNK_TABLE_SIZE) {
-        fprintf(stderr, "  [KERNEL] bad slot %d\n", slot);
+        xbox_HostLog("  [KERNEL] bad slot %d\n", slot);
         g_eax = 0;
         g_esp += 4;  /* pop dummy return address */
         return;
@@ -11227,20 +11179,18 @@ static void kernel_thunk_dispatch_body(int slot)
          * caller pushed it before dispatching here. Logging it turns "some
          * function is calling this" into "this call site is", which is the
          * difference between guessing and knowing when a title recurses. */
-        fprintf(stderr,
-                "  [KERNEL] #%lld: ordinal %u (slot %d) esp=0x%08X ret=0x%08X\n",
-                g_kernel_call_count, ordinal, slot, g_esp,
-                g_esp ? BRIDGE_MEM32(g_esp) : 0);
-        fflush(stderr);
+        xbox_HostLog("  [KERNEL] #%lld: ordinal %u (slot %d) esp=0x%08X ret=0x%08X\n",
+                     g_kernel_call_count, ordinal, slot, g_esp,
+                     g_esp ? BRIDGE_MEM32(g_esp) : 0);
     }
 
-    {
+    if (xbox_BringupMs()) {
         static DWORD last_summary_tick = 0;
         DWORD now = GetTickCount();
         if (last_summary_tick == 0) last_summary_tick = now;
-        if (now - last_summary_tick >= 2000 && g_kernel_call_count > 200) {
-            fprintf(stderr, "  [KERNEL] summary: %lld total calls, latest ordinal %u (slot %d) esp=0x%08X\n",
-                    g_kernel_call_count, ordinal, slot, g_esp);
+        if (now - last_summary_tick >= (DWORD)xbox_BringupMs() && g_kernel_call_count > 200) {
+            xbox_HostLog("  [KERNEL] summary: %lld total calls, latest ordinal %u (slot %d) esp=0x%08X\n",
+                         g_kernel_call_count, ordinal, slot, g_esp);
             /* And which ones, ranked. "Latest" names whatever the sample
              * happened to land on; the question behind this line is what a
              * title sitting still is actually asking the kernel for, and
@@ -11259,11 +11209,10 @@ static void kernel_thunk_dispatch_body(int slot)
                     if (best < 0)
                         break;
                     shown_ord[best] = 1;
-                    fprintf(stderr, "  [KERNEL]   ordinal %3d x%llu\n", best,
-                            (unsigned long long)g_ordinal_calls[best]);
+                    xbox_HostLog("  [KERNEL]   ordinal %3d x%llu\n", best,
+                                 (unsigned long long)g_ordinal_calls[best]);
                 }
             }
-            fflush(stderr);
             last_summary_tick = now;
         }
     }
@@ -11299,11 +11248,10 @@ static void kernel_thunk_dispatch_body(int slot)
             static uint32_t seen = 0xDEADBEEFu;
             if (_watch_before != seen) {
                 seen = _watch_before;
-                fprintf(stderr, "  [KWATCH] 0x%08X = %08X before ordinal %u"
-                                " (call #%lld)\n",
-                        g_kernel_watch_va, _watch_before, ordinal,
-                        g_kernel_call_count);
-                fflush(stderr);
+                xbox_HostLog("  [KWATCH] 0x%08X = %08X before ordinal %u"
+                             " (call #%lld)\n",
+                             g_kernel_watch_va, _watch_before, ordinal,
+                             g_kernel_call_count);
             }
         }
     }
@@ -11318,8 +11266,8 @@ static void kernel_thunk_dispatch_body(int slot)
         static uint8_t warned[XBOX_KERNEL_THUNK_TABLE_SIZE];
         if (!warned[slot]) {
             warned[slot] = 1;
-            fprintf(stderr, "  [KERNEL] WARNING: no bridge for ordinal %u (slot %d), returning 0\n",
-                    ordinal, slot);
+            xbox_HostLog("  [KERNEL] WARNING: no bridge for ordinal %u (slot %d), returning 0\n",
+                         ordinal, slot);
             /* "Returning 0" is the harmless half. The damaging half is the
              * stack: the Xbox kernel is stdcall, so the callee owes the caller
              * its arguments back, and an ordinal missing from
@@ -11329,11 +11277,10 @@ static void kernel_thunk_dispatch_body(int slot)
              * frames away from here. Say so, because a title that dies of this
              * looks nothing like a title that is missing a kernel function. */
             if (g_slot_arg_unknown[slot])
-                fprintf(stderr, "  [KERNEL]   ordinal %u has no entry in "
-                        "stdcall_args_for_ordinal(). If it takes arguments, "
-                        "this call is corrupting the caller's stack -- add its "
-                        "argument size there before anything else.\n", ordinal);
-            fflush(stderr);
+                xbox_HostLog("  [KERNEL]   ordinal %u has no entry in "
+                             "stdcall_args_for_ordinal(). If it takes arguments, "
+                             "this call is corrupting the caller's stack -- add its "
+                             "argument size there before anything else.\n", ordinal);
         }
         g_eax = 0;
     }
@@ -11347,17 +11294,14 @@ static void kernel_thunk_dispatch_body(int slot)
     if (g_kernel_watch_va) {
         uint32_t _after = BRIDGE_MEM32(g_kernel_watch_va);
         if (_after != _watch_before) {
-            fprintf(stderr,
-                    "  [KWATCH] ordinal %u changed Xbox VA 0x%08X: "
-                    "%08X -> %08X\n",
-                    ordinal, g_kernel_watch_va, _watch_before, _after);
-            fflush(stderr);
+            xbox_HostLog("  [KWATCH] ordinal %u changed Xbox VA 0x%08X: "
+                         "%08X -> %08X\n",
+                         ordinal, g_kernel_watch_va, _watch_before, _after);
         }
     }
 
     if (KERNEL_LOG_ON()) {
-        fprintf(stderr, "  [KERNEL] → returned 0x%08X\n", g_eax);
-        fflush(stderr);
+        xbox_HostLog("  [KERNEL] → returned 0x%08X\n", g_eax);
     }
 }
 
@@ -11418,9 +11362,8 @@ void xbox_kernel_set_thunk_address(uint32_t xbox_va, uint32_t count)
     if (count && count <= XBOX_KERNEL_THUNK_TABLE_SIZE) {
         g_thunk_table_count = count;
     } else if (count > XBOX_KERNEL_THUNK_TABLE_SIZE) {
-        fprintf(stderr,
-                "  Kernel thunk bridge: XBE declares %u thunk slots, clamping to %d\n",
-                count, XBOX_KERNEL_THUNK_TABLE_SIZE);
+        xbox_HostLog("  Kernel thunk bridge: XBE declares %u thunk slots, clamping to %d\n",
+                     count, XBOX_KERNEL_THUNK_TABLE_SIZE);
         g_thunk_table_count = XBOX_KERNEL_THUNK_TABLE_SIZE;
     }
 }
@@ -11457,8 +11400,8 @@ void xbox_kernel_bridge_init(void)
      * from here, so its raises drain queued DPCs before it creates any
      * other thread. */
     guest_cpu_join();
-    fprintf(stderr, "  Kernel thunk bridge: resolving %d entries at 0x%08X\n",
-            g_thunk_table_count, g_thunk_table_base);
+    xbox_HostLog("  Kernel thunk bridge: resolving %d entries at 0x%08X\n",
+                 g_thunk_table_count, g_thunk_table_base);
 
     /* The thunk table lives in .rdata which is marked PAGE_READONLY.
      * Temporarily make it writable so we can patch the ordinals. */
@@ -11509,9 +11452,9 @@ void xbox_kernel_bridge_init(void)
                 bridged++;
             } else {
                 unbridged++;
-                fprintf(stderr, "  [KERNEL] unbridged function thunk: ordinal %lu"
-                        " (slot %u, VA 0x%08X)\n",
-                        (unsigned long)ordinal, i, KERNEL_VA_BASE + i * 4);
+                xbox_HostLog("  [KERNEL] unbridged function thunk: ordinal %lu"
+                             " (slot %u, VA 0x%08X)\n",
+                             (unsigned long)ordinal, i, KERNEL_VA_BASE + i * 4);
             }
 
             /* Replace Xbox memory entry with synthetic VA */
@@ -11568,8 +11511,8 @@ void xbox_kernel_bridge_init(void)
             resolved++;
             if (g_slot_bridges[slot]) bridged++; else unbridged++;
 
-            fprintf(stderr, "  [KERNEL] extra thunk at 0x%08X: ordinal %u (slot %d)\n",
-                    va, g_slot_ordinals[slot], slot);
+            xbox_HostLog("  [KERNEL] extra thunk at 0x%08X: ordinal %u (slot %d)\n",
+                         va, g_slot_ordinals[slot], slot);
         }
 
         VirtualProtect((LPVOID)((uintptr_t)low + g_xbox_mem_offset),
@@ -11584,9 +11527,9 @@ void xbox_kernel_bridge_init(void)
         &old_protect
     );
 
-    fprintf(stderr, "  Kernel thunk bridge: %d/%d resolved (%d bridged, %d stub)\n",
-            resolved, g_thunk_table_count, bridged, unbridged);
-    fprintf(stderr, "  Synthetic VA range: 0x%08X-0x%08X\n",
-            KERNEL_VA_BASE, KERNEL_VA_BASE + (resolved - 1) * 4);
+    xbox_HostLog("  Kernel thunk bridge: %d/%d resolved (%d bridged, %d stub)\n",
+                 resolved, g_thunk_table_count, bridged, unbridged);
+    xbox_HostLog("  Synthetic VA range: 0x%08X-0x%08X\n",
+                 KERNEL_VA_BASE, KERNEL_VA_BASE + (resolved - 1) * 4);
 
 }

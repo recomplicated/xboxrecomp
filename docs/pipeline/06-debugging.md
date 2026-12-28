@@ -314,7 +314,7 @@ Wreckless did exactly this and reached its main loop with no renderer set up.
   the emulated APU. If behaviour changes with it, the audio probe was the gate.
 - NV2A register space has no semantics by default and nothing raises a GPU
   interrupt, so a D3D callback driven by one (swap, fence, notifier) never
-  fires. `RECOMP_GPU_BRINGUP=1` shows whether `DMA_PUT` moves at all;
+  fires. `RECOMP_BRINGUP=1` shows whether `DMA_PUT` moves at all;
   `RECOMP_PB_EXEC=1` (with `RECOMP_NV2A_VK=1` or `0`) actually consumes the
   pushbuffer.
 - `RECOMP_WATCHDOG_SECS=N` dumps registers, PUT/GET and the guest stack when
@@ -397,12 +397,8 @@ them off.
   volumes, RMS and zero-crossing rate: about 0.5 is white noise, music sits
   near 0.1-0.2), `[APU] voice N pos=` every 60 frames, and `[APU-IRQ]`
   every 5 s (front-end traps, VP frames, trapped frames, underruns).
-  These lines and the host lines are formatted on the audio threads into a
-  buffer that a logger thread writes every 50 ms. They appear up to 50 ms
-  late against other stderr lines, and a slow reader (a PowerShell `2>`
-  pipe) loses lines, counted in `[APU] trace: N lines dropped`, instead of
-  stalling the audio. The last 50 ms of lines before a crash or exit are
-  lost.
+  These lines go through `xbox_HostLog`, as all routine lines do, so a slow
+  reader (a PowerShell `2>` pipe) does not stall the audio.
 - `RECOMP_APU_TRACE_REGS=1` prints every access to the APU's own registers
   and, on Windows, the first 400 the title makes anywhere in the APU
   (`[APUMMIO]`). It is thousands

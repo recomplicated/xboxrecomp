@@ -8,7 +8,7 @@
 #include "memory_layout_private.h"
 #include "kernel.h"
 #include "guest_guard.h"
-#include "nv2a_bringup.h"
+#include "platform/bringup.h"
 #include "nv2a_perf.h"
 #include "nv2a_late.h"
 #include "nv2a_wait_stats.h"    /* RECOMP_GPU_WAIT_LOG */
@@ -143,8 +143,8 @@ static void dsp_ack_init(void)
         q = (*end == ',') ? end + 1 : end;
     }
     if (g_dsp_ack_count)
-        fprintf(stderr, "  DSP ack: %d command word(s) will be completed"
-                        " immediately\n", g_dsp_ack_count);
+        xbox_HostLog("  DSP ack: %d command word(s) will be completed"
+                     " immediately\n", g_dsp_ack_count);
 }
 
 static int fence_readable(uint32_t va, uint32_t bytes);  /* defined below */
@@ -185,8 +185,8 @@ static void poke_init(void)
         q = (*end == ',') ? end + 1 : end;
     }
     if (g_poke_count)
-        fprintf(stderr, "  POKE: holding %d guest global(s) -- bring-up probe,"
-                        " not a fix\n", g_poke_count);
+        xbox_HostLog("  POKE: holding %d guest global(s) -- bring-up probe,"
+                     " not a fix\n", g_poke_count);
 }
 
 static void poke_tick(void)
@@ -985,7 +985,7 @@ extern void nv2a_pb_scan_report(void);
 extern void nv2a_pb_exec_idle(void);
 extern void nv2a_pb_exec_idle_poll(void);
 
-/* RECOMP_GPU_BRINGUP's report (nv2a_bringup.h): whether the title submits at
+/* RECOMP_BRINGUP's report (bringup.h): whether the title submits at
  * all, whether the GPU keeps up (GET stuck behind PUT is the shape of a
  * pushbuffer-full hang), and the frame buffer on screen. RECOMP_FB_DUMP saves a
  * picture at the same interval, every 10 s without the report. */
@@ -996,7 +996,7 @@ static void nv2a_walk_report(uint32_t put, DWORD now_ms)
     static uint32_t last_put, submissions;
 
     if (report_ms < 0)
-        report_ms = nv2a_bringup_ms() ? nv2a_bringup_ms()
+        report_ms = xbox_BringupMs() ? xbox_BringupMs()
                   : getenv("RECOMP_FB_DUMP") ? 10000 : 0;
     if (!report_ms)
         return;
@@ -1007,7 +1007,7 @@ static void nv2a_walk_report(uint32_t put, DWORD now_ms)
     if (now_ms - last_report <= (DWORD)report_ms)
         return;
     last_report = now_ms;
-    if (nv2a_bringup_ms()) {
+    if (xbox_BringupMs()) {
         volatile uint32_t *get = xbox_Nv2aRegPtr(NV2A_USER_DMA_GET);
         volatile uint32_t *start = xbox_Nv2aRegPtr(0x600800);
 
@@ -1083,7 +1083,7 @@ void xbox_Nv2aAckStart(void)
     g_nv2a_ack_thread = CreateThread(NULL, 0, nv2a_ack_thread,
                                      g_nv2a_memory, 0, NULL);
     if (g_nv2a_ack_thread) {
-        fprintf(stderr, "  NV2A busy-bit ack: %zu register(s) acknowledged\n",
-                sizeof(NV2A_ACK) / sizeof(NV2A_ACK[0]));
+        xbox_HostLog("  NV2A busy-bit ack: %zu register(s) acknowledged\n",
+                     sizeof(NV2A_ACK) / sizeof(NV2A_ACK[0]));
     }
 }

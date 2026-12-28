@@ -43,6 +43,7 @@
  * longer than CPU_TAKE_MS can lose the CPU under it.
  */
 #include "kernel.h"
+#include "platform/host_log.h"
 #include "kernel_sched.h"
 #include "nv2a_late.h"
 #include "platform/host_time.h"
@@ -145,14 +146,13 @@ static void cpu_dump(void)
 
     for (i = 0; i < XSCHED_MAX_THREADS; i++)
         if (s_s.th[i].state != XSCHED_FREE)
-            fprintf(stderr, "  [CPU]   slot %d thread %lu: %s, priority %d,"
-                    " suspend count %d, in call %ld (ordinal %u), waits on"
-                    " %d, came back %ld times%s\n", i, s_t[i].tid,
-                    names[s_s.th[i].state & 3], s_s.th[i].priority,
-                    s_s.th[i].suspend, (long)s_t[i].in_call,
-                    s_t[i].ordinal, s_t[i].wait_n, s_t[i].wakes,
-                    s_evict == i ? ", evicted" : "");
-    fflush(stderr);
+            xbox_HostLog("  [CPU]   slot %d thread %lu: %s, priority %d,"
+                         " suspend count %d, in call %ld (ordinal %u), waits on"
+                         " %d, came back %ld times%s\n", i, s_t[i].tid,
+                         names[s_s.th[i].state & 3], s_s.th[i].priority,
+                         s_s.th[i].suspend, (long)s_t[i].in_call,
+                         s_t[i].ordinal, s_t[i].wait_n, s_t[i].wakes,
+                         s_evict == i ? ", evicted" : "");
 }
 
 static DWORD WINAPI cpu_dump_thread(LPVOID arg)
@@ -161,7 +161,7 @@ static DWORD WINAPI cpu_dump_thread(LPVOID arg)
     for (;;) {
         Sleep(5000);
         EnterCriticalSection(&s_lock);
-        fprintf(stderr, "  [CPU] threads:\n");
+        xbox_HostLog("  [CPU] threads:\n");
         cpu_dump();
         LeaveCriticalSection(&s_lock);
     }
@@ -193,13 +193,11 @@ static BOOL CALLBACK cpu_init(PINIT_ONCE o, PVOID p, PVOID *c)
     /* RECOMP_CPU chose between this and guest threads running in parallel,
      * which is gone: an old command line says so once. */
     if (e && *e) {
-        fprintf(stderr, "  [CPU] RECOMP_CPU=%s ignored: one guest CPU is the"
-                " only model\n", e);
-        fflush(stderr);
+        xbox_HostLog("  [CPU] RECOMP_CPU=%s ignored: one guest CPU is the"
+                     " only model\n", e);
     }
-    fprintf(stderr, "  [CPU] one guest CPU: guest threads take turns by"
-            " priority, %d ms quantum\n", XSCHED_QUANTUM / XSCHED_TICK_CHARGE);
-    fflush(stderr);
+    xbox_HostLog("  [CPU] one guest CPU: guest threads take turns by"
+                 " priority, %d ms quantum\n", XSCHED_QUANTUM / XSCHED_TICK_CHARGE);
     InterlockedExchange(&s_inited, 1);
     return TRUE;
 }
@@ -319,18 +317,16 @@ static void wait_cpu(int me)
         told = 1;
         if (s_stall_logs++ < 20) {
             int o = s_s.owner;
-            fprintf(stderr, "  [CPU] thread %lu has been ready for 1 s; the"
-                    " CPU is with ", s_t[me].tid);
-            if (o == XSCHED_NONE)
-                fprintf(stderr, "nobody\n");
-            else if (s_t[o].in_call)
-                fprintf(stderr, "thread %lu (priority %d) in kernel ordinal"
-                        " %u\n", s_t[o].tid, s_s.th[o].priority,
-                        s_t[o].ordinal);
-            else
-                fprintf(stderr, "thread %lu (priority %d) in guest code\n",
-                        s_t[o].tid, s_s.th[o].priority);
-            fflush(stderr);
+            char who[96] = "nobody", where[32] = "guest code";
+
+            if (o != XSCHED_NONE) {
+                if (s_t[o].in_call)
+                    snprintf(where, sizeof where, "kernel ordinal %u", s_t[o].ordinal);
+                snprintf(who, sizeof who, "thread %lu (priority %d) in %s",
+                         s_t[o].tid, s_s.th[o].priority, where);
+            }
+            xbox_HostLog("  [CPU] thread %lu has been ready for 1 s; the"
+                         " CPU is with %s\n", s_t[me].tid, who);
         }
     }
     if (t0) {
@@ -542,11 +538,10 @@ static DWORD WINAPI cpu_clock(LPVOID arg)
                 s_stats.taken++;
                 s_stats.taken_ordinal = s_t[o].ordinal;
                 if (s_take_logs++ < 20) {
-                    fprintf(stderr, "  [CPU] thread %lu sat %d ms in kernel"
-                            " ordinal %u with a thread ready: the CPU moves on"
-                            " (a blocking call the list misses?)\n",
-                            s_t[o].tid, CPU_TAKE_MS, s_t[o].ordinal);
-                    fflush(stderr);
+                    xbox_HostLog("  [CPU] thread %lu sat %d ms in kernel"
+                                 " ordinal %u with a thread ready: the CPU moves on"
+                                 " (a blocking call the list misses?)\n",
+                                 s_t[o].tid, CPU_TAKE_MS, s_t[o].ordinal);
                 }
                 mark = XSCHED_NONE;
             }
@@ -602,9 +597,9 @@ static int slot_new(int suspended)
     int id = xsched_thread_create(&s_s, 0, suspended);
 
     if (id == XSCHED_NONE) {
-        fprintf(stderr, "  [CPU] more than %d guest threads; stopping\n",
-                XSCHED_MAX_THREADS);
-        fflush(stderr);
+        xbox_HostLog("  [CPU] more than %d guest threads; stopping\n",
+                     XSCHED_MAX_THREADS);
+        xbox_HostLogFlush();
         ExitProcess(1);
     }
     slot_reset(id);
@@ -1592,7 +1587,7 @@ void xbox_CpuStatsGet(XboxCpuStats *out, int reset)
     LeaveCriticalSection(&s_lock);
 }
 
-/* Beside the [NV2A] vblank line, once per 600 vblanks. */
+/* Beside the [NV2A] vblank line, once per 600 vblanks (RECOMP_BRINGUP). */
 void xbox_CpuReport(void)
 {
     XboxCpuStats s;
@@ -1623,30 +1618,29 @@ void xbox_CpuReport(void)
     LeaveCriticalSection(&s_lock);
     if (secs <= 0)
         secs = 1;
-    fprintf(stderr, "  [CPU] %d threads, %.0f switches/s (%ld at a back edge),"
-            " %.0f blocking calls/s; waits for the CPU %ld, %.1f ms in all,"
-            " longest %.2f ms; a thread ready %.0f ms/s; signals that waited"
-            " for their waiters %ld (%ld in vain); thread ends that held the"
-            " CPU for a waiter %ld (%ld in vain, %.2f ms in all, longest"
-            " %.3f ms); taken %ld",
-            threads, s.switches / secs, s.preempts, s.blocks / secs, s.waits,
-            s.wait_us / 1000.0, s.max_wait_us / 1000.0, s.ready_ms / secs,
-            s.settles, s.settle_misses, s.end_holds, s.end_misses,
-            s.end_hold_us / 1000.0, s.max_end_hold_us / 1000.0, s.taken);
+    xbox_HostLog("  [CPU] %d threads, %.0f switches/s (%ld at a back edge),"
+                 " %.0f blocking calls/s; waits for the CPU %ld, %.1f ms in all,"
+                 " longest %.2f ms; a thread ready %.0f ms/s; signals that waited"
+                 " for their waiters %ld (%ld in vain); thread ends that held the"
+                 " CPU for a waiter %ld (%ld in vain, %.2f ms in all, longest"
+                 " %.3f ms); taken %ld",
+                 threads, s.switches / secs, s.preempts, s.blocks / secs, s.waits,
+                 s.wait_us / 1000.0, s.max_wait_us / 1000.0, s.ready_ms / secs,
+                 s.settles, s.settle_misses, s.end_holds, s.end_misses,
+                 s.end_hold_us / 1000.0, s.max_end_hold_us / 1000.0, s.taken);
     if (s.taken)
-        fprintf(stderr, " (last in ordinal %u)", s.taken_ordinal);
-    fprintf(stderr, "; routines %.0f/s, DPC drains %.0f/s, idle CPU held"
-            " %.0f/s; device waits %.0f/s, %.0f ms/s\n", s.isrs / secs,
-            s.dpc_drains / secs, s.idle_holds / secs, s.dev_waits / secs,
-            s.dev_wait_us / 1000.0 / secs);
+        xbox_HostLog(" (last in ordinal %u)", s.taken_ordinal);
+    xbox_HostLog("; routines %.0f/s, DPC drains %.0f/s, idle CPU held"
+                 " %.0f/s; device waits %.0f/s, %.0f ms/s\n", s.isrs / secs,
+                 s.dpc_drains / secs, s.idle_holds / secs, s.dev_waits / secs,
+                 s.dev_wait_us / 1000.0 / secs);
     if (s.samples_guest + s.samples_call) {
-        fprintf(stderr, "  [CPU] with a thread ready the owner was in a"
-                " kernel call %ld ms, in guest code %ld ms",
-                s.samples_call, s.samples_guest);
+        xbox_HostLog("  [CPU] with a thread ready the owner was in a"
+                     " kernel call %ld ms, in guest code %ld ms",
+                     s.samples_call, s.samples_guest);
         for (j = 0; j < 3 && top[j].n; j++)
-            fprintf(stderr, "%s back edge 0x%08X %ld", j ? "," : ":",
-                    top[j].va, top[j].n);
-        fprintf(stderr, "\n");
+            xbox_HostLog("%s back edge 0x%08X %ld", j ? "," : ":",
+                         top[j].va, top[j].n);
+        xbox_HostLog("\n");
     }
-    fflush(stderr);
 }

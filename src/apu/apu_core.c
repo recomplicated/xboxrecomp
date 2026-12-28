@@ -20,6 +20,8 @@
  */
 
 #include "apu_state.h"
+#include "platform/bringup.h"
+#include "platform/host_log.h"
 #include "apu.h"
 #include "apu_xaudio2.h"
 #include "apu_wav.h"
@@ -27,7 +29,6 @@
 #include "apu_gp.h"
 #include "fpconv.h"
 #include "../kernel/xbox_memory_layout.h"   /* XBOX_WORKER_STACK_TOP */
-#include <stdarg.h>
 #if defined(__APPLE__)
 #include <pthread.h>
 #include <pthread/qos.h>
@@ -141,100 +142,6 @@ int apu_trace_regs_on(void)
     return on;
 }
 
-/* apu_trace's buffer. lock covers buf, len and dropped and is held only to
- * copy; io keeps one drain at a time and is the only lock held while
- * writing. Started by mcpx_apu_init_standalone when a switch that uses it is
- * set; before that, apu_trace writes directly. */
-#define APU_TRACE_BUF (256 * 1024)
-static struct {
-    QemuMutex lock, io;
-    QemuThread thread;
-    char buf[APU_TRACE_BUF];
-    size_t len;
-    unsigned dropped;
-    volatile int running;
-} s_tr;
-
-void apu_trace(const char *fmt, ...)
-{
-    char line[1024];
-    va_list ap;
-    int n;
-
-    va_start(ap, fmt);
-    if (!s_tr.running) {
-        vfprintf(stderr, fmt, ap);
-        va_end(ap);
-        return;
-    }
-    n = vsnprintf(line, sizeof(line), fmt, ap);
-    va_end(ap);
-    if (n < 0)
-        return;
-    if (n >= (int)sizeof(line)) {         /* cut short, still one line */
-        n = (int)sizeof(line) - 1;
-        line[n - 1] = '\n';
-    }
-    qemu_mutex_lock(&s_tr.lock);
-    if (s_tr.len + (size_t)n <= sizeof(s_tr.buf)) {
-        memcpy(s_tr.buf + s_tr.len, line, (size_t)n);
-        s_tr.len += (size_t)n;
-    } else {
-        s_tr.dropped++;
-    }
-    qemu_mutex_unlock(&s_tr.lock);
-}
-
-static void apu_trace_drain(void)
-{
-    static char out[APU_TRACE_BUF];
-    size_t n;
-    unsigned dropped;
-
-    qemu_mutex_lock(&s_tr.io);
-    qemu_mutex_lock(&s_tr.lock);
-    n = s_tr.len;
-    memcpy(out, s_tr.buf, n);
-    s_tr.len = 0;
-    dropped = s_tr.dropped;
-    s_tr.dropped = 0;
-    qemu_mutex_unlock(&s_tr.lock);
-    if (n)
-        fwrite(out, 1, n, stderr);
-    if (dropped)
-        fprintf(stderr, "[APU] trace: %u lines dropped, stderr too slow\n",
-                dropped);
-    if (n || dropped)
-        fflush(stderr);
-    qemu_mutex_unlock(&s_tr.io);
-}
-
-static void *apu_trace_thread(void *arg)
-{
-    (void)arg;
-    for (;;) {
-        Sleep(50);
-        apu_trace_drain();
-    }
-    return NULL;
-}
-
-/* Once per process; a later APU instance keeps the same logger. Lines still
- * buffered at exit are lost. */
-static void apu_trace_start(void)
-{
-    if (s_tr.running)
-        return;
-    if (!apu_env_on("RECOMP_APU_TRACE") && !apu_trace_regs_on()
-            && !apu_env_on("RECOMP_AUDIO_HOST") && !apu_stats_log_on())
-        return;
-    qemu_mutex_init(&s_tr.lock);
-    qemu_mutex_init(&s_tr.io);
-    qemu_thread_create(&s_tr.thread, "mcpx.apu_trace", apu_trace_thread,
-                       NULL, QEMU_THREAD_JOINABLE);
-    s_tr.running = 1;
-}
-
 /* The interrupt line, as the frame thread sees it. update_irq used to call
  * pci_irq_assert, which is an empty stub here, so DirectSound's service
  * routine never ran and no voice completion ever reached it. */
@@ -336,10 +243,9 @@ static int apu_call_isr(void)
         apu_ssl_logf("isr out");
     {
         static unsigned n;
-        if (n++ < 3) {
-            fprintf(stderr, "[APU] interrupt delivered to 0x%08X -> %s\n",
-                    routine, (g_eax & 1) ? "claimed" : "declined");
-            fflush(stderr);
+        if (xbox_BringupMs() && n++ < 3) {
+            xbox_HostLog("[APU] interrupt delivered to 0x%08X -> %s\n",
+                         routine, (g_eax & 1) ? "claimed" : "declined");
         }
     }
     return (int)(g_eax & 1u);
@@ -417,8 +323,8 @@ uint64_t mcpx_apu_read(void *opaque, hwaddr addr, unsigned int size)
     }
 
     if (apu_trace_regs_on())
-        apu_trace("[APU] read  [0x%05llX] size=%u -> 0x%08llX\n",
-                (unsigned long long)addr, size, (unsigned long long)r);
+        xbox_HostLog("[APU] read  [0x%05llX] size=%u -> 0x%08llX\n",
+                   (unsigned long long)addr, size, (unsigned long long)r);
     (void)size;
     return r;
 }
@@ -429,8 +335,8 @@ void mcpx_apu_write(void *opaque, hwaddr addr, uint64_t val,
     MCPXAPUState *d = (MCPXAPUState *)opaque;
 
     if (apu_trace_regs_on())
-        apu_trace("[APU] write [0x%05llX] size=%u <- 0x%08llX\n",
-                (unsigned long long)addr, size, (unsigned long long)val);
+        xbox_HostLog("[APU] write [0x%05llX] size=%u <- 0x%08llX\n",
+                   (unsigned long long)addr, size, (unsigned long long)val);
     (void)size;
 
     switch (addr) {
@@ -478,8 +384,8 @@ void mcpx_apu_write(void *opaque, hwaddr addr, uint64_t val,
                     != NV_PAPU_FECTL_FEMETHMODE_HALTED);
             if (running && d->pause_requested) {
                 d->pause_requested = false;
-                fprintf(stderr, "[APU] started by the title"
-                                " (SECTL=%08X FECTL=%08X)\n", sectl, fectl);
+                xbox_HostLog("[APU] started by the title"
+                             " (SECTL=%08X FECTL=%08X)\n", sectl, fectl);
             }
         }
         /* Methods the title sent while the front end was trapped run now
@@ -570,14 +476,14 @@ void mcpx_apu_monitor_init(MCPXAPUState *d, Error **errp)
                          MIXER_FRAME_SAMPLES, &low, &high);
         d->monitor.queued_bytes_low  = low * SAMPLE_BYTES;
         d->monitor.queued_bytes_high = high * SAMPLE_BYTES;
-        fprintf(stderr, "[APU] Using %s audio backend (pacing: %d..%d samples queued)\n",
-                XA2_BACKEND_NAME, low, high);
+        xbox_HostLog("[APU] Using %s audio backend (pacing: %d..%d samples queued)\n",
+                     XA2_BACKEND_NAME, low, high);
         if (high < 2 * MIXER_FRAME_SAMPLES)
-            fprintf(stderr, "[APU] device buffers hold under two EP periods;"
-                            " expect underruns\n");
+            xbox_HostLog("[APU] device buffers hold under two EP periods;"
+                         " expect underruns\n");
         return;
     }
-    fprintf(stderr, "[APU] %s unavailable, falling back to waveOut\n", XA2_BACKEND_NAME);
+    xbox_HostLog("[APU] %s unavailable, falling back to waveOut\n", XA2_BACKEND_NAME);
 
     WAVEFORMATEX wfx = { 0 };
     wfx.wFormatTag      = WAVE_FORMAT_PCM;
@@ -590,7 +496,7 @@ void mcpx_apu_monitor_init(MCPXAPUState *d, Error **errp)
     MMRESULT mr = waveOutOpen(&g_waveout.hwo, WAVE_MAPPER, &wfx,
                                0, 0, CALLBACK_NULL);
     if (mr != MMSYSERR_NOERROR) {
-        fprintf(stderr, "[APU] waveOutOpen failed (error %u)\n", mr);
+        xbox_HostLog("[APU] waveOutOpen failed (error %u)\n", mr);
         g_waveout.initialized = false;
         return;
     }
@@ -607,8 +513,8 @@ void mcpx_apu_monitor_init(MCPXAPUState *d, Error **errp)
     g_waveout.initialized = true;
     g_waveout.frames_written = 0;
 
-    fprintf(stderr, "[APU] waveOut audio output initialized (48kHz stereo 16-bit, %d buffers)\n",
-            WAVEOUT_NUM_BUFS);
+    xbox_HostLog("[APU] waveOut audio output initialized (48kHz stereo 16-bit, %d buffers)\n",
+                 WAVEOUT_NUM_BUFS);
 }
 
 void mcpx_apu_monitor_finalize(MCPXAPUState *d)
@@ -627,8 +533,8 @@ void mcpx_apu_monitor_finalize(MCPXAPUState *d)
     }
     waveOutClose(g_waveout.hwo);
     g_waveout.initialized = false;
-    fprintf(stderr, "[APU] waveOut audio output shut down (%d frames written)\n",
-            g_waveout.frames_written);
+    xbox_HostLog("[APU] waveOut audio output shut down (%d frames written)\n",
+                 g_waveout.frames_written);
 }
 
 /* ============================================================
@@ -761,8 +667,8 @@ static void hs_trap(bool trapped)
         if (dur > g_hs.trap_max_us)
             g_hs.trap_max_us = dur;
         if (dur > 20000)
-            apu_trace("[AUDIO-HOST] trap spell %.1f ms ending at wav=%llu\n",
-                    dur / 1000.0, (unsigned long long)g_hs.submitted);
+            xbox_HostLog("[AUDIO-HOST] trap spell %.1f ms ending at wav=%llu\n",
+                       dur / 1000.0, (unsigned long long)g_hs.submitted);
         g_hs.trap_start_us = 0;
     }
 }
@@ -807,7 +713,7 @@ static void hs_submit(int n, int ok, int q)
      * at, pauses included. */
     if (!g_hs.first_submit_us) {
         g_hs.first_submit_us = now;
-        apu_trace("[APU] first submit t=%.6f\n", now / 1e6);
+        xbox_HostLog("[APU] first submit t=%.6f\n", now / 1e6);
     }
     if (g_hs.acct.t0_us == 0) {
         apu_starve_rebase(&g_hs.acct, now, played);
@@ -831,27 +737,27 @@ static void hs_submit(int n, int ok, int q)
     if (lost) {
         g_hs.starves++;
         g_hs.starved_ms += lost / 48.0;
-        apu_trace("[AUDIO-HOST] starve wav=%llu ms=%.1f queued=%d gap_ms=%.1f trapped=%d\n",
-                (unsigned long long)g_hs.submitted, lost / 48.0, q, gap / 1000.0,
-                g_hs.trap_start_us != 0);
+        xbox_HostLog("[AUDIO-HOST] starve wav=%llu ms=%.1f queued=%d gap_ms=%.1f trapped=%d\n",
+                   (unsigned long long)g_hs.submitted, lost / 48.0, q, gap / 1000.0,
+                   g_hs.trap_start_us != 0);
     }
     g_hs.submitted += (uint64_t)n;
     if (!ok && g_hs.refused++ < 100)
-        apu_trace("[AUDIO-HOST] refused wav=%llu queued=%d\n",
-                (unsigned long long)g_hs.submitted, q);
+        xbox_HostLog("[AUDIO-HOST] refused wav=%llu queued=%d\n",
+                   (unsigned long long)g_hs.submitted, q);
 
     if (now >= g_hs.next_report_us) {
-        apu_trace("[AUDIO-HOST] wav=%llu played=%llu starves=%u starved_ms=%.1f pending_ms=%.1f"
-                " deficit=%lld refused=%u gap_max_ms=%.1f q_min=%d trap_spells=%u trap_long=%u"
-                " trap_max_ms=%.1f underruns=%u\n",
-                (unsigned long long)g_hs.submitted, (unsigned long long)played,
-                g_hs.starves, g_hs.starved_ms,
-                (g_hs.acct.deficit - g_hs.acct.ref) / 48.0, (long long)g_hs.acct.deficit,
-                g_hs.refused, g_hs.gap_max_us / 1000.0, g_hs.q_min,
-                g_hs.trap_spells, g_hs.trap_long, g_hs.trap_max_us / 1000.0,
-                xa2_underruns());
-        apu_trace("[APU] last submit t=%.6f samples=%llu\n", now / 1e6,
-                (unsigned long long)(g_hs.submitted - (uint64_t)n));
+        xbox_HostLog("[AUDIO-HOST] wav=%llu played=%llu starves=%u starved_ms=%.1f pending_ms=%.1f"
+                   " deficit=%lld refused=%u gap_max_ms=%.1f q_min=%d trap_spells=%u trap_long=%u"
+                   " trap_max_ms=%.1f underruns=%u\n",
+                   (unsigned long long)g_hs.submitted, (unsigned long long)played,
+                   g_hs.starves, g_hs.starved_ms,
+                   (g_hs.acct.deficit - g_hs.acct.ref) / 48.0, (long long)g_hs.acct.deficit,
+                   g_hs.refused, g_hs.gap_max_us / 1000.0, g_hs.q_min,
+                   g_hs.trap_spells, g_hs.trap_long, g_hs.trap_max_us / 1000.0,
+                   xa2_underruns());
+        xbox_HostLog("[APU] last submit t=%.6f samples=%llu\n", now / 1e6,
+                   (unsigned long long)(g_hs.submitted - (uint64_t)n));
         g_hs.gap_max_us = 0;
         g_hs.trap_max_us = 0;
         g_hs.q_min = q;
@@ -1017,8 +923,8 @@ static void pace_watch_stall(MCPXAPUState *d, int q, int high, int64_t now_us)
         d->pace_drain_us = now_us;
         if (d->pace_stalled) {
             d->pace_stalled = false;
-            fprintf(stderr, "[APU] audio device consuming again: the"
-                            " queue paces the APU\n");
+            xbox_HostLog("[APU] audio device consuming again: the"
+                         " queue paces the APU\n");
         }
     }
     d->pace_q_seen = q;
@@ -1028,10 +934,10 @@ static void pace_watch_stall(MCPXAPUState *d, int q, int high, int64_t now_us)
         d->pace_stalled = true;
         apu_stats_event(APU_ST_STALL, 0, 0);
         if (!shown++)
-            fprintf(stderr, "[APU] audio device stopped consuming (%d"
-                            " samples queued for %d ms): the host clock"
-                            " paces the APU and periods are dropped\n",
-                    q, PACE_STALL_US / 1000);
+            xbox_HostLog("[APU] audio device stopped consuming (%d"
+                         " samples queued for %d ms): the host clock"
+                         " paces the APU and periods are dropped\n",
+                         q, PACE_STALL_US / 1000);
     }
 }
 
@@ -1233,9 +1139,9 @@ static void apu_irq_stats_line(void)
     if (now < s_irq_next_ns)
         return;
     if (s_irq_next_ns)
-        apu_trace("[APU-IRQ] traps %u se_frames %u fe-trapped-frames %u underruns %u\n",
-                apu_irq_stats.traps, apu_irq_stats.se_frames,
-                apu_irq_stats.fe_trapped_frames, xa2_underruns());
+        xbox_HostLog("[APU-IRQ] traps %u se_frames %u fe-trapped-frames %u underruns %u\n",
+                   apu_irq_stats.traps, apu_irq_stats.se_frames,
+                   apu_irq_stats.fe_trapped_frames, xa2_underruns());
     s_irq_next_ns = now + 5000000000ull;
 }
 
@@ -1262,14 +1168,14 @@ static void apu_frame_gap_check(MCPXAPUState *d, ApuFrameGap *g, int64_t now_us)
         apu_stats_event(APU_ST_GAP, (int32_t)(now_us - g->from_us), 0);
     if (g->from_us && now_us - g->from_us > APU_GAP_WARN_US
             && shown < APU_GAP_WARN_MAX) {
-        fprintf(stderr, "[APU] no frame for %.1f ms from %.3f ms: %u passes,"
-                        " front end trapped %u, queue full"
-                        " %u (%d queued now), throttle slept %.1f ms%s\n",
-                (now_us - g->from_us) / 1000.0, g->from_us / 1000.0,
-                g->passes, g->trapped, d->pace_full_asks - g->full0,
-                xa2_is_active() ? xa2_queued_samples() : -1,
-                g->slept_us / 1000.0,
-                ++shown == APU_GAP_WARN_MAX ? " (no more shown)" : "");
+        xbox_HostLog("[APU] no frame for %.1f ms from %.3f ms: %u passes,"
+                     " front end trapped %u, queue full"
+                     " %u (%d queued now), throttle slept %.1f ms%s\n",
+                     (now_us - g->from_us) / 1000.0, g->from_us / 1000.0,
+                     g->passes, g->trapped, d->pace_full_asks - g->full0,
+                     xa2_is_active() ? xa2_queued_samples() : -1,
+                     g->slept_us / 1000.0,
+                     ++shown == APU_GAP_WARN_MAX ? " (no more shown)" : "");
     }
     g->from_us = now_us;
     g->slept_us = 0;
@@ -1318,8 +1224,8 @@ static void *mcpx_apu_frame_thread(void *arg)
      * gets the smallest timer leeway short of a real-time policy, which a
      * thread running guest ISRs could overrun. */
     if (pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) != 0)
-        fprintf(stderr, "[APU] frame thread: user-interactive QoS refused;"
-                        " pace waits may run late\n");
+        xbox_HostLog("[APU] frame thread: user-interactive QoS refused;"
+                     " pace waits may run late\n");
 #endif
     ApuFrameGap gap = { 0 };
     int64_t trap_from_us = 0;           /* a front-end trap spell, for apu_stats */
@@ -1429,7 +1335,7 @@ static void *mcpx_apu_frame_thread(void *arg)
         if (apu_stats_log_on()) {
             char line[512];
             if (apu_stats_log_line(line, sizeof(line), pass_us))
-                apu_trace("%s", line);
+                xbox_HostLog("%s", line);
         }
 
         /* Let the guest in once per frame.
@@ -1518,7 +1424,7 @@ MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr)
 {
     MCPXAPUState *d = (MCPXAPUState *)calloc(1, sizeof(MCPXAPUState));
     if (!d) {
-        fprintf(stderr, "[APU] Failed to allocate MCPXAPUState\n");
+        xbox_HostLog("[APU] Failed to allocate MCPXAPUState\n");
         return NULL;
     }
 
@@ -1529,7 +1435,6 @@ MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr)
      * against this one's empty ISTS. */
     InterlockedExchange(&s_irq_line, 0);
     apu_diag_reset();
-    apu_trace_start();
 
     /* RECOMP_APU_SOLO=<voice>: mute every other voice in the mix, for
      * telling which voice a sound (or a noise) comes from. */
@@ -1537,8 +1442,8 @@ MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr)
         const char *solo = getenv("RECOMP_APU_SOLO");
         if (solo && *solo) {
             g_dbg_voice_monitor = atoi(solo);
-            fprintf(stderr, "[APU] solo: only voice %d is mixed\n",
-                    g_dbg_voice_monitor);
+            xbox_HostLog("[APU] solo: only voice %d is mixed\n",
+                         g_dbg_voice_monitor);
         }
     }
 
@@ -1575,11 +1480,11 @@ MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr)
     mcpx_apu_wait_for_idle(d);
     qemu_mutex_unlock(&d->lock);
 
-    fprintf(stderr, "[APU] MCPX APU initialized (standalone)\n");
-    fprintf(stderr, "[APU]   RAM pointer: %p\n", (void *)ram_ptr);
-    fprintf(stderr, "[APU]   MMIO base: 0xFE800000 (512KB)\n");
-    fprintf(stderr, "[APU]   VP: %d max voices, %d samples/frame\n",
-            MCPX_HW_MAX_VOICES, NUM_SAMPLES_PER_FRAME);
+    xbox_HostLog("[APU] MCPX APU initialized (standalone)\n");
+    xbox_HostLog("[APU]   RAM pointer: %p\n", (void *)ram_ptr);
+    xbox_HostLog("[APU]   MMIO base: 0xFE800000 (512KB)\n");
+    xbox_HostLog("[APU]   VP: %d max voices, %d samples/frame\n",
+                 MCPX_HW_MAX_VOICES, NUM_SAMPLES_PER_FRAME);
     return d;
 }
 
@@ -1587,7 +1492,7 @@ void mcpx_apu_shutdown(MCPXAPUState *d)
 {
     if (!d) return;
 
-    fprintf(stderr, "[APU] Shutting down MCPX APU...\n");
+    xbox_HostLog("[APU] Shutting down MCPX APU...\n");
 
     qemu_mutex_lock(&d->lock);
     mcpx_apu_wait_for_idle(d);
@@ -1609,7 +1514,7 @@ void mcpx_apu_shutdown(MCPXAPUState *d)
     qemu_cond_destroy(&d->cond);
     qemu_mutex_destroy(&d->lock);
     free(d);
-    fprintf(stderr, "[APU] Shutdown complete\n");
+    xbox_HostLog("[APU] Shutdown complete\n");
 }
 
 /* ============================================================
@@ -1647,8 +1552,8 @@ void mcpx_apu_dispatch_mmio(MCPXAPUState *d, hwaddr addr, uint64_t val,
     } else if (is_write && addr >= 0x30000 && addr < 0x40000) {
         static int seen;                   /* DIAG: GP writes nothing models */
         if (seen++ < 16 || !(seen & (seen - 1)))
-            fprintf(stderr, "[APU-GP] ignored GP write #%d: +0x%X = 0x%llX (%u bytes)\n", seen,
-                    (unsigned)(addr - 0x30000), (unsigned long long)val, size);
+            xbox_HostLog("[APU-GP] ignored GP write #%d: +0x%X = 0x%llX (%u bytes)\n", seen,
+                         (unsigned)(addr - 0x30000), (unsigned long long)val, size);
     }
     /* The rest of the GP (0x30000) and EP (0x50000) regions is ignored */
 }
@@ -1692,14 +1597,14 @@ void mcpx_apu_mmio_write(MCPXAPUState *d, uint64_t addr, uint64_t val, unsigned 
 void mcpx_apu_play_test_tone(MCPXAPUState *d)
 {
     if (!d) {
-        fprintf(stderr, "[APU-TEST] No APU state\n");
+        xbox_HostLog("[APU-TEST] No APU state\n");
         return;
     }
 
     if (g_test_tone.active) {
         /* Toggle off */
         g_test_tone.active = false;
-        fprintf(stderr, "[APU-TEST] Test tone OFF\n");
+        xbox_HostLog("[APU-TEST] Test tone OFF\n");
         return;
     }
 
@@ -1720,8 +1625,8 @@ void mcpx_apu_play_test_tone(MCPXAPUState *d)
     mcpx_apu_resume(d);
     qemu_mutex_unlock(&d->lock);
 
-    fprintf(stderr, "[APU-TEST] Test tone ON - 440Hz sine, amplitude=%d\n",
-            g_test_tone.amplitude);
+    xbox_HostLog("[APU-TEST] Test tone ON - 440Hz sine, amplitude=%d\n",
+                 g_test_tone.amplitude);
 }
 
 /* ============================================================
@@ -1820,8 +1725,8 @@ void apu_mixer_play(int slot, int looping)
 
     static int play_log_count = 0;
     if (play_log_count < 20) {
-        fprintf(stderr, "[APU-MIX] Play voice %d: %u bytes, %u ch, %u Hz, vol=%.2f, loop=%d\n",
-                slot, v->pcm_bytes, v->num_channels, v->sample_rate, v->volume, looping);
+        xbox_HostLog("[APU-MIX] Play voice %d: %u bytes, %u ch, %u Hz, vol=%.2f, loop=%d\n",
+                     slot, v->pcm_bytes, v->num_channels, v->sample_rate, v->volume, looping);
         play_log_count++;
     }
     LeaveCriticalSection(&g_mixer_cs);

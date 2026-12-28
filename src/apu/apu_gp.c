@@ -20,6 +20,8 @@
  *   format 2 the top 24.
  */
 #include "apu_gp.h"
+#include "platform/bringup.h"
+#include "platform/host_log.h"
 #include "apu_mixcap.h"
 #include "apu_regs.h"
 #include "apu_shim.h"
@@ -70,14 +72,14 @@ void xbox_AudioEffectsSet(int on)
     if (on == !qatomic_read(&s_bypass))
         return;
     qatomic_set(&s_bypass, !on);
-    fprintf(stderr, "[APU-GP] effects %s (A/B switch)\n", on ? "heard" : "bypassed");
+    xbox_HostLog("[APU-GP] effects %s (A/B switch)\n", on ? "heard" : "bypassed");
 }
 
 void apu_gp_register(const apu_gp_chain *chains, int count)
 {
     s_chains = chains;
     s_chain_count = count;
-    fprintf(stderr, "[APU-GP] effects runtime: %d translated chain(s)\n", count);
+    xbox_HostLog("[APU-GP] effects runtime: %d translated chain(s)\n", count);
 }
 
 const dsp_t *apu_gp_state(void) { return &s_gp; }
@@ -90,9 +92,9 @@ void apu_gp_reset(void)
      * play its last frame over and over, a buzz. Logged to find it. */
     s_sends_stale = s_sends_out;
     if (s_cur)
-        fprintf(stderr, "[APU-GP] GP reset: chain %s unloaded%s\n", s_cur->name,
-                s_sends_stale ? "; scratch $B000 keeps its last frame, replayed by the voices"
-                                " that loop it until the GP runs again" : "");
+        xbox_HostLog("[APU-GP] GP reset: chain %s unloaded%s\n", s_cur->name,
+                     s_sends_stale ? "; scratch $B000 keeps its last frame, replayed by the voices"
+                     " that loop it until the GP runs again" : "");
     memset(&s_gp, 0, sizeof s_gp);
     for (i = 0; i < 8; i++)
         s_gp.m[i] = M24;                   /* linear addressing */
@@ -139,13 +141,13 @@ static void load_code(MCPXAPUState *d, uint32_t n)
     int i;
 
     if (!n || n > GP_P_WORDS - 0x171) {
-        fprintf(stderr, "[APU-GP] effects code of %u words: not loaded\n", n);
+        xbox_HostLog("[APU-GP] effects code of %u words: not loaded\n", n);
         s_cur = NULL;
         return;
     }
     for (i = 0; i < (int)n; i++)
         if (!scratch_word(d, GP_CODE + 4 * i, &words[i])) {
-            fprintf(stderr, "[APU-GP] effects code: scratch 0x%X unmapped\n", GP_CODE + 4 * i);
+            xbox_HostLog("[APU-GP] effects code: scratch 0x%X unmapped\n", GP_CODE + 4 * i);
             s_cur = NULL;
             return;
         }
@@ -167,12 +169,12 @@ static void load_code(MCPXAPUState *d, uint32_t n)
         if (s_chains[i].words == n && s_chains[i].hash == h)
             s_cur = &s_chains[i];
     if (s_cur)
-        fprintf(stderr, "[APU-GP] effects code %u words, hash %016llX: chain %s\n",
-                n, (unsigned long long)h, s_cur->name);
+        xbox_HostLog("[APU-GP] effects code %u words, hash %016llX: chain %s\n",
+                     n, (unsigned long long)h, s_cur->name);
     else if (h != s_logged_hash)
-        fprintf(stderr, "[APU-GP] effects code %u words, hash %016llX: no translated"
-                        " chain, every mixbin mixed down without effects\n", n,
-                (unsigned long long)h);
+        xbox_HostLog("[APU-GP] effects code %u words, hash %016llX: no translated"
+                     " chain, every mixbin mixed down without effects\n", n,
+                     (unsigned long long)h);
     s_logged_hash = h;
 }
 
@@ -183,12 +185,12 @@ static void load_state(MCPXAPUState *d, uint32_t src, uint32_t dest, uint32_t n)
 
     /* The program's DMA reaches X up to $17FF. */
     if (dest + n > 0x1800) {
-        fprintf(stderr, "[APU-GP] effects state X:$%X + %u words: not loaded\n", dest, n);
+        xbox_HostLog("[APU-GP] effects state X:$%X + %u words: not loaded\n", dest, n);
         return;
     }
     for (i = 0; i < n; i++) {
         if (!scratch_word(d, src + 4 * i, &v)) {
-            fprintf(stderr, "[APU-GP] effects state: scratch 0x%X unmapped\n", src + 4 * i);
+            xbox_HostLog("[APU-GP] effects state: scratch 0x%X unmapped\n", src + 4 * i);
             return;
         }
         s_gp.x[gp_mixbuf(dest + i)] = words[i] = v;
@@ -322,9 +324,9 @@ static void dump_memory(const uint32_t blk[6])
          * XR_WATCH on the code that fills them. */
         extern ptrdiff_t g_xbox_mem_offset;
         uint8_t *src = apu_gp_scratch(&s_gp, blk[2]);
-        fprintf(stderr, "[APU-GP] command %u: offset %u, code %u words, state %u words from 0x%X"
-                " (guest %08llX) -> %s\n", blk[4], blk[0], blk[1], blk[3], blk[2],
-                src ? (unsigned long long)((uintptr_t)src - (uintptr_t)g_xbox_mem_offset) : 0ull, path);
+        xbox_HostLog("[APU-GP] command %u: offset %u, code %u words, state %u words from 0x%X"
+                     " (guest %08llX) -> %s\n", blk[4], blk[0], blk[1], blk[3], blk[2],
+                     src ? (unsigned long long)((uintptr_t)src - (uintptr_t)g_xbox_mem_offset) : 0ull, path);
     }
     if (n++ == 0)
         make_dir(dir);              /* its parent must exist */
@@ -333,7 +335,7 @@ static void dump_memory(const uint32_t blk[6])
         fwrite(s_gp.y, sizeof s_gp.y, 1, f);
         fclose(f);
     } else {
-        fprintf(stderr, "[APU-GP] cannot write %s\n", path);
+        xbox_HostLog("[APU-GP] cannot write %s\n", path);
     }
 }
 
@@ -361,8 +363,8 @@ static void cpu_window_update(void)
                  && (uintptr_t)mi.BaseAddress + mi.RegionSize
                     >= (uintptr_t)(w + GP_X_CPU_WORDS + YSIZE);
         if (!mapped)
-            fprintf(stderr, "[APU-GP] GP memory window at 0x%08X not mapped: CPU reads of it"
-                            " stay 0\n", GP_CPU_WINDOW);
+            xbox_HostLog("[APU-GP] GP memory window at 0x%08X not mapped: CPU reads of it"
+                         " stay 0\n", GP_CPU_WINDOW);
     }
     if (!mapped)
         return;
@@ -386,7 +388,7 @@ void apu_gp_command(MCPXAPUState *d)
     if (blk[4] & 2)
         load_state(d, blk[2], GP_STATE_AT + blk[0], blk[3]);
     if (blk[4] & ~3u)
-        fprintf(stderr, "[APU-GP] command 0x%X: bits above 1 ignored\n", blk[4]);
+        xbox_HostLog("[APU-GP] command 0x%X: bits above 1 ignored\n", blk[4]);
     cpu_window_update();
     dump_memory(blk);
 }
@@ -406,8 +408,8 @@ static float to_float(uint32_t w)
     return (float)sx24(w) / 8388608.0f;
 }
 
-/* Its cost, and how often the APU asked for a frame: one line every 10 s
- * of host time. */
+/* Its cost, and how often the APU asked for a frame: two lines every 10 s
+ * of host time under RECOMP_BRINGUP. */
 static struct {
     LARGE_INTEGER freq, since;
     int64_t calls, frames, sum, worst;
@@ -432,23 +434,25 @@ static void cost_report(LARGE_INTEGER now)
     }
     if (now.QuadPart - s_cost.since.QuadPart < 10 * s_cost.freq.QuadPart)
         return;
-    if (s_cost.frames)
-        fprintf(stderr, "[APU-GP] %lld frames, %lld with the chain %s: mean %.1f us, worst %.1f us"
-                        " (%.2f%% of their audio time)\n", (long long)s_cost.calls,
-                (long long)s_cost.frames, s_cur ? s_cur->name : "(unloaded)",
-                1e6 * s_cost.sum / s_cost.frames / s_cost.freq.QuadPart,
-                1e6 * s_cost.worst / s_cost.freq.QuadPart,
-                100.0 * s_cost.sum / s_cost.freq.QuadPart / (s_cost.frames * 32 / 48000.0));
+    if (!xbox_BringupMs())
+        ;
+    else if (s_cost.frames)
+        xbox_HostLog("[APU-GP] %lld frames, %lld with the chain %s: mean %.1f us, worst %.1f us"
+                     " (%.2f%% of their audio time)\n", (long long)s_cost.calls,
+                     (long long)s_cost.frames, s_cur ? s_cur->name : "(unloaded)",
+                     1e6 * s_cost.sum / s_cost.frames / s_cost.freq.QuadPart,
+                     1e6 * s_cost.worst / s_cost.freq.QuadPart,
+                     100.0 * s_cost.sum / s_cost.freq.QuadPart / (s_cost.frames * 32 / 48000.0));
     else
-        fprintf(stderr, "[APU-GP] %lld frames, none with a chain\n", (long long)s_cost.calls);
-    if (s_cost.frames)
-        fprintf(stderr, "[APU-GP] levels: dry (bins 0-5) %.1f dB, sends (6-31) %.1f dB;"
-                        " out (0-5) %.1f dB, the effects' change to 0-5 %.1f dB (%+.1f dB on the dry)"
-                        "%s\n", level_db(s_cost.dry, s_cost.frames),
-                level_db(s_cost.sends, s_cost.frames), level_db(s_cost.out, s_cost.frames),
-                level_db(s_cost.added, s_cost.frames),
-                level_db(s_cost.added, s_cost.frames) - level_db(s_cost.dry, s_cost.frames),
-                qatomic_read(&s_bypass) ? ", bypassed now" : "");
+        xbox_HostLog("[APU-GP] %lld frames, none with a chain\n", (long long)s_cost.calls);
+    if (xbox_BringupMs() && s_cost.frames)
+        xbox_HostLog("[APU-GP] levels: dry (bins 0-5) %.1f dB, sends (6-31) %.1f dB;"
+                     " out (0-5) %.1f dB, the effects' change to 0-5 %.1f dB (%+.1f dB on the dry)"
+                     "%s\n", level_db(s_cost.dry, s_cost.frames),
+                     level_db(s_cost.sends, s_cost.frames), level_db(s_cost.out, s_cost.frames),
+                     level_db(s_cost.added, s_cost.frames),
+                     level_db(s_cost.added, s_cost.frames) - level_db(s_cost.dry, s_cost.frames),
+                     qatomic_read(&s_bypass) ? ", bypassed now" : "");
     s_cost.calls = s_cost.frames = s_cost.sum = s_cost.worst = 0;
     s_cost.dry = s_cost.sends = s_cost.out = s_cost.added = 0.0;
     s_cost.since = now;
@@ -492,7 +496,7 @@ int apu_gp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRA
     s_cost.calls++;
     if (s_sends_stale) {
         s_sends_stale = 0;
-        fprintf(stderr, "[APU-GP] GP running again: scratch $B000 rewritten\n");
+        xbox_HostLog("[APU-GP] GP running again: scratch $B000 rewritten\n");
     }
     if (!s_cur) {
         sends_copy(d, NULL);
@@ -534,12 +538,12 @@ int apu_gp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRA
     cost_report(t1);
     if (s_gp.err) {
         if (s_gp.err == 44)
-            fprintf(stderr, "[APU-GP] chain %s ran past its instruction budget, looping at"
-                            " P:$%X: no effects until the next code load\n",
-                    s_cur->name, 0x171 + s_gp.at);
+            xbox_HostLog("[APU-GP] chain %s ran past its instruction budget, looping at"
+                         " P:$%X: no effects until the next code load\n",
+                         s_cur->name, 0x171 + s_gp.at);
         else
-            fprintf(stderr, "[APU-GP] chain %s stopped with error %d: no effects"
-                            " until the next code load\n", s_cur->name, s_gp.err);
+            xbox_HostLog("[APU-GP] chain %s stopped with error %d: no effects"
+                         " until the next code load\n", s_cur->name, s_gp.err);
         s_cur = NULL;
         sends_copy(d, NULL);
         return 0;
@@ -567,14 +571,14 @@ int apu_gp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRA
 uint32_t apu_gp_y_read(uint32_t off)
 {
     if (!s_y_logged++)
-        fprintf(stderr, "[APU-GP] CPU reads GP Y memory (first: +0x%X)\n", off);
+        xbox_HostLog("[APU-GP] CPU reads GP Y memory (first: +0x%X)\n", off);
     return off / 4 < YSIZE ? s_gp.y[off / 4] : 0;
 }
 
 void apu_gp_y_write(uint32_t off, uint32_t val)
 {
     if (!s_y_logged++)
-        fprintf(stderr, "[APU-GP] CPU writes GP Y memory (first: +0x%X)\n", off);
+        xbox_HostLog("[APU-GP] CPU writes GP Y memory (first: +0x%X)\n", off);
     if (off / 4 < YSIZE)
         s_gp.y[off / 4] = val & M24;
 }

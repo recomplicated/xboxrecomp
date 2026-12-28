@@ -1,4 +1,5 @@
 #include "guest_vmem.h"
+#include "platform/host_log.h"
 #include "xbox_memory_layout.h"
 #include <stddef.h>
 #include <stdio.h>
@@ -83,13 +84,13 @@ int guest_vmem_init(ptrdiff_t offset, uint64_t lo, size_t held)
     } else {
         bytes = host_free_run((uintptr_t)host, GUEST_VMEM_TOP - s_lo) & ~(size_t)0xFFFF;
         if (!bytes) {
-            fprintf(stderr, "  Extended VMA: host memory at %p is taken; the tracker stays off\n",
-                    host);
+            xbox_HostLog("  Extended VMA: host memory at %p is taken; the tracker stays off\n",
+                         host);
             return 0;
         }
         if (!VirtualAlloc(host, bytes, MEM_RESERVE, PAGE_NOACCESS)) {
-            fprintf(stderr, "  Extended VMA: could not reserve host memory at %p (error %lu);"
-                            " the tracker stays off\n", host, GetLastError());
+            xbox_HostLog("  Extended VMA: could not reserve host memory at %p (error %lu);"
+                         " the tracker stays off\n", host, GetLastError());
             return 0;
         }
     }
@@ -97,12 +98,12 @@ int guest_vmem_init(ptrdiff_t offset, uint64_t lo, size_t held)
     s_pages = calloc(bytes / VMEM_PAGE, sizeof s_pages[0]);
     if (!s_pages) {
         VirtualFree(host, 0, MEM_RELEASE);
-        fprintf(stderr, "  Extended VMA: out of memory for the page table\n");
+        xbox_HostLog("  Extended VMA: out of memory for the page table\n");
         return 0;
     }
-    fprintf(stderr, "  Extended VMA: reserved %u MB at %p, guest 0x%08X..0x%08X%s\n",
-            (unsigned)(bytes / (1024 * 1024)), host, s_lo, s_top,
-            s_top < GUEST_VMEM_TOP ? " (the host has something above that)" : "");
+    xbox_HostLog("  Extended VMA: reserved %u MB at %p, guest 0x%08X..0x%08X%s\n",
+                 (unsigned)(bytes / (1024 * 1024)), host, s_lo, s_top,
+                 s_top < GUEST_VMEM_TOP ? " (the host has something above that)" : "");
     return 1;
 }
 
@@ -121,8 +122,8 @@ static int extvma_commit(uint32_t start, uint32_t end)
     void *host = (void *)((uintptr_t)start + (uintptr_t)s_offset);
 
     if (!VirtualAlloc(host, (SIZE_T)(end - start), MEM_COMMIT, PAGE_READWRITE)) {
-        fprintf(stderr, "guest_vmem: failed to commit %p (%u bytes, error %lu)\n",
-                host, end - start, GetLastError());
+        xbox_HostLog("guest_vmem: failed to commit %p (%u bytes, error %lu)\n",
+                     host, end - start, GetLastError());
         return 0;
     }
     return 1;

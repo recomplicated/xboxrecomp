@@ -46,6 +46,7 @@
 #include <time.h>
 
 #include "host_window.h"
+#include "platform/host_log.h"
 #include "keyboard_sdl.h"     /* src/input: keys into the pad stand-in */
 #include "xinput_xbox.h"
 
@@ -323,8 +324,8 @@ int xbox_HostWindowMain(int (*guest_main)(void))
 
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
     if (SDL_Init(FBWIN_SDL_SUBSYSTEMS) != 0) {
-        fprintf(stderr, "  [FBWIN] SDL video unavailable (%s); running headless\n",
-                SDL_GetError());
+        xbox_HostLog("  [FBWIN] SDL video unavailable (%s); running headless\n",
+                     SDL_GetError());
         return guest_main();
     }
     /* The same fullscreen environment setting as the Windows presenter: off or on. */
@@ -340,8 +341,8 @@ int xbox_HostWindowMain(int (*guest_main)(void))
                                    vsync ? SDL_RENDERER_PRESENTVSYNC : 0)
               : NULL;
     if (!ren) {
-        fprintf(stderr, "  [FBWIN] SDL window/renderer failed (%s); running headless\n",
-                SDL_GetError());
+        xbox_HostLog("  [FBWIN] SDL window/renderer failed (%s); running headless\n",
+                     SDL_GetError());
         if (win)
             SDL_DestroyWindow(win);
         SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
@@ -351,14 +352,14 @@ int xbox_HostWindowMain(int (*guest_main)(void))
     {
         SDL_RendererInfo ri;
         if (SDL_GetRendererInfo(ren, &ri) == 0)
-            fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u, SDL %s renderer,"
-                    " vsync %s); guest runs on a pthread\n",
-                    FB_W, FB_H, ri.name, vsync ? "on" : "off");
+            xbox_HostLog("  [FBWIN] framebuffer window open (%ux%u, SDL %s renderer,"
+                         " vsync %s); guest runs on a pthread\n",
+                         FB_W, FB_H, ri.name, vsync ? "on" : "off");
     }
 
     s_guest_done_event = SDL_RegisterEvents(2);
     if (s_guest_done_event == (Uint32)-1) {
-        fprintf(stderr, "  [FBWIN] SDL_RegisterEvents failed; running headless\n");
+        xbox_HostLog("  [FBWIN] SDL_RegisterEvents failed; running headless\n");
         SDL_DestroyRenderer(ren);
         SDL_DestroyWindow(win);
         SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
@@ -372,7 +373,7 @@ int xbox_HostWindowMain(int (*guest_main)(void))
     xbox_InputSdlInit();
     s_running = 1;
     if (!start_guest()) {
-        fprintf(stderr, "  [FBWIN] cannot start the guest thread; running headless\n");
+        xbox_HostLog("  [FBWIN] cannot start the guest thread; running headless\n");
         s_running = 0;
         xbox_InputSetMainPump(0);
         SDL_DestroyRenderer(ren);
@@ -470,9 +471,8 @@ int xbox_HostWindowMain(int (*guest_main)(void))
     __atomic_store_n(&s_running, 0, __ATOMIC_SEQ_CST);
     while (__atomic_load_n(&s_in_present, __ATOMIC_SEQ_CST))
         sched_yield();
-    fprintf(stderr, "  [FBWIN] %s\n", quit ? "window closed" : "guest returned");
+    xbox_HostLog("  [FBWIN] %s\n", quit ? "window closed" : "guest returned");
     fflush(stdout);
-    fflush(stderr);
 
     /* Window and renderer go first, on this thread as AppKit wants. SDL_Quit
      * is only safe once nothing else uses SDL: the USB and guest threads read

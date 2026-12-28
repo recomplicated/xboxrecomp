@@ -1,6 +1,7 @@
 /* Audio smoke test (apu_stats.h). Self-contained, so a test can compile it
  * alone. */
 #include "apu_stats.h"
+#include "platform/host_log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -818,9 +819,9 @@ static void st_save_mark(void)
     snprintf(s_mark_file, sizeof(s_mark_file), "%s/%s.wav", base, name);
     AN_UNLOCK();
     if (saved)
-        fprintf(stderr, "[AUDIO] mark saved: %s/%s.wav and .txt\n", base, name);
+        xbox_HostLog("[AUDIO] mark saved: %s/%s.wav and .txt\n", base, name);
     else
-        fprintf(stderr, "[AUDIO] mark not saved: cannot write %s/%s.wav\n", base, name);
+        xbox_HostLog("[AUDIO] mark not saved: cannot write %s/%s.wav\n", base, name);
 }
 
 int xbox_AudioMarkFile(char *buf, int size)

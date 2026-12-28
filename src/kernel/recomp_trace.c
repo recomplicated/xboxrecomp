@@ -17,6 +17,7 @@
 #include <stddef.h>
 
 #include "xbox_memory_layout.h"
+#include "platform/host_log.h"
 
 extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp;
 extern RECOMP_TLS uint32_t g_ebx, g_esi, g_edi;
@@ -67,8 +68,8 @@ static void prof_report(void)
 
     if (!g_prof_used)
         return;
-    fprintf(stderr, "\n[PROFILE] %d functions entered%s, hottest first:\n",
-            g_prof_used, g_prof_full ? " (table full, some dropped)" : "");
+    xbox_HostLog("\n[PROFILE] %d functions entered%s, hottest first:\n",
+                 g_prof_used, g_prof_full ? " (table full, some dropped)" : "");
     for (shown = 0; shown < 40; shown++) {
         int best = -1;
         for (i = 0; i < PROF_SLOTS; i++) {
@@ -85,11 +86,10 @@ static void prof_report(void)
         if (best < 0)
             break;
         taken[ntaken++] = best;
-        fprintf(stderr, "  %14llu  %s (0x%08X)\n",
-                g_prof[best].hits, g_prof_name[best] ? g_prof_name[best] : "?",
-                g_prof[best].va);
+        xbox_HostLog("  %14llu  %s (0x%08X)\n",
+                     g_prof[best].hits, g_prof_name[best] ? g_prof_name[best] : "?",
+                     g_prof[best].va);
     }
-    fflush(stderr);
 }
 
 /* RECOMP_TRACE_PROFILE=1 profiles; a larger number is also how often to
@@ -151,11 +151,11 @@ void recomp_trace_enter(const char *name, uint32_t va)
      * [esp], and it names the call site, which is the thing a trace of "who
      * reached this" actually needs. Reading a guest stack dump for it works
      * only when the frames above are still live. */
-    fprintf(stderr, "[TRACE] -> %s (0x%08X)  from=%08X esp=%08X eax=%08X "
-            "ecx=%08X esi=%08X edi=%08X ebx=%08X\n",
-            name, va,
-            *(const uint32_t *)((uintptr_t)g_esp + xbox_GetMemoryOffset()),
-            g_esp, g_eax, g_ecx, g_esi, g_edi, g_ebx);
+    xbox_HostLog("[TRACE] -> %s (0x%08X)  from=%08X esp=%08X eax=%08X "
+                 "ecx=%08X esi=%08X edi=%08X ebx=%08X\n",
+                 name, va,
+                 *(const uint32_t *)((uintptr_t)g_esp + xbox_GetMemoryOffset()),
+                 g_esp, g_eax, g_ecx, g_esi, g_edi, g_ebx);
 
     /* The stack arguments too, when asked. Registers alone do not say which
      * argument arrived null, and for a function with a long argument list,
@@ -167,11 +167,11 @@ void recomp_trace_enter(const char *name, uint32_t va)
 
         if (n <= 0 || n > 32)
             n = 8;
-        fprintf(stderr, "         args:");
+        xbox_HostLog("         args:");
         for (i = 1; i <= n; i++)
-            fprintf(stderr, " %d=%08X", i,
-                    *(const uint32_t *)(mem + g_esp + i * 4));
-        fprintf(stderr, "\n");
+            xbox_HostLog(" %d=%08X", i,
+                         *(const uint32_t *)(mem + g_esp + i * 4));
+        xbox_HostLog("\n");
         /* And the object eax points at. A matrix of NaNs says the maths went
          * wrong; whether its inputs were already zero says whether the maths
          * is at fault or the data behind it was never built. */
@@ -184,22 +184,21 @@ void recomp_trace_enter(const char *name, uint32_t va)
                 int k;
                 if (a < 0x00010000u || !xbox_GuestMapped(a, 48))
                     continue;
-                fprintf(stderr, "         arg%d -> [%08X]:", i, a);
+                xbox_HostLog("         arg%d -> [%08X]:", i, a);
                 for (k = 0; k < 12; k++)
-                    fprintf(stderr, " %08X",
-                            *(const uint32_t *)(mem + a + k * 4));
-                fprintf(stderr, "\n");
+                    xbox_HostLog(" %08X",
+                                 *(const uint32_t *)(mem + a + k * 4));
+                xbox_HostLog("\n");
             }
         }
         if (g_eax > 0x00010000u && xbox_GuestMapped(g_eax, 96)) {
-            fprintf(stderr, "         [eax=%08X]:", g_eax);
+            xbox_HostLog("         [eax=%08X]:", g_eax);
             for (i = 0; i < 24; i++)
-                fprintf(stderr, " %08X",
-                        *(const uint32_t *)(mem + g_eax + i * 4));
-            fprintf(stderr, "\n");
+                xbox_HostLog(" %08X",
+                             *(const uint32_t *)(mem + g_eax + i * 4));
+            xbox_HostLog("\n");
         }
     }
-    fflush(stderr);
 }
 
 /* Entry values answer "what was it called with"; only exit values answer "what
@@ -209,10 +208,9 @@ void recomp_trace_exit(const char *name, uint32_t va)
 {
     if (prof_enabled()) return;     /* entries alone carry the count */
     if (!trace_budget()) return;
-    fprintf(stderr, "[TRACE] <- %s (0x%08X)  esp=%08X eax=%08X ecx=%08X "
-            "esi=%08X edi=%08X ebx=%08X\n",
-            name, va, g_esp, g_eax, g_ecx, g_esi, g_edi, g_ebx);
-    fflush(stderr);
+    xbox_HostLog("[TRACE] <- %s (0x%08X)  esp=%08X eax=%08X ecx=%08X "
+                 "esi=%08X edi=%08X ebx=%08X\n",
+                 name, va, g_esp, g_eax, g_ecx, g_esi, g_edi, g_ebx);
 }
 
 /* esp at a specific point inside a traced function. The epilogue's
@@ -222,9 +220,8 @@ void recomp_trace_esp(const char *name, const char *tag)
 {
     if (prof_enabled()) return;
     if (!trace_budget()) return;
-    fprintf(stderr, "[ESP] %s @%s  esp=%08X esi=%08X edi=%08X\n",
-            name, tag, g_esp, g_esi, g_edi);
-    fflush(stderr);
+    xbox_HostLog("[ESP] %s @%s  esp=%08X esi=%08X edi=%08X\n",
+                 name, tag, g_esp, g_esi, g_edi);
 }
 
 /* ---------------------------------------------------------------------------
@@ -250,9 +247,8 @@ void recomp_debug_service(uint32_t service, uint32_t arg_va)
     uint32_t buffer_va;
 
     if (service != 1) {
-        fprintf(stderr, "[GUEST] DebugService %u (arg 0x%08X), ignored\n",
-                (unsigned)service, arg_va);
-        fflush(stderr);
+        xbox_HostLog("[GUEST] DebugService %u (arg 0x%08X), ignored\n",
+                     (unsigned)service, arg_va);
         return;
     }
 
@@ -264,8 +260,7 @@ void recomp_debug_service(uint32_t service, uint32_t arg_va)
     if (!buffer_va || !length)
         return;
 
-    fprintf(stderr, "[GUEST] %.*s", (int)length, (const char *)(mem + buffer_va));
+    xbox_HostLog("[GUEST] %.*s", (int)length, (const char *)(mem + buffer_va));
     if (length && ((const char *)(mem + buffer_va))[length - 1] != '\n')
         fputc('\n', stderr);
-    fflush(stderr);
 }

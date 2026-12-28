@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "apu_xaudio2.h"
+#include "platform/host_log.h"
 #include "apu_stats.h"
 
 #if !defined(_WIN32)
@@ -95,7 +96,7 @@ int xa2_init(void)
 
     if (!SDL_WasInit(SDL_INIT_AUDIO)) {
         if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
-            fprintf(stderr, "[SDL2] audio init failed: %s\n", SDL_GetError());
+            xbox_HostLog("[SDL2] audio init failed: %s\n", SDL_GetError());
             return 0;
         }
         g_audio_opened = 1;
@@ -112,13 +113,13 @@ int xa2_init(void)
      * queue takes, and SDL converts for the device if it has to. */
     g_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
     if (g_dev == 0) {
-        fprintf(stderr, "[SDL2] SDL_OpenAudioDevice failed: %s\n", SDL_GetError());
+        xbox_HostLog("[SDL2] SDL_OpenAudioDevice failed: %s\n", SDL_GetError());
         if (g_audio_opened) { SDL_QuitSubSystem(SDL_INIT_AUDIO); g_audio_opened = 0; }
         return 0;
     }
     if (have.samples > 0 && have.samples != g_buf_samples) {
-        fprintf(stderr, "[SDL2] device buffer is %d samples (asked %d)\n",
-                have.samples, g_buf_samples);
+        xbox_HostLog("[SDL2] device buffer is %d samples (asked %d)\n",
+                     have.samples, g_buf_samples);
         g_buf_samples = have.samples;
         /* The queue marks and the pacer's stall window assume buffers no
          * larger than the env limit. A driver that grants more is still
@@ -138,10 +139,10 @@ int xa2_init(void)
     g_initialized = 1;
 
     driver = SDL_GetCurrentAudioDriver();
-    fprintf(stderr, "[SDL2] audio initialized: driver %s (%d Hz stereo 16-bit, %d x %d-sample buffers, %.1f ms queued max)%s\n",
-            driver ? driver : "?", SDLA_SAMPLE_RATE, g_num_bufs, g_buf_samples,
-            1000.0 * g_num_bufs * g_buf_samples / SDLA_SAMPLE_RATE,
-            driver && !strcmp(driver, "dummy") ? " [silent: no device output]" : "");
+    xbox_HostLog("[SDL2] audio initialized: driver %s (%d Hz stereo 16-bit, %d x %d-sample buffers, %.1f ms queued max)%s\n",
+                 driver ? driver : "?", SDLA_SAMPLE_RATE, g_num_bufs, g_buf_samples,
+                 1000.0 * g_num_bufs * g_buf_samples / SDLA_SAMPLE_RATE,
+                 driver && !strcmp(driver, "dummy") ? " [silent: no device output]" : "");
     return 1;
 }
 
@@ -158,8 +159,8 @@ void xa2_shutdown(void)
         g_audio_opened = 0;
     }
     if (g_initialized)
-        fprintf(stderr, "[SDL2] shut down (%d periods written, %u underruns)\n",
-                g_frames_written, g_underruns);
+        xbox_HostLog("[SDL2] shut down (%d periods written, %u underruns)\n",
+                     g_frames_written, g_underruns);
     g_initialized = 0;
 }
 
@@ -192,7 +193,7 @@ int xa2_submit_samples(const float *in, int num_samples)
         samples[i] = apu_out_pcm16(in[i]);
     if (SDL_QueueAudio(g_dev, samples,
                        (Uint32)num_samples * SDLA_CHANNELS * sizeof(int16_t)) != 0) {
-        fprintf(stderr, "[SDL2] SDL_QueueAudio failed: %s\n", SDL_GetError());
+        xbox_HostLog("[SDL2] SDL_QueueAudio failed: %s\n", SDL_GetError());
         return 0;
     }
     g_frames_written++;
@@ -243,7 +244,7 @@ int xa2_queued_samples(void)
             apu_stats_event(APU_ST_UNDERRUN, 0, 0);
             if (now - g_underrun_logged_ms >= 1000) {
                 g_underrun_logged_ms = now;
-                fprintf(stderr, "[SDL2] underrun x%u\n", g_underruns);
+                xbox_HostLog("[SDL2] underrun x%u\n", g_underruns);
             }
         }
     } else {

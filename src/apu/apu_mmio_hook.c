@@ -9,6 +9,7 @@
  */
 
 #include "apu.h"
+#include "platform/host_log.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -55,8 +56,8 @@ static void apu_mmio_note(const char *what, uint32_t off, uint64_t v)
 {
     static volatile LONG n;
     if (apu_trace_regs_on() && InterlockedIncrement(&n) <= 400)
-        apu_trace("  [APUMMIO] %s 0x%05X = %08llX\n", what, off,
-                  (unsigned long long)v);
+        xbox_HostLog("  [APUMMIO] %s 0x%05X = %08llX\n", what, off,
+                     (unsigned long long)v);
 }
 
 /* The model's registers are 32-bit and its read/write ignore the size, so an
@@ -102,9 +103,8 @@ static bool apu_decode_and_handle(PCONTEXT ctx, uint32_t mmio_offset, int is_wri
     /* Unrecognized */
     g_apu_mmio_decode_fail++;
     if (g_apu_mmio_decode_fail <= 20) {
-        fprintf(stderr, "[APU] MMIO decode fail at RIP=%p offset=0x%X: %02X %02X %02X %02X %02X %02X\n",
-                (void*)ctx->Rip, mmio_offset, ip[0], ip[1], ip[2], ip[3], ip[4], ip[5]);
-        fflush(stderr);
+        xbox_HostLog("[APU] MMIO decode fail at RIP=%p offset=0x%X: %02X %02X %02X %02X %02X %02X\n",
+                     (void*)ctx->Rip, mmio_offset, ip[0], ip[1], ip[2], ip[3], ip[4], ip[5]);
     }
     return false;
 }
@@ -185,9 +185,9 @@ bool apu_hook_handle_mmio_posix(void *ucv, uintptr_t fault_addr,
      * about to die of this fault anyway, and the line is what says why;
      * capped at 20, as on Windows. */
     if (g_apu_mmio_decode_fail <= 20)
-        fprintf(stderr, "[APU] MMIO decode fail at PC=%p insn=%08X offset=0x%X\n",
-                (void *)(uintptr_t)MMIO_CTX_PC(uc),
-                *(const uint32_t *)(uintptr_t)MMIO_CTX_PC(uc), off);
+        xbox_HostLog("[APU] MMIO decode fail at PC=%p insn=%08X offset=0x%X\n",
+                     (void *)(uintptr_t)MMIO_CTX_PC(uc),
+                     *(const uint32_t *)(uintptr_t)MMIO_CTX_PC(uc), off);
     return false;
 }
 #endif

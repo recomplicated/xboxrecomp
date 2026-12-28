@@ -3,6 +3,7 @@
  * function, which the host's stack has to make too.
  */
 #include "xbox_memory_layout.h"
+#include "platform/host_log.h"
 #include "memory_layout_private.h"
 #include "kernel.h"
 #include <setjmp.h>
@@ -99,7 +100,7 @@ static recomp_cxx_eh_slot *cxx_eh_probe(uint32_t node_va, int create)
             return NULL;
         s_eh = (recomp_cxx_eh_slot *)calloc(RECOMP_CXX_EH_SLOTS, sizeof *s_eh);
         if (!s_eh) {
-            fprintf(stderr, "[CXX-EH] out of memory for the frame table\n");
+            xbox_HostLog("[CXX-EH] out of memory for the frame table\n");
             abort();
         }
     }
@@ -120,8 +121,7 @@ static recomp_cxx_eh_slot *cxx_eh_probe(uint32_t node_va, int create)
     {
         static int warned;
         if (!warned++) {
-            fprintf(stderr, "[CXX-EH] frame table full; reusing slots\n");
-            fflush(stderr);
+            xbox_HostLog("[CXX-EH] frame table full; reusing slots\n");
         }
     }
     s_eh[h].node_va = node_va;
@@ -141,7 +141,6 @@ jmp_buf *recomp_cxx_eh_find(uint32_t node_va)
 
 void recomp_cxx_eh_lost(uint32_t func_va, uint32_t resume_va)
 {
-    fprintf(stderr, "[CXX-EH] sub_%08X has no label for continuation 0x%08X;"
-            " returning from it instead\n", func_va, resume_va);
-    fflush(stderr);
+    xbox_HostLog("[CXX-EH] sub_%08X has no label for continuation 0x%08X;"
+                 " returning from it instead\n", func_va, resume_va);
 }

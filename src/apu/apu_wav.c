@@ -2,6 +2,7 @@
  * apu_wav.c -- the WAV tap on the APU's output. See apu_wav.h.
  */
 #include "apu_wav.h"
+#include "platform/host_log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -95,8 +96,8 @@ static void close_locked(void)
     write_header();
     fclose(s_fp);
     s_fp = NULL;
-    fprintf(stderr, "[AUDIO-WAV] closed: %llu samples (%.2f s)\n",
-            (unsigned long long)s_frames, (double)s_frames / APU_WAV_RATE);
+    xbox_HostLog("[AUDIO-WAV] closed: %llu samples (%.2f s)\n",
+                 (unsigned long long)s_frames, (double)s_frames / APU_WAV_RATE);
 }
 
 void apu_wav_close(void)
@@ -153,10 +154,10 @@ int apu_wav_open(const char *path, double max_secs)
             s_next_refresh = APU_WAV_RATE;
             write_header();
             ok = 1;
-            fprintf(stderr, "[AUDIO-WAV] writing %s (48000 Hz s16 stereo%s)\n",
-                    path, s_cap ? ", capped" : "");
+            xbox_HostLog("[AUDIO-WAV] writing %s (48000 Hz s16 stereo%s)\n",
+                         path, s_cap ? ", capped" : "");
         } else {
-            fprintf(stderr, "[AUDIO-WAV] cannot open %s\n", path);
+            xbox_HostLog("[AUDIO-WAV] cannot open %s\n", path);
         }
     }
     if (ok && !s_hooks) {

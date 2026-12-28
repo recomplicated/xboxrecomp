@@ -12,6 +12,7 @@
  * pad plugged into the PC drives this one.
  */
 #include "usb_gamepad.h"
+#include "platform/host_log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -268,9 +269,8 @@ static uint8_t synthetic_buttons(void)
             if (mask) {
                 configured = 1;
                 t0 = (unsigned long)GetTickCount();
-                fprintf(stderr, "  PAD: synthesising button mask 0x%02X for "
-                        "%u ms every %u ms\n", mask, hold_ms, period_ms);
-                fflush(stderr);
+                xbox_HostLog("  PAD: synthesising button mask 0x%02X for "
+                             "%u ms every %u ms\n", mask, hold_ms, period_ms);
             }
         }
     }
@@ -303,7 +303,7 @@ static uint8_t synthetic_buttons(void)
  * RECOMP_PAD_LIVE=<file> is the same thing driven while the title runs: each
  * line appended to the file -- <button>[+<button>...][:<hold ms>], no time --
  * is pressed as soon as it is read. With RECOMP_FB_DUMP and
- * RECOMP_GPU_BRINGUP=500 that makes a loop: look at the frame, append a press,
+ * RECOMP_BRINGUP=500 that makes a loop: look at the frame, append a press,
  * look again. A fixed timeline cannot do that on a rasterised run, where
  * how long a screen takes to appear depends on how much the software
  * rasteriser has to draw.
@@ -391,7 +391,7 @@ static void pad_script_parse(const char *text)
         st.hold_ms = 150;
         st.at_ms = strtoul(p, &end, 0);
         if (end == p || *end != ':') {
-            fprintf(stderr, "  PAD: script entry without <ms>: at \"%.20s\"\n", p);
+            xbox_HostLog("  PAD: script entry without <ms>: at \"%.20s\"\n", p);
             break;
         }
         b = end + 1;
@@ -404,7 +404,7 @@ static void pad_script_parse(const char *text)
         for (;;) {
             size_t n = strcspn(b, "+:,\r\n ");
             if (!pad_button_bits(b, n, &st.digital, &st.analog, &st.stick, &st.throw_pct))
-                fprintf(stderr, "  PAD: unknown button \"%.*s\"\n", (int)n, b);
+                xbox_HostLog("  PAD: unknown button \"%.*s\"\n", (int)n, b);
             b += n;
             if (*b != '+')
                 break;
@@ -429,7 +429,7 @@ static void pad_script_load(void)
         static char buf[16384];
         size_t n;
         if (!f) {
-            fprintf(stderr, "  PAD: cannot open script %s\n", spec + 1);
+            xbox_HostLog("  PAD: cannot open script %s\n", spec + 1);
             return;
         }
         n = fread(buf, 1, sizeof buf - 1, f);
@@ -439,8 +439,7 @@ static void pad_script_load(void)
     } else {
         pad_script_parse(spec);
     }
-    fprintf(stderr, "  PAD: script of %d step(s)\n", s_script_len);
-    fflush(stderr);
+    xbox_HostLog("  PAD: script of %d step(s)\n", s_script_len);
 }
 
 /* Drop steps that have finished, so a long live session never fills up. */
@@ -471,8 +470,7 @@ static void pad_live_poll(unsigned long t)
         checked = 1;
         path = getenv("RECOMP_PAD_LIVE");
         if (path && *path) {
-            fprintf(stderr, "  PAD: live input from %s\n", path);
-            fflush(stderr);
+            xbox_HostLog("  PAD: live input from %s\n", path);
         }
     }
     if (!path || !*path || (t - last_poll < 50 && last_poll))
@@ -507,8 +505,7 @@ static void pad_live_poll(unsigned long t)
                 pad_script_parse(line);
                 if (s_script_len > 0)
                     next_free[pd] = at + s_script[s_script_len - 1].hold_ms + 200;
-                fprintf(stderr, "  PAD: live \"%s\" at t=%lu ms\n", pending, at);
-                fflush(stderr);
+                xbox_HostLog("  PAD: live \"%s\" at t=%lu ms\n", pending, at);
                 npending = 0;
             }
         } else if (npending < sizeof pending - 1) {
@@ -541,9 +538,8 @@ static void pad_script_apply(int pad, uint8_t *out)
             continue;
         if (!st->announced) {
             st->announced = 1;
-            fprintf(stderr, "  PAD: t=%lu ms step %d (digital 0x%02X analog 0x%02X)\n",
-                    t, i, st->digital, st->analog);
-            fflush(stderr);
+            xbox_HostLog("  PAD: t=%lu ms step %d (digital 0x%02X analog 0x%02X)\n",
+                         t, i, st->digital, st->analog);
         }
         out[2] |= st->digital;
         for (j = 0; j < 8; j++)
@@ -629,13 +625,12 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
                 XBOX_INPUT_STATE probe;
                 DWORD rc = xbox_InputGetState(0, &probe);
                 last = now;
-                fprintf(stderr, "  [INPUT] keyboard=%d window_has_RETURN=%d "
-                        "InputGetState=%lu buttons=0x%04X\n",
-                        xbox_InputKeyboardOn(),
-                        xbox_FramebufferKeyDown(0x0D),
-                        (unsigned long)rc,
-                        rc == 0 ? probe.Gamepad.wButtons : 0);
-                fflush(stderr);
+                xbox_HostLog("  [INPUT] keyboard=%d window_has_RETURN=%d "
+                             "InputGetState=%lu buttons=0x%04X\n",
+                             xbox_InputKeyboardOn(),
+                             xbox_FramebufferKeyDown(0x0D),
+                             (unsigned long)rc,
+                             rc == 0 ? probe.Gamepad.wButtons : 0);
             }
         }
     }

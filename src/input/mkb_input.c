@@ -30,6 +30,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 
 #include "mkb_input.h"
+#include "platform/host_log.h"
 #include "input_focus.h"
 #include "keyboard.h"   /* xbox_InputOverlay */
 #include "platform/xr_settings.h"
@@ -168,9 +169,8 @@ static void mkb_handle_raw(HRAWINPUT h)
             if (k->Message == WM_KEYDOWN && !s_vk_down[vk & 0xFF]) {
                 LONG now = !s_active;
                 InterlockedExchange(&s_active, now);
-                fprintf(stderr, "  [MKB] %s\n", now ? "captured"
-                                                    : "released (F9)");
-                fflush(stderr);
+                xbox_HostLog("  [MKB] %s\n", now ? "captured"
+                             : "released (F9)");
             }
         }
         if (vk && vk < 256) {
@@ -211,8 +211,8 @@ static DWORD WINAPI mkb_thread(LPVOID unused)
                            0, 0, 0, 0, NULL, NULL,
                            GetModuleHandleA(NULL), NULL);
     if (!hwnd) {
-        fprintf(stderr, "  [MKB] window creation failed (%lu)\n",
-                (unsigned long)GetLastError());
+        xbox_HostLog("  [MKB] window creation failed (%lu)\n",
+                     (unsigned long)GetLastError());
         return 0;
     }
 
@@ -224,16 +224,15 @@ static DWORD WINAPI mkb_thread(LPVOID unused)
     rid[0].hwndTarget = hwnd;
     rid[1].hwndTarget = hwnd;
     if (!RegisterRawInputDevices(rid, 2, sizeof(RAWINPUTDEVICE))) {
-        fprintf(stderr, "  [MKB] RegisterRawInputDevices failed (%lu)\n",
-                (unsigned long)GetLastError());
+        xbox_HostLog("  [MKB] RegisterRawInputDevices failed (%lu)\n",
+                     (unsigned long)GetLastError());
         return 0;
     }
 
     InterlockedExchange(&s_thread_up, 1);
-    fprintf(stderr, "  [MKB] mouse+keyboard captured (F9 releases; "
-            "sens=%.2f dz=%.2f full=%ld)\n",
-            s_cfg.sens, s_cfg.dz, s_cfg.full);
-    fflush(stderr);
+    xbox_HostLog("  [MKB] mouse+keyboard captured (F9 releases; "
+                 "sens=%.2f dz=%.2f full=%ld)\n",
+                 s_cfg.sens, s_cfg.dz, s_cfg.full);
 
     while (GetMessageA(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);

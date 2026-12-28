@@ -10,6 +10,7 @@
  */
 
 #include "kernel.h"
+#include "platform/host_log.h"
 #include "apu/apu_xaudio2.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -97,8 +98,8 @@ static ULONG video_flags(void)
     else if (widescreen && strcmp(widescreen, "off") == 0)
         flags &= ~(ULONG)XC_VIDEO_FLAGS_WIDESCREEN;
     else if (widescreen && *widescreen && !s_said_widescreen++)
-        fprintf(stderr, "[XBOX] RECOMP_VIDEO_WIDESCREEN=%s ignored: it takes off on\n",
-                widescreen);
+        xbox_HostLog("[XBOX] RECOMP_VIDEO_WIDESCREEN=%s ignored: it takes off on\n",
+                     widescreen);
     if (progressive && strcmp(progressive, "1") == 0)
         flags |= XC_VIDEO_FLAGS_HDTV_480p;
     for (; e && *e; e++) {
@@ -258,8 +259,8 @@ static ULONG audio_flags(void)
 
     if (flags != said) {
         said = flags;
-        fprintf(stderr, "[KERNEL] audio setting reported to the title: 0x%08X\n",
-                (unsigned)flags);
+        xbox_HostLog("[KERNEL] audio setting reported to the title: 0x%08X\n",
+                     (unsigned)flags);
     }
     return flags;
 }

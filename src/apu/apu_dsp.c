@@ -18,6 +18,8 @@
  */
 
 #include "apu_state.h"
+#include "platform/bringup.h"
+#include "platform/host_log.h"
 #include "apu_xaudio2.h"
 #include "apu_gp.h"
 #include "fpconv.h"
@@ -80,8 +82,8 @@ static void dsp_ack_init(void)
         return;
     if (!strcmp(spec, "auto")) {
         s_dsp_ack_auto = 1;
-        fprintf(stderr, "[APU] DSP doorbell ack: auto (GP scratch page 0"
-                        " + 0x%X, from GPSADDR)\n", GP_DOORBELL_OFFSET);
+        xbox_HostLog("[APU] DSP doorbell ack: auto (GP scratch page 0"
+                     " + 0x%X, from GPSADDR)\n", GP_DOORBELL_OFFSET);
         return;
     }
     strncpy(buf, spec, sizeof buf - 1);
@@ -95,8 +97,8 @@ static void dsp_ack_init(void)
         p = (*end == ',') ? end + 1 : end;
     }
     if (s_dsp_ack_count)
-        fprintf(stderr, "[APU] DSP doorbell ack: %d address(es), first 0x%08X\n",
-                s_dsp_ack_count, s_dsp_ack[0]);
+        xbox_HostLog("[APU] DSP doorbell ack: %d address(es), first 0x%08X\n",
+                     s_dsp_ack_count, s_dsp_ack[0]);
 }
 
 /* GPRST (GP region + 0xFFFC): the GP runs only with both reset bits set, as
@@ -109,9 +111,9 @@ void mcpx_apu_dsp_gprst_write(uint32_t val)
     int held = (val & run) != run;
 
     if (held != s_gp_in_reset && s_dsp_ack_auto)
-        fprintf(stderr, "[APU] GPRST 0x%X: GP %s; DSP doorbell ack %s\n",
-                val, held ? "held in reset" : "running",
-                held ? "paused" : "resumed");
+        xbox_HostLog("[APU] GPRST 0x%X: GP %s; DSP doorbell ack %s\n",
+                     val, held ? "held in reset" : "running",
+                     held ? "paused" : "resumed");
     /* The effects runtime starts over, on the frame thread that runs it. */
     if (held && !s_gp_in_reset)
         qatomic_set(&s_gp_reset_pending, 1);
@@ -135,10 +137,10 @@ static uint32_t *dsp_ack_auto_slot(MCPXAPUState *d)
         return NULL;                       /* table not filled in yet */
     if (page != s_dsp_ack_auto_page) {
         s_dsp_ack_auto_page = page;
-        fprintf(stderr, "[APU] DSP doorbell: GP scratch SGE table 0x%08X maps"
-                        " page 0x%08X (%s); doorbell at physical 0x%08X\n",
-                sge, page, mcpx_apu_phys_class(page),
-                page + GP_DOORBELL_OFFSET);
+        xbox_HostLog("[APU] DSP doorbell: GP scratch SGE table 0x%08X maps"
+                     " page 0x%08X (%s); doorbell at physical 0x%08X\n",
+                     sge, page, mcpx_apu_phys_class(page),
+                     page + GP_DOORBELL_OFFSET);
     }
     return (uint32_t *)(mcpx_apu_phys(page) + GP_DOORBELL_OFFSET);
 }
@@ -160,9 +162,9 @@ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
         uint32_t *slot = dsp_ack_auto_slot(d);
         if (slot && *slot) {
             static int shown;
-            if (shown++ < 3)
-                fprintf(stderr, "[APU] DSP doorbell (auto): command 0x%08X"
-                                " acknowledged\n", *slot);
+            if (xbox_BringupMs() && shown++ < 3)
+                xbox_HostLog("[APU] DSP doorbell (auto): command 0x%08X"
+                             " acknowledged\n", *slot);
             /* The command block sits just below the doorbell. */
             apu_gp_command(d);
             *slot = 0;
@@ -172,9 +174,9 @@ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
         uint32_t *slot = (uint32_t *)(d->ram_ptr + s_dsp_ack[i]);
         if (*slot) {
             static int shown[APU_DSP_ACK_MAX];
-            if (shown[i]++ < 3)
-                fprintf(stderr, "[APU] DSP doorbell 0x%08X: command 0x%08X"
-                                " acknowledged\n", s_dsp_ack[i], *slot);
+            if (xbox_BringupMs() && shown[i]++ < 3)
+                xbox_HostLog("[APU] DSP doorbell 0x%08X: command 0x%08X"
+                             " acknowledged\n", s_dsp_ack[i], *slot);
             *slot = 0;
         }
     }
@@ -205,7 +207,7 @@ void mcpx_apu_dsp_init(MCPXAPUState *d)
     d->gp.realtime = false;
     d->ep.realtime = false;
 
-    fprintf(stderr, "[APU] DSP GP/EP initialized (STUBBED - passthrough mode)\n");
+    xbox_HostLog("[APU] DSP GP/EP initialized (STUBBED - passthrough mode)\n");
 }
 
 /* Called after the frame thread is joined. Only mcpx_apu_reset_locked

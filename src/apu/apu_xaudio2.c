@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "apu_xaudio2.h"
+#include "platform/host_log.h"
 #include "apu_stats.h"
 #include "platform/xr_settings.h"
 
@@ -111,14 +112,14 @@ int xa2_init(void)
 
     hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
-        fprintf(stderr, "[XA2] CoInitializeEx failed: 0x%08lX\n", hr);
+        xbox_HostLog("[XA2] CoInitializeEx failed: 0x%08lX\n", hr);
         return 0;
     }
     com_initialized = SUCCEEDED(hr);
 
     hr = XAudio2Create(&g_xa2, 0, XAUDIO2_DEFAULT_PROCESSOR);
     if (FAILED(hr) || !g_xa2) {
-        fprintf(stderr, "[XA2] XAudio2Create failed: 0x%08lX\n", hr);
+        xbox_HostLog("[XA2] XAudio2Create failed: 0x%08lX\n", hr);
         goto fail;
     }
 
@@ -130,7 +131,7 @@ int xa2_init(void)
         g_xa2_channels == 2 ? 2 : XAUDIO2_DEFAULT_CHANNELS, XA2_SAMPLE_RATE,
         0, NULL, NULL, 0);
     if (FAILED(hr)) {
-        fprintf(stderr, "[XA2] CreateMasteringVoice failed: 0x%08lX\n", hr);
+        xbox_HostLog("[XA2] CreateMasteringVoice failed: 0x%08lX\n", hr);
         goto fail;
     }
     {
@@ -163,13 +164,13 @@ int xa2_init(void)
     hr = IXAudio2_CreateSourceVoice(g_xa2, &g_xa2_source,
         &wfx.Format, 0, XAUDIO2_DEFAULT_FREQ_RATIO, NULL, NULL, NULL);
     if (FAILED(hr)) {
-        fprintf(stderr, "[XA2] CreateSourceVoice failed: 0x%08lX\n", hr);
+        xbox_HostLog("[XA2] CreateSourceVoice failed: 0x%08lX\n", hr);
         goto fail;
     }
 
     hr = IXAudio2SourceVoice_Start(g_xa2_source, 0, XAUDIO2_COMMIT_NOW);
     if (FAILED(hr)) {
-        fprintf(stderr, "[XA2] Start failed: 0x%08lX\n", hr);
+        xbox_HostLog("[XA2] Start failed: 0x%08lX\n", hr);
         goto fail;
     }
 
@@ -179,12 +180,12 @@ int xa2_init(void)
     g_xa2_initialized = 1;
     g_xa2_frames_written = 0;
 
-    fprintf(stderr, "[XA2] XAudio2 initialized (%d Hz %s float, %d x %d-sample buffers, %.1f ms queued max;"
-            " device %u channels, mask 0x%lX)\n",
-            XA2_SAMPLE_RATE, XA2_CHANNELS == 6 ? "5.1" : "stereo",
-            XA2_NUM_BUFS, XA2_BUF_SAMPLES,
-            1000.0 * XA2_NUM_BUFS * XA2_BUF_SAMPLES / XA2_SAMPLE_RATE,
-            (unsigned)dev_channels, (unsigned long)dev_mask);
+    xbox_HostLog("[XA2] XAudio2 initialized (%d Hz %s float, %d x %d-sample buffers, %.1f ms queued max;"
+                 " device %u channels, mask 0x%lX)\n",
+                 XA2_SAMPLE_RATE, XA2_CHANNELS == 6 ? "5.1" : "stereo",
+                 XA2_NUM_BUFS, XA2_BUF_SAMPLES,
+                 1000.0 * XA2_NUM_BUFS * XA2_BUF_SAMPLES / XA2_SAMPLE_RATE,
+                 (unsigned)dev_channels, (unsigned long)dev_mask);
     return 1;
 
 fail:
@@ -212,7 +213,7 @@ void xa2_shutdown(void)
     }
 
     if (g_xa2_initialized)
-        fprintf(stderr, "[XA2] Shut down (%d frames written)\n", g_xa2_frames_written);
+        xbox_HostLog("[XA2] Shut down (%d frames written)\n", g_xa2_frames_written);
     g_xa2_initialized = 0;
     g_xa2_channels = 2;
 }
@@ -301,7 +302,7 @@ int xa2_queued_samples(void)
             apu_stats_event(APU_ST_UNDERRUN, 0, 0);
             if (now - g_xa2_underrun_logged >= 1000) {
                 g_xa2_underrun_logged = now;
-                fprintf(stderr, "[XA2] underrun x%u\n", g_xa2_underruns);
+                xbox_HostLog("[XA2] underrun x%u\n", g_xa2_underruns);
             }
         }
     } else {

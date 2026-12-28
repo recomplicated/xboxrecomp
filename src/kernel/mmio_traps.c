@@ -3,6 +3,7 @@
  * USB controller.
  */
 #include "xbox_memory_layout.h"
+#include "platform/host_log.h"
 #include "memory_layout_private.h"
 #include "kernel.h"
 #include <stdio.h>
@@ -203,8 +204,8 @@ void ac97_arm_write_trap(void)
     /* No POSIX decoder for this host's stores: a trapped write would be a
      * fault nothing services. Leave the page writable. */
     (void)old;
-    fprintf(stderr, "  AC97: bus-master write trap not available on this"
-                    " host; a channel reset will spin\n");
+    xbox_HostLog("  AC97: bus-master write trap not available on this"
+                 " host; a channel reset will spin\n");
     return;
 #endif
     g_ac97_page = (char *)g_mcpx_memory + AC97_NABM_OFFSET;
@@ -215,13 +216,13 @@ void ac97_arm_write_trap(void)
         g_ac97_hsize = AC97_TRAP_BYTES;
     if (mprotect(g_ac97_page, g_ac97_hsize, PROT_READ) != 0) {
         g_ac97_page = NULL;
-        fprintf(stderr, "  AC97: could not arm the bus-master write trap;"
-                        " a channel reset will spin\n");
+        xbox_HostLog("  AC97: could not arm the bus-master write trap;"
+                     " a channel reset will spin\n");
         return;
     }
-    fprintf(stderr, "  AC97: bus-master writes trapped at 0x%08X"
-                    " (POSIX; channel reset completes on write)\n",
-            XBOX_MCPX_BASE + AC97_NABM_OFFSET);
+    xbox_HostLog("  AC97: bus-master writes trapped at 0x%08X"
+                 " (POSIX; channel reset completes on write)\n",
+                 XBOX_MCPX_BASE + AC97_NABM_OFFSET);
     return;
 #endif
     /* First, so it runs before the game target's own crash reporter, which
@@ -235,13 +236,13 @@ void ac97_arm_write_trap(void)
             g_ac97_veh = NULL;
         }
         g_ac97_page = NULL;
-        fprintf(stderr, "  AC97: could not arm the bus-master write trap;"
-                        " a channel reset will spin\n");
+        xbox_HostLog("  AC97: could not arm the bus-master write trap;"
+                     " a channel reset will spin\n");
         return;
     }
-    fprintf(stderr, "  AC97: bus-master writes trapped at 0x%08X"
-                    " (channel reset completes on write)\n",
-            XBOX_MCPX_BASE + AC97_NABM_OFFSET);
+    xbox_HostLog("  AC97: bus-master writes trapped at 0x%08X"
+                 " (channel reset completes on write)\n",
+                 XBOX_MCPX_BASE + AC97_NABM_OFFSET);
 }
 
 /*

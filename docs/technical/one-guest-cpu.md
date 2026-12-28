@@ -203,7 +203,7 @@ threads in parallel it was sometimes left with nobody to resume it (1 boot
 in 4-8 hung). A new workaround of that kind should not be needed;
 if one seems to be, look for a missing guarantee first.
 
-The `[CPU]` log line, every 600 vblanks, gives switches a second, the
+Under `RECOMP_BRINGUP=1` the `[CPU]` log line, every 600 vblanks, gives switches a second, the
 longest wait for the CPU, the time ready threads spent behind device spins,
 and the count of device waits.
 

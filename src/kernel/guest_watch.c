@@ -110,8 +110,8 @@ static void watch_report(void)
 
     if (now == g_watch_last)
         return;
-    fprintf(stderr, "[WATCH] [%08X] %08X -> %08X  (esp=%08X)\n",
-            g_watch_va, g_watch_last, now, esp);
+    xbox_HostLog("[WATCH] [%08X] %08X -> %08X  (esp=%08X)\n",
+                 g_watch_va, g_watch_last, now, esp);
     g_watch_last = now;
 
     /* Return addresses the recompiled code pushed, innermost first. Values
@@ -125,7 +125,7 @@ static void watch_report(void)
             break;
         v = *(const uint32_t *)(mem + slot);
         if (watch_is_code(v)) {
-            fprintf(stderr, "         [esp+%-4u] %08X\n", i * 4u, v);
+            xbox_HostLog("         [esp+%-4u] %08X\n", i * 4u, v);
             shown++;
         }
     }
@@ -139,11 +139,10 @@ static void watch_report(void)
             uint32_t slot = esp + i * 4u;
             if (!peek_readable(slot))
                 break;
-            fprintf(stderr, "         raw[esp+%-4u] %08X\n", i * 4u,
-                    *(const uint32_t *)(mem + slot));
+            xbox_HostLog("         raw[esp+%-4u] %08X\n", i * 4u,
+                         *(const uint32_t *)(mem + slot));
         }
     }
-    fflush(stderr);
 }
 
 static LONG CALLBACK watch_veh(PEXCEPTION_POINTERS ep)
@@ -215,10 +214,10 @@ static void watch_sym(void *pc, const char *tag, int n)
 {
     Dl_info di;
     if (pc && dladdr(pc, &di) && di.dli_sname)
-        fprintf(stderr, "         %s%-2d %s+0x%lX\n", tag, n, di.dli_sname,
-                (unsigned long)((uintptr_t)pc - (uintptr_t)di.dli_saddr));
+        xbox_HostLog("         %s%-2d %s+0x%lX\n", tag, n, di.dli_sname,
+                     (unsigned long)((uintptr_t)pc - (uintptr_t)di.dli_saddr));
     else
-        fprintf(stderr, "         %s%-2d %p\n", tag, n, pc);
+        xbox_HostLog("         %s%-2d %p\n", tag, n, pc);
 }
 
 static void watch_posix_stack(void *ucv)
@@ -243,8 +242,8 @@ static void watch_posix_stack(void *ucv)
             reps++;
         } else if (ret) {
             if (reps)
-                fprintf(stderr, "            (previous frame x%d more)\n",
-                        reps);
+                xbox_HostLog("            (previous frame x%d more)\n",
+                             reps);
             reps = 0;
             watch_sym((void *)ret, "#", n++);
             prev = ret;
@@ -254,10 +253,10 @@ static void watch_posix_stack(void *ucv)
         fp = next;
     }
     if (reps)
-        fprintf(stderr, "            (previous frame x%d more)\n", reps);
+        xbox_HostLog("            (previous frame x%d more)\n", reps);
 #else
     (void)ucv;
-    fprintf(stderr, "         (host stack not available on this host)\n");
+    xbox_HostLog("         (host stack not available on this host)\n");
 #endif
 }
 
@@ -270,11 +269,10 @@ static void watch_posix_handler(int sig, siginfo_t *si, void *ucv)
     if (g_watch_page && fault >= page && fault < page + g_watch_hsize) {
         uintptr_t lo = (uintptr_t)g_memory_offset + g_watch_va;
         if (fault >= lo && fault < lo + g_watch_len) {
-            fprintf(stderr, "[WATCH] write to %08X (+0x%X) esp=%08X\n",
-                    (uint32_t)(fault - (uintptr_t)g_memory_offset),
-                    (unsigned)(fault - lo), g_esp);
+            xbox_HostLog("[WATCH] write to %08X (+0x%X) esp=%08X\n",
+                         (uint32_t)(fault - (uintptr_t)g_memory_offset),
+                         (unsigned)(fault - lo), g_esp);
             watch_posix_stack(ucv);
-            fflush(stderr);
         }
         mprotect((void *)g_watch_hpage, g_watch_hsize, PROT_READ | PROT_WRITE);
         g_watch_open = 1;
@@ -301,12 +299,11 @@ static void watch_posix_diff(void)
     uint32_t i, n = (g_watch_len + 3) / 4;
     for (i = 0; i < n; i++) {
         if (cur[i] != g_watch_snap[i]) {
-            fprintf(stderr, "[WATCH] [%08X] %08X -> %08X\n",
-                    g_watch_va + i * 4, g_watch_snap[i], cur[i]);
+            xbox_HostLog("[WATCH] [%08X] %08X -> %08X\n",
+                         g_watch_va + i * 4, g_watch_snap[i], cur[i]);
             g_watch_snap[i] = cur[i];
         }
     }
-    fflush(stderr);
 }
 
 static void *watch_posix_reprotect(void *unused)
@@ -359,10 +356,9 @@ static int watch_posix_arm(void)
     pthread_detach(th);
     if (mprotect((void *)g_watch_hpage, g_watch_hsize, PROT_READ) != 0)
         return 0;
-    fprintf(stderr, "  WATCH: writes to %u bytes at 0x%08X are trapped "
-                    "(POSIX, current %08X)\n", g_watch_len, g_watch_va,
-            g_watch_last);
-    fflush(stderr);
+    xbox_HostLog("  WATCH: writes to %u bytes at 0x%08X are trapped "
+                 "(POSIX, current %08X)\n", g_watch_len, g_watch_va,
+                 g_watch_last);
     return 1;
 }
 #endif /* !_WIN32 */
@@ -415,8 +411,8 @@ static DWORD WINAPI watch_resolver(LPVOID unused)
         Sleep(20);
     }
     if (!g_watch_page)
-        fprintf(stderr, "  WATCH: %u-deep chain from 0x%08X never resolved\n",
-                g_watch_derefs, g_watch_root);
+        xbox_HostLog("  WATCH: %u-deep chain from 0x%08X never resolved\n",
+                     g_watch_derefs, g_watch_root);
     return 0;
 }
 
@@ -438,8 +434,8 @@ void xbox_WatchInit(void)
         g_watch_off = (uint32_t)strtoul(endp + 1, NULL, 0);
 
     if (g_watch_derefs) {
-        fprintf(stderr, "  WATCH: resolving %u-deep chain from 0x%08X "
-                        "+0x%X\n", g_watch_derefs, g_watch_root, g_watch_off);
+        xbox_HostLog("  WATCH: resolving %u-deep chain from 0x%08X "
+                     "+0x%X\n", g_watch_derefs, g_watch_root, g_watch_off);
         CloseHandle(CreateThread(NULL, 0, watch_resolver, NULL, 0, NULL));
         return;
     }
@@ -452,8 +448,8 @@ static int watch_arm(uint32_t va)
 
     g_watch_va = va;
     if (!peek_readable(g_watch_va)) {
-        fprintf(stderr, "  WATCH: 0x%08X is not in a mapped window; "
-                        "not armed\n", g_watch_va);
+        xbox_HostLog("  WATCH: 0x%08X is not in a mapped window; "
+                     "not armed\n", g_watch_va);
         return 0;
     }
     g_watch_last = *(const uint32_t *)((const uint8_t *)g_memory_offset
@@ -465,8 +461,8 @@ static int watch_arm(uint32_t va)
     (void)old;
     if (!watch_posix_arm()) {
         g_watch_page = NULL;
-        fprintf(stderr, "  WATCH: cannot trap 0x%08X; not armed\n",
-                g_watch_va);
+        xbox_HostLog("  WATCH: cannot trap 0x%08X; not armed\n",
+                     g_watch_va);
         return 0;
     }
     return 1;
@@ -479,13 +475,12 @@ static int watch_arm(uint32_t va)
             g_watch_veh = NULL;
         }
         g_watch_page = NULL;
-        fprintf(stderr, "  WATCH: cannot trap 0x%08X; not armed\n",
-                g_watch_va);
+        xbox_HostLog("  WATCH: cannot trap 0x%08X; not armed\n",
+                     g_watch_va);
         return 0;
     }
-    fprintf(stderr, "  WATCH: writes to the page of 0x%08X are trapped "
-                    "(current %08X)\n", g_watch_va, g_watch_last);
-    fflush(stderr);
+    xbox_HostLog("  WATCH: writes to the page of 0x%08X are trapped "
+                 "(current %08X)\n", g_watch_va, g_watch_last);
     return 1;
 }
 
@@ -504,7 +499,7 @@ void xbox_PeekSample(const char *label)
         return;
     strncpy(buf, spec, sizeof buf - 1);
     buf[sizeof buf - 1] = 0;
-    fprintf(stderr, "  %s:", label ? label : "peek");
+    xbox_HostLog("  %s:", label ? label : "peek");
     for (q = buf; *q; ) {
         /* "[[0x006DF414]]+0x14" follows two pointers and adds an offset.
          * The fields worth watching during bring-up are usually inside heap
@@ -530,13 +525,12 @@ void xbox_PeekSample(const char *label)
         if (*end == '+')
             a += (uint32_t)strtoul(end + 1, &end, 0);
         if (ok && peek_readable(a))
-            fprintf(stderr, " [%08X]=%08X", a, *(const uint32_t *)(mem + a));
+            xbox_HostLog(" [%08X]=%08X", a, *(const uint32_t *)(mem + a));
         else
-            fprintf(stderr, " [%08X]=??", a);
+            xbox_HostLog(" [%08X]=??", a);
         q = (*end == ',') ? end + 1 : end;
     }
-    fprintf(stderr, "\n");
-    fflush(stderr);
+    xbox_HostLog("\n");
 }
 
 static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
@@ -549,15 +543,15 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
 
     mem = (const uint8_t *)g_memory_offset;
     esp = s_watchdog_esp ? *s_watchdog_esp : 0;
-    fprintf(stderr, "[WATCHDOG] no exit after %us; guest esp=0x%08X\n"
-            "  regs: eax=%08X ecx=%08X edx=%08X ebx=%08X esi=%08X edi=%08X\n",
-            s_watchdog_secs, esp,
-            s_watchdog_regs[0] ? *s_watchdog_regs[0] : 0,
-            s_watchdog_regs[1] ? *s_watchdog_regs[1] : 0,
-            s_watchdog_regs[2] ? *s_watchdog_regs[2] : 0,
-            s_watchdog_regs[3] ? *s_watchdog_regs[3] : 0,
-            s_watchdog_regs[4] ? *s_watchdog_regs[4] : 0,
-            s_watchdog_regs[5] ? *s_watchdog_regs[5] : 0);
+    xbox_HostLog("[WATCHDOG] no exit after %us; guest esp=0x%08X\n"
+                 "  regs: eax=%08X ecx=%08X edx=%08X ebx=%08X esi=%08X edi=%08X\n",
+                 s_watchdog_secs, esp,
+                 s_watchdog_regs[0] ? *s_watchdog_regs[0] : 0,
+                 s_watchdog_regs[1] ? *s_watchdog_regs[1] : 0,
+                 s_watchdog_regs[2] ? *s_watchdog_regs[2] : 0,
+                 s_watchdog_regs[3] ? *s_watchdog_regs[3] : 0,
+                 s_watchdog_regs[4] ? *s_watchdog_regs[4] : 0,
+                 s_watchdog_regs[5] ? *s_watchdog_regs[5] : 0);
     /* The recent indirect-call targets name whatever is spinning: a stuck loop
      * inside a function reached through a pointer leaves no clue on the stack
      * beyond the return address of the call that entered it. */
@@ -566,13 +560,13 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
         /* The running indirect-call total separates a hang from mere
          * slowness. Kernel calls cannot: a pure CPU loop makes none, so
          * "same count at 20s and 60s" proves nothing about it. */
-        fprintf(stderr, "  icalls so far: %llu\n",
-                (unsigned long long)g_icall_count);
-        fprintf(stderr, "  recent ICALL targets:");
+        xbox_HostLog("  icalls so far: %llu\n",
+                     (unsigned long long)g_icall_count);
+        xbox_HostLog("  recent ICALL targets:");
         for (k = 0; k < 16; k++)
-            fprintf(stderr, " %08X",
-                    g_icall_trace[(g_icall_trace_idx + k) & 15]);
-        fprintf(stderr, "\n");
+            xbox_HostLog(" %08X",
+                         g_icall_trace[(g_icall_trace_idx + k) & 15]);
+        xbox_HostLog("\n");
     }
     /* Guest globals worth seeing at the moment of the hang (RECOMP_PEEK). A
      * pure CPU loop polling one makes no kernel calls, so RECOMP_KERNEL_WATCH
@@ -595,30 +589,28 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
     if (g_nv2a_memory) {
         const char *r = (const char *)g_nv2a_memory;
 #define WD_NV2A(off) (*(const volatile uint32_t *)(r + (off)))
-        fprintf(stderr, "  NV2A USER  PUT=%08X GET=%08X\n"
-                        "  NV2A PFIFO PUT=%08X GET=%08X REF=%08X SUBR=%08X\n",
-                WD_NV2A(NV2A_USER_DMA_PUT), WD_NV2A(NV2A_USER_DMA_GET),
-                WD_NV2A(NV2A_PFIFO_DMA_PUT), WD_NV2A(NV2A_PFIFO_DMA_GET),
-                WD_NV2A(NV2A_PFIFO_REF), WD_NV2A(NV2A_PFIFO_DMA_SUBROUTINE));
+        xbox_HostLog("  NV2A USER  PUT=%08X GET=%08X\n"
+                     "  NV2A PFIFO PUT=%08X GET=%08X REF=%08X SUBR=%08X\n",
+                     WD_NV2A(NV2A_USER_DMA_PUT), WD_NV2A(NV2A_USER_DMA_GET),
+                     WD_NV2A(NV2A_PFIFO_DMA_PUT), WD_NV2A(NV2A_PFIFO_DMA_GET),
+                     WD_NV2A(NV2A_PFIFO_REF), WD_NV2A(NV2A_PFIFO_DMA_SUBROUTINE));
 #undef WD_NV2A
     }
 
     for (i = 0; i < 400 && esp; i++) {
         uint32_t a = esp + i * 4;
         if (a < XBOX_STACK_BASE || a >= XBOX_STACK_TOP) break;
-        fprintf(stderr, "    GS %08X %08X\n", a,
-                *(const uint32_t *)(mem + a));
+        xbox_HostLog("    GS %08X %08X\n", a,
+                     *(const uint32_t *)(mem + a));
     }
-    fflush(stderr);
     /* Counts only, without the report's lock: the thread being reported
      * on may be wedged anywhere, inside that lock included. */
     {
         uint32_t hi, lo;
         xbox_missing_counts(&hi, &lo, NULL);
         if (hi + lo)
-            fprintf(stderr, "  [FILE] missing at watchdog: %u high, %u low\n",
-                    (unsigned)hi, (unsigned)lo);
-        fflush(stderr);
+            xbox_HostLog("  [FILE] missing at watchdog: %u high, %u low\n",
+                         (unsigned)hi, (unsigned)lo);
     }
     /* _exit skips atexit: finalise a RECOMP_AUDIO_WAV dump here, or up to
      * its last second is past the header. Bounded, in case the frame

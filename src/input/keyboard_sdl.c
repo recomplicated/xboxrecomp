@@ -10,6 +10,7 @@
  * keycode, so the one map means the same keys on both.
  */
 #include "keyboard_sdl.h"
+#include "platform/host_log.h"
 #include "keyboard.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -128,8 +129,7 @@ static void trace_down(int vk)
 {
     static unsigned n;
     if (getenv("RECOMP_KEY_TRACE") && n++ < 40) {
-        fprintf(stderr, "  [KEY] down vk=0x%02X\n", (unsigned)vk);
-        fflush(stderr);
+        xbox_HostLog("  [KEY] down vk=0x%02X\n", (unsigned)vk);
     }
 }
 
