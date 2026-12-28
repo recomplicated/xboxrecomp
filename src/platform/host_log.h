@@ -2,9 +2,9 @@
  * host_log.h - log lines for a thread that must not wait for a file.
  *
  * A write to stderr can block for tens of milliseconds, on the disk or on
- * another thread's write. The GPU thread's lines, the kernel's file
- * lines and xbox_log go through here: they are kept in memory, and a thread of their own
- * writes them to stderr.
+ * another thread's write. These lines are kept in memory, and a thread of
+ * their own writes them to stderr. A crash or freeze report may write directly,
+ * after xbox_HostLogFlush.
  */
 #ifndef XBOX_HOST_LOG_H
 #define XBOX_HOST_LOG_H
@@ -27,7 +27,7 @@ extern "C" {
 void xbox_HostLog(const char *format, ...) XBOX_HOST_LOG_FORMAT;
 
 /* Returns when all of it is written; gives up after 2 s. It runs by itself at
- * exit() and when the process crashes (Windows): call it before _Exit,
+ * exit(), at abort() and when the process crashes (Windows): call it before _Exit,
  * ExitProcess or TerminateProcess. */
 void xbox_HostLogFlush(void);
 

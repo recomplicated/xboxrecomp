@@ -159,17 +159,30 @@ static LONG WINAPI crashed(EXCEPTION_POINTERS *e)
 }
 #endif
 
+static void late(void) { xbox_HostLog("a line from atexit\n"); }
+
 int main(int argc, char **argv)
 {
     const char *what = argc > 1 ? argv[1] : "", *path = argc > 2 ? argv[2] : "";
 
-    if (!strcmp(what, "exit") || !strcmp(what, "crash")) {
+    if (!strcmp(what, "late")) {
+        atexit(late);           /* before the log's own, so it runs after it */
+        xbox_HostLog("a line\n");
+        return 0;
+    }
+    if (!strcmp(what, "exit") || !strcmp(what, "crash") || !strcmp(what, "abort")) {
 #ifdef _WIN32
         SetUnhandledExceptionFilter(crashed);
 #endif
         xbox_HostLog("a line\nthe last line, no newline");
         if (what[0] == 'c')
             *(volatile int *)(intptr_t)16 = 1;
+        if (what[0] == 'a') {
+#ifdef _WIN32
+            _set_abort_behavior(0, _CALL_REPORTFAULT);  /* or ctest calls it a crash */
+#endif
+            abort();
+        }
         return 0;
     }
     if (!strcmp(what, "order")) order(path);

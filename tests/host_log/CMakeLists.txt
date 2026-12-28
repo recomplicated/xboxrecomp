@@ -24,6 +24,11 @@ endforeach()
 # What is still waiting is written when the process ends or crashes.
 add_test(NAME host_log.exit COMMAND host_log_test exit)
 set_tests_properties(host_log.exit PROPERTIES PASS_REGULAR_EXPRESSION "the last line, no newline")
+add_test(NAME host_log.late COMMAND host_log_test late)
+set_tests_properties(host_log.late PROPERTIES PASS_REGULAR_EXPRESSION "a line from atexit" TIMEOUT 60)
+add_test(NAME host_log.abort COMMAND host_log_test abort)
+set_tests_properties(host_log.abort PROPERTIES
+    PASS_REGULAR_EXPRESSION "the last line, no newline" TIMEOUT 60)
 if(WIN32)
     add_test(NAME host_log.crash COMMAND host_log_test crash)
     set_tests_properties(host_log.crash PROPERTIES

@@ -8,6 +8,7 @@
 #endif
 #include "host_log.h"
 
+#include <signal.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,6 +48,7 @@ static struct {
     size_t lines;               /* of n, up to the last newline */
     unsigned lost;              /* calls dropped */
     int started;
+    int ended;                  /* exit() has begun: the writer may be gone */
 } s_log;
 
 /* With s_lock. */
@@ -132,6 +134,21 @@ static LONG WINAPI crashed(EXCEPTION_POINTERS *e)
 }
 #endif
 
+static void at_exit(void)
+{
+    lock(&s_lock);
+    s_log.ended = 1;
+    unlock(&s_lock);
+    xbox_HostLogFlush();
+}
+
+/* Returns, and abort() ends the process. */
+static void aborted(int signal_number)
+{
+    (void)signal_number;
+    xbox_HostLogFlush();
+}
+
 static int start(void)
 {
 #ifdef _WIN32
@@ -148,7 +165,8 @@ static int start(void)
         return 0;
     pthread_detach(t);
 #endif
-    atexit(xbox_HostLogFlush);
+    signal(SIGABRT, aborted);
+    atexit(at_exit);
     return 1;
 }
 
@@ -156,7 +174,7 @@ void xbox_HostLog(const char *format, ...)
 {
     char text[LINE_MOST];
     va_list ap;
-    int n, first, ready;
+    int n, first, ready, ended;
 
     va_start(ap, format);
     n = vsnprintf(text, sizeof text, format, ap);
@@ -173,11 +191,14 @@ void xbox_HostLog(const char *format, ...)
     if (!keep(text, (size_t)n))
         s_log.lost++;
     ready = s_log.lines || s_log.lost;
+    ended = s_log.ended;
     unlock(&s_lock);
     if (first && !start()) {                    /* no thread: written here */
         lock(&s_lock);
         s_log.started = 0;
         unlock(&s_lock);
+        xbox_HostLogFlush();
+    } else if (ended) {                         /* another atexit's line */
         xbox_HostLogFlush();
     } else if (ready) {
         wake();
