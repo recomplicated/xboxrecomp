@@ -1,10 +1,10 @@
 /*
  * File I/O APCs: where they run, and what they leave on the guest stack.
  *
- * ReadFileEx hands NtReadFile an APC routine. On hardware it runs in the
- * thread's next alertable wait, which then returns STATUS_USER_APC. The
- * runtime runs it inline by default; xbox_SetDeferredIoApc(1) gives the
- * hardware behaviour, which Fallout: Brotherhood of Steel's streamer needs.
+ * The console decides by the routine (docs/technical/file-calls.md): the
+ * kernel's NtUserIoApcDispatcher, which ReadFileEx passes, waits for the
+ * thread's next alertable user-mode wait, which it ends with STATUS_USER_APC;
+ * any other routine runs as soon as the read completes and ends no wait.
  *
  * Both paths are driven the way a title drives them: through the thunk
  * table, with a buffer standing in for guest memory, as tests/kernel_bridge
@@ -12,12 +12,13 @@
  * recomp_lookup for a made-up guest VA.
  *
  * Checked:
- *   - inline: the routine runs during NtReadFile, and esp comes back exactly
+ *   - at once: a routine of the title's own runs during NtReadFile, and esp comes back exactly
  *     past NtReadFile's arguments. deliver_one_apc used to add 12 after a
  *     stdcall routine had popped its own 16 bytes.
- *   - deferred: the routine has not run when NtReadFile returns; an alertable
- *     user-mode NtWaitForSingleObjectEx runs it and returns STATUS_USER_APC;
- *     esp is exact after both calls.
+ *   - dispatcher: nothing has run when NtReadFile returns, nor after a plain
+ *     or a kernel-mode wait, nor after a wait on the file, which is signalled;
+ *     an alertable user-mode wait runs every one queued, those the routines
+ *     queue too, in one order with NtQueueApcThread's; esp is exact.
  *   - NtQueueApcThread, against the console's answers (conformance/
  *     kernel_threads, io.apc_*): a routine runs in the thread's alertable
  *     user-mode wait or sleep, in the order queued, with its three arguments,
@@ -44,6 +45,10 @@ static uint8_t *mem;
 static int apc_runs;
 static uint32_t apc_seen_context;
 static uint32_t apc_seen[4][3];         /* the first runs' arguments */
+static int apc_chain;
+static uint32_t chain_handle;
+
+static void read_dispatched(uint32_t handle);
 
 /* VOID NTAPI ApcRoutine(PVOID ApcContext, PIO_STATUS_BLOCK, ULONG):
  * stdcall, so it pops its return address and three arguments. */
@@ -53,6 +58,13 @@ static void test_apc(void)
     if (apc_runs < 4)
         memcpy(apc_seen[apc_runs], mem + g_esp + 4, sizeof apc_seen[0]);
     apc_runs++;
+    if (apc_chain > 0) {                /* the routine issues the next read */
+        uint32_t esp = g_esp;
+
+        apc_chain--;
+        read_dispatched(chain_handle);
+        g_esp = esp;
+    }
     g_esp += 16;
 }
 
@@ -78,7 +90,7 @@ static void check(int ok, const char *what, const char *detail)
 enum {
     THUNK_VA = 0x10000,   /* NtOpenFile, NtReadFile, NtWaitForSingleObjectEx, NtCreateFile,
                            * NtQueueApcThread, KeDelayExecutionThread, NtCreateEvent,
-                           * NtDuplicateObject */
+                           * NtDuplicateObject, NtUserIoApcDispatcher */
     STACK_VA = 0x20000,
     NAME_VA  = 0x30000,   /* path characters */
     ANSI_VA  = 0x30100,   /* ANSI_STRING */
@@ -129,6 +141,22 @@ static void read_with_apc(uint32_t handle)
                          BUF_VA, 4, OFFSET_VA };
     memset(mem + OFFSET_VA, 0, 8);
     call(1, args, 8);
+}
+
+/* As ReadFileEx: the dispatcher, with the title's routine as its context. On
+ * a stack below call()'s, since a routine may make it. */
+static void read_dispatched(uint32_t handle)
+{
+    uint32_t *sp = (uint32_t *)(mem + STACK_VA - 0x1000);
+
+    memset(mem + OFFSET_VA, 0, 8);
+    sp[0] = 0xBEEF0001u;
+    sp[1] = handle; sp[2] = 0;
+    sp[3] = *(uint32_t *)(mem + THUNK_VA + 4 * 8);
+    sp[4] = APC_VA; sp[5] = IOSB_VA; sp[6] = BUF_VA; sp[7] = 4; sp[8] = OFFSET_VA;
+    g_esp = STACK_VA - 0x1000;
+    g_eax = 0xDEADBEEFu;
+    recomp_lookup_kernel(*(uint32_t *)(mem + THUNK_VA + 4))();
 }
 
 static void queue_apc(uint32_t thread, uint32_t context)
@@ -226,6 +254,61 @@ static void queued_to_a_thread(void)
 #endif
 }
 
+/* The console's answers: ogxbox-kernel-lab v13, apc.*.disp.* */
+static void through_the_dispatcher(uint32_t file)
+{
+    const uint32_t self = 0xFFFFFFFEu;
+    uint32_t event = make_event();
+    char detail[160];
+    int i;
+
+    apc_runs = 0;
+    read_dispatched(file);
+    check(g_eax == 0 && apc_runs == 0, "dispatcher: nothing has run when NtReadFile returns", NULL);
+    check(g_esp == STACK_VA - 0x1000 + 4 + 32,
+          "dispatcher: esp is exactly past NtReadFile's arguments", NULL);
+    wait_event(event, 1, 0, 1);
+    check(g_eax == 0x102u && apc_runs == 0, "dispatcher: a plain wait does not run it", NULL);
+    wait_event(event, 0, 1, 1);
+    check(g_eax == 0x102u && apc_runs == 0, "dispatcher: an alertable kernel-mode wait does not", NULL);
+    wait_event(file, 1, 1, 1);
+    snprintf(detail, sizeof detail, "status 0x%08X, runs %d", g_eax, apc_runs);
+    check(g_eax == 0 && apc_runs == 0, "dispatcher: the file is signalled, which wins", detail);
+    wait_event(event, 1, 1, 1);
+    snprintf(detail, sizeof detail, "status 0x%08X, runs %d", g_eax, apc_runs);
+    check(g_eax == 0xC0u && apc_runs == 1, "dispatcher: an alertable wait runs it, STATUS_USER_APC", detail);
+    check(apc_seen[0][0] == 0 && apc_seen[0][1] == 4 && apc_seen[0][2] == IOSB_VA,
+          "dispatcher: with the status, the bytes and the OVERLAPPED", NULL);
+    check(g_esp == STACK_VA + 4 + 16, "dispatcher: esp is exactly past the wait's arguments", NULL);
+
+    apc_runs = 0;
+    for (i = 0; i < 24; i++)
+        read_dispatched(file);
+    check(apc_runs == 0, "dispatcher: 24 reads, nothing has run", NULL);
+    wait_event(event, 1, 1, 1);
+    snprintf(detail, sizeof detail, "status 0x%08X, runs %d", g_eax, apc_runs);
+    check(g_eax == 0xC0u && apc_runs == 24, "dispatcher: one wait runs all 24", detail);
+
+    apc_runs = 0;
+    apc_chain = 2;
+    chain_handle = file;
+    read_dispatched(file);
+    wait_event(event, 1, 1, 1);
+    snprintf(detail, sizeof detail, "status 0x%08X, runs %d", g_eax, apc_runs);
+    check(g_eax == 0xC0u && apc_runs == 3, "dispatcher: and the reads its routines issue", detail);
+    wait_event(event, 1, 1, 1);
+    check(g_eax == 0x102u && apc_runs == 3, "dispatcher: the next wait has none left", NULL);
+
+    apc_runs = 0;
+    queue_apc(self, 0x100);
+    read_dispatched(file);
+    queue_apc(self, 0x200);
+    wait_event(event, 1, 1, 1);
+    check(g_eax == 0xC0u && apc_runs == 3 && apc_seen[0][0] == 0x100
+          && apc_seen[1][2] == IOSB_VA && apc_seen[2][0] == 0x200,
+          "dispatcher: one queue with NtQueueApcThread's, in order", NULL);
+}
+
 int main(void)
 {
     char dir[MAX_PATH], file[MAX_PATH], detail[160];
@@ -269,7 +352,8 @@ int main(void)
     *(uint32_t *)(mem + THUNK_VA + 20) = 0x80000000u | 99u;  /* KeDelayExecutionThread */
     *(uint32_t *)(mem + THUNK_VA + 24) = 0x80000000u | 189u; /* NtCreateEvent */
     *(uint32_t *)(mem + THUNK_VA + 28) = 0x80000000u | 197u; /* NtDuplicateObject */
-    xbox_kernel_set_thunk_address(THUNK_VA, 8);
+    *(uint32_t *)(mem + THUNK_VA + 32) = 0x80000000u | 232u; /* NtUserIoApcDispatcher */
+    xbox_kernel_set_thunk_address(THUNK_VA, 9);
     xbox_kernel_init();
     xbox_path_init(dir, dir);
     xbox_kernel_bridge_init();
@@ -280,45 +364,20 @@ int main(void)
     if (!h)
         goto done;
 
-    /* Inline (the default). */
+    /* The title's own routine: at once. */
     read_with_apc(h);
     check(g_eax == 0 && memcmp(mem + BUF_VA, "APC!", 4) == 0,
-          "inline: NtReadFile reads the file", NULL);
+          "at once: NtReadFile reads the file", NULL);
     check(apc_runs == 1 && apc_seen_context == APC_CONTEXT,
-          "inline: the APC runs during NtReadFile, with its context", NULL);
+          "at once: the APC runs during NtReadFile, with its context", NULL);
     snprintf(detail, sizeof detail, "esp 0x%08X, expected 0x%08X",
              g_esp, STACK_VA + 4 + 32);
     check(g_esp == STACK_VA + 4 + 32,
-          "inline: esp is exactly past NtReadFile's arguments", detail);
+          "at once: esp is exactly past NtReadFile's arguments", detail);
 
-    /* Deferred. */
-    xbox_SetDeferredIoApc(1);
-    apc_runs = 0;
-    read_with_apc(h);
-    check(apc_runs == 0, "deferred: the APC has not run when NtReadFile returns",
-          NULL);
-    snprintf(detail, sizeof detail, "esp 0x%08X, expected 0x%08X",
-             g_esp, STACK_VA + 4 + 32);
-    check(g_esp == STACK_VA + 4 + 32,
-          "deferred: esp is exactly past NtReadFile's arguments", detail);
-    {
-        /* Zero timeout, so a regression returns instead of hanging. */
-        uint32_t args[4] = { h, 1 /* UserMode */, 1 /* Alertable */,
-                             TIMEOUT_VA };
-        memset(mem + TIMEOUT_VA, 0, 8);
-        call(2, args, 4);
-    }
-    snprintf(detail, sizeof detail, "status 0x%08X, runs %d", g_eax, apc_runs);
-    check(g_eax == 0xC0u && apc_runs == 1,
-          "deferred: the alertable wait runs it and returns STATUS_USER_APC",
-          detail);
-    snprintf(detail, sizeof detail, "esp 0x%08X, expected 0x%08X",
-             g_esp, STACK_VA + 4 + 16);
-    check(g_esp == STACK_VA + 4 + 16,
-          "deferred: esp is exactly past the wait's arguments", detail);
+    through_the_dispatcher(h);
 
     /* At the end of the file: fails at once, no APC, status block as it was. */
-    xbox_SetDeferredIoApc(0);
     apc_runs = 0;
     memset(mem + IOSB_VA, 0xCC, 8);
     {

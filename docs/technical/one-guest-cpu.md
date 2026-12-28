@@ -179,7 +179,7 @@ from the hardware.
 | A long host call holds the CPU until the catch takes it (3 ms). | latency; the log names the ordinal or hook to mark | `kernel_guest_cpu.c` (the list), `kernel_cpu.c` (the catch) |
 | The read-write lock calls are stubs; a real one must give up the CPU while it waits. | `lock.read_write` | `kernel_bridge.c`, `kernel_cpu.c` |
 | `KeEnterCriticalRegion` / `KeLeaveCriticalRegion` are no-ops, so a suspend stops a thread inside the region. | `lock.critical_region_suspend` | `kernel_bridge.c` |
-| `KeInsertQueueApc` is a stub: a routine queued with it never runs. `NtQueueApcThread`'s run in the thread's next alertable user-mode wait, and a file read's completion routine inside the read, as on the console. | | `kernel_bridge.c` |
+| `KeInsertQueueApc` is a stub: a routine queued with it never runs. `NtQueueApcThread`'s run in the thread's next alertable user-mode wait, and so does a file request's completion routine when it comes through `NtUserIoApcDispatcher` (`file-calls.md`). | | `kernel_bridge.c` |
 | Fibers share their host thread's state. DOAX's played without a problem seen; nothing tests them. | | |
 
 ## Writing game code

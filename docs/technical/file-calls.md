@@ -41,6 +41,19 @@ written.
   uncached one (`FILE_NO_INTERMEDIATE_BUFFERING`) returns `PENDING`, and
   several complete in the order they were issued.
 
+**Completion routines** (the APC routine of a read or write; kernel lab v13,
+hard disk only):
+
+- `NtUserIoApcDispatcher`, which `ReadFileEx` and `WriteFileEx` pass: the
+  title's routine runs only in the thread's next alertable user-mode wait
+  or sleep, which it ends with 0xC0 (`STATUS_USER_APC`).
+- Any other routine runs as soon as the request completes, inside the call
+  if that is then, and ends no wait.
+- One wait runs all that are queued, in one order with
+  `NtQueueApcThread`'s, and those the routines queue themselves.
+- A signalled object wins: an alertable wait on the file itself, once the
+  read is done, returns 0 and leaves the routine queued.
+
 **Directory scans** (`NtQueryDirectoryFile`):
 
 - The first call on a handle that matches nothing: 0xC000000F
@@ -92,6 +105,10 @@ results except those in section 3. Each case has a check in
   game through static-cling's defaults), as the rest of the asynchronous
   handling does.
 
+- A completion routine follows section 1: the dispatcher's go to the host
+  thread's own APC queue, as `NtQueueApcThread`'s do
+  (`bridge_complete_file_io`).
+
 ## 3. Differences left
 
 - **Order of a listing.** Windows lists alphabetically on NTFS and keeps no
@@ -103,6 +120,10 @@ results except those in section 3. Each case has a check in
 - **A read the cache can answer** returns `PENDING` here and `SUCCESS` on
   the console. Both are correct answers for a title; the read is complete
   and the event set either way.
+- **An uncached read** is complete when the call returns; the console's takes
+  about 2 ms more. A routine of the title's own then runs in the call, and
+  reads a completion routine issues run theirs in the same wait. These are
+  the 9 of the 70 `apc.*` lines (kernel lab v13) that differ.
 - **The POSIX backend** (Linux, macOS) has none of section 2: it cannot be
   built or tested on the machine these were made on.
 - **`NtOpenFile`** does not note asynchronous handles, so a read on a

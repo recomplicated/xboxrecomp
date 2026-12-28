@@ -264,7 +264,7 @@ VOID WakeAllConditionVariable(PCONDITION_VARIABLE cv)
 typedef enum { K_EVENT, K_SEM, K_MUTEX, K_THREAD, K_TIMER, K_HEAP,
                K_FILEMAP, K_FILE, K_WAITABLE_TIMER } w32_kind;
 
-#define W32_MAX_APC 16
+#define W32_MAX_APC 64
 
 typedef struct w32_object {
     w32_kind        kind;

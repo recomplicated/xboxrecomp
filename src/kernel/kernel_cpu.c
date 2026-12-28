@@ -1136,8 +1136,16 @@ void xbox_CpuBlockedOn(void *key)
     wait_on(&h, 1, 0);
 }
 
+/* On the console a signalled object wins over a routine queued to the thread,
+ * which stays queued (docs/technical/file-calls.md); on Windows the routine
+ * wins. So an alertable wait asks for the objects alone first. */
 static DWORD host_wait(const HANDLE *h, DWORD n, BOOL all, DWORD ms, BOOL alertable)
 {
+    if (alertable) {
+        DWORD r = host_wait(h, n, all, 0, FALSE);
+        if (r != WAIT_TIMEOUT)
+            return r;
+    }
     return n == 1 ? WaitForSingleObjectEx(h[0], ms, alertable)
                   : WaitForMultipleObjectsEx(n, h, all, ms, alertable);
 }

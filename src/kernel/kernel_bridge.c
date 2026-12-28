@@ -532,25 +532,12 @@ static RECOMP_TLS int g_is_spawned_thread = 0;
  * path is the rare one. */
 static RECOMP_TLS uint32_t g_thread_stack_top = 0;
 
-/* Deferred file I/O APCs; see xbox_SetDeferredIoApc and deliver_one_apc.
- *
- * Per thread, because an APC belongs to the thread that issued the request and
- * runs only when that thread waits alertably. 16 is generous: a title waits
- * between batches of reads, and an overflowing request is delivered inline
- * (the old behaviour) rather than dropped. */
-static int g_defer_io_apc = 0;
-#define IO_APC_QUEUE 16
-static RECOMP_TLS uint32_t g_io_apc[IO_APC_QUEUE][3];   /* routine, ctx, iosb */
-static RECOMP_TLS int g_io_apc_count = 0;
-
-void xbox_SetDeferredIoApc(int on) { g_defer_io_apc = on; }
-
-static int bridge_run_io_apcs(uint32_t alertable, uint32_t wait_mode);
-
-/* Routines NtQueueApcThread queued to this thread, for its alertable
- * user-mode waits. The host's own APC carries each over and ends the wait
- * (thread_apc_arrived); it runs inside the host's wait, off the guest CPU, so
- * the guest routine runs once the wait is back (bridge_run_thread_apcs). */
+/* Routines queued to this thread for its alertable user-mode waits, by
+ * NtQueueApcThread and by file requests with a completion routine (see
+ * bridge_complete_file_io). The host's own APC carries each over and ends the
+ * wait (thread_apc_arrived); it runs inside the host's wait, off the guest
+ * CPU, so the guest routine runs once the wait is back
+ * (bridge_run_thread_apcs). */
 struct thread_apc {
     struct thread_apc *next;
     uint32_t routine, arg[3];
@@ -2368,8 +2355,6 @@ static void bridge_NtWaitForSingleObject(void)
     uint32_t alertable   = STACK_ARG(1);
     uint32_t timeout_ptr = STACK_ARG(2);
 
-    if (bridge_run_io_apcs(alertable, 1))
-        return;
     g_eax = (uint32_t)xbox_NtWaitForSingleObject(
         handle, (BOOLEAN)alertable, XBOX_TO_NATIVE(timeout_ptr));
     bridge_run_thread_apcs();
@@ -2436,8 +2421,6 @@ static void bridge_NtWaitForSingleObjectEx(void)
                      STACK_ARG(0), handle, timeout_ptr ? "finite" : "INFINITE");
     }
 
-    if (bridge_run_io_apcs(alertable, wait_mode))
-        return;
     g_eax = (uint32_t)xbox_NtWaitForSingleObjectEx(
         handle, (KPROCESSOR_MODE)wait_mode, user_alertable(alertable, wait_mode),
         XBOX_TO_NATIVE(timeout_ptr));
@@ -2509,8 +2492,6 @@ static void bridge_NtWaitForMultipleObjectsEx(void)
         }
     }
 
-    if (bridge_run_io_apcs(alertable, wait_mode))
-        return;
     g_eax = (uint32_t)xbox_NtWaitForMultipleObjectsEx(
         count, handles, wait_type, user_alertable(alertable, wait_mode),
         XBOX_TO_NATIVE(timeout_ptr));
@@ -2619,8 +2600,6 @@ static void bridge_KeDelayExecutionThread(void)
     uint32_t interval_ptr = STACK_ARG(2);
 
 
-    if (bridge_run_io_apcs(alertable, wait_mode))
-        return;
     g_eax = (uint32_t)xbox_KeDelayExecutionThread(
         (KPROCESSOR_MODE)wait_mode, user_alertable(alertable, wait_mode),
         XBOX_TO_NATIVE(interval_ptr));
@@ -4423,13 +4402,11 @@ static void bridge_NtOpenFile(void)
  * cache-partition setup does exactly that, gives up after its 5-second SleepEx,
  * and asserts "setup for new cache file failed (#0)".
  *
- * ponytail: by default the APC runs inline here rather than at the next
- * alertable wait (xbox_SetDeferredIoApc(1) defers it, as the hardware does).
- * The data really is ready by then, so the observable result matches; a title
- * that depends on the APC *not* having run yet would notice, and Fallout:
- * Brotherhood of Steel does (see bridge_run_io_apcs). Deferral made no
- * difference to Halo's map streamer (it still issues one 14 KB batch and
- * stops), so it stays opt-in until the other titles have been checked.
+ * When the routine runs depends on which it is, as measured on the console
+ * (docs/technical/file-calls.md). NtUserIoApcDispatcher, which ReadFileEx and
+ * WriteFileEx pass, waits for the thread's next alertable user-mode wait and
+ * ends it. Any other runs as soon as the request completes, here inside the
+ * call, and ends no wait.
  */
 recomp_func_t recomp_lookup_kernel(uint32_t xbox_va);
 
@@ -4475,67 +4452,6 @@ static void deliver_one_apc(uint32_t apc_routine, uint32_t apc_context,
     }
 }
 
-/* Per-thread pending-APC ring. An APC is delivered on the thread that issued
- * the request, which is also the thread that waits, so thread-local is right. */
-static void bridge_complete_file_io(uint32_t event_token, uint32_t apc_routine,
-                                    uint32_t apc_context, uint32_t iostatus)
-{
-    if (event_token) {
-        HANDLE ev = bridge_resolve_handle(event_token);
-        if (ev) SetEvent(ev);
-    }
-    if (apc_routine) {
-        if (g_defer_io_apc && g_io_apc_count < IO_APC_QUEUE) {
-            uint32_t *q = g_io_apc[g_io_apc_count++];
-            q[0] = apc_routine; q[1] = apc_context; q[2] = iostatus;
-        } else {
-            deliver_one_apc(apc_routine, apc_context, iostatus, 0);
-        }
-    }
-}
-
-/* An alertable user-mode wait with APCs queued runs them all and returns
- * STATUS_USER_APC without waiting, as the real kernel does. Fallout: Brotherhood
- * of Steel's streamer (sub_00038EE0) marks a slot busy after ReadFileEx and
- * waits on the file handle for the completion to clear it; run inline, the
- * completion cleared the flag before it was set and the wait never ended.
- *
- * The queue is copied out first: a completion routine may issue the next read,
- * which queues again, and that one belongs to the next wait. */
-static int bridge_run_io_apcs(uint32_t alertable, uint32_t wait_mode)
-{
-    uint32_t q[IO_APC_QUEUE][3];
-    int n = g_io_apc_count, i;
-
-    if (!alertable || wait_mode != 1 /* UserMode */ || n == 0)
-        return 0;
-    memcpy(q, g_io_apc, sizeof(q[0]) * n);
-    g_io_apc_count = 0;
-    for (i = 0; i < n; i++)
-        deliver_one_apc(q[i][0], q[i][1], q[i][2], 0);
-    g_eax = 0x000000C0u;                 /* STATUS_USER_APC */
-    return 1;
-}
-
-/* After a wait: the routines that ended it, in the order they were queued.
- * The wait then answers STATUS_USER_APC, as measured on the console
- * (conformance/kernel_threads, io.apc_*). One queued by a routine waits for
- * the next alertable wait. */
-static void bridge_run_thread_apcs(void)
-{
-    struct thread_apc *a = g_thread_apcs, *next;
-
-    if (!a)
-        return;
-    g_thread_apcs = g_thread_apcs_last = NULL;
-    for (; a; a = next) {
-        next = a->next;
-        deliver_one_apc(a->routine, a->arg[0], a->arg[1], a->arg[2]);
-        free(a);
-    }
-    g_eax = 0x000000C0u;                 /* STATUS_USER_APC */
-}
-
 static VOID WINAPI thread_apc_arrived(ULONG_PTR param)
 {
     struct thread_apc *a = (struct thread_apc *)param;
@@ -4545,6 +4461,72 @@ static VOID WINAPI thread_apc_arrived(ULONG_PTR param)
     else
         g_thread_apcs = a;
     g_thread_apcs_last = a;
+}
+
+/* 0 when the host does not take it (the reason is in GetLastError). */
+static int queue_thread_apc(HANDLE thread, uint32_t routine, uint32_t arg0,
+                            uint32_t arg1, uint32_t arg2)
+{
+    struct thread_apc *a = (struct thread_apc *)calloc(1, sizeof *a);
+
+    if (!a) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return 0;
+    }
+    a->routine = routine;
+    a->arg[0] = arg0;
+    a->arg[1] = arg1;
+    a->arg[2] = arg2;
+    if (QueueUserAPC(thread_apc_arrived, thread, (ULONG_PTR)a))
+        return 1;
+    free(a);
+    return 0;
+}
+
+static int is_io_apc_dispatcher(uint32_t va)
+{
+    return va >= KERNEL_VA_BASE && va < KERNEL_VA_END
+        && g_slot_ordinals[(va - KERNEL_VA_BASE) / 4] == 232;
+}
+
+static void bridge_complete_file_io(uint32_t event_token, uint32_t apc_routine,
+                                    uint32_t apc_context, uint32_t iostatus)
+{
+    if (event_token) {
+        HANDLE ev = bridge_resolve_handle(event_token);
+        if (ev) SetEvent(ev);
+    }
+    if (!apc_routine)
+        return;
+    if (is_io_apc_dispatcher(apc_routine)) {
+        if (queue_thread_apc(GetCurrentThread(), apc_routine, apc_context, iostatus, 0))
+            return;
+        xbox_HostLog("  [KERNEL] completion routine 0x%08X not queued (error %lu), run at once\n",
+                     apc_context, (unsigned long)GetLastError());
+    }
+    deliver_one_apc(apc_routine, apc_context, iostatus, 0);
+}
+
+/* After a wait: the routines that ended it, in the order they were queued,
+ * and any they queue themselves, until none is left. The wait then answers
+ * STATUS_USER_APC, as measured on the console. */
+static void bridge_run_thread_apcs(void)
+{
+    struct thread_apc *a;
+
+    if (!g_thread_apcs)
+        return;
+    do {
+        while ((a = g_thread_apcs) != NULL) {
+            g_thread_apcs = a->next;
+            if (!g_thread_apcs)
+                g_thread_apcs_last = NULL;
+            deliver_one_apc(a->routine, a->arg[0], a->arg[1], a->arg[2]);
+            free(a);
+        }
+        SleepEx(0, TRUE);       /* takes over what the routines queued */
+    } while (g_thread_apcs);
+    g_eax = 0x000000C0u;                 /* STATUS_USER_APC */
 }
 
 /* -- XeLoadSection / XeUnloadSection (ordinals 327/328, 1 arg = 4 bytes) --
@@ -9395,22 +9377,14 @@ static void bridge_NtProtectVirtualMemory(void)
 static void bridge_NtQueueApcThread(void)
 {
     HANDLE thread = bridge_resolve_handle(STACK_ARG(0));
-    struct thread_apc *a = (struct thread_apc *)calloc(1, sizeof *a);
 
-    if (!a) {
-        g_eax = 0xC0000017u;             /* STATUS_NO_MEMORY */
-        return;
-    }
-    a->routine = STACK_ARG(1);
-    a->arg[0]  = STACK_ARG(2);
-    a->arg[1]  = STACK_ARG(3);
-    a->arg[2]  = STACK_ARG(4);
-    if (!QueueUserAPC(thread_apc_arrived, thread, (ULONG_PTR)a)) {
+    if (!queue_thread_apc(thread, STACK_ARG(1), STACK_ARG(2), STACK_ARG(3), STACK_ARG(4))) {
+        DWORD error = GetLastError();
         xbox_HostLog("  [KERNEL] NtQueueApcThread: token=0x%08X handle=%p "
                      "routine=0x%08X not queued (error %lu)\n", STACK_ARG(0),
-                     thread, a->routine, (unsigned long)GetLastError());
-        free(a);
-        g_eax = 0xC0000008u;             /* STATUS_INVALID_HANDLE */
+                     thread, STACK_ARG(1), (unsigned long)error);
+        g_eax = error == ERROR_NOT_ENOUGH_MEMORY ? 0xC0000017u  /* STATUS_NO_MEMORY */
+                                                 : 0xC0000008u; /* STATUS_INVALID_HANDLE */
         return;
     }
     g_eax = 0;
@@ -9561,9 +9535,7 @@ static void bridge_NtSetTimerEx(void)
 
 /* --- NtSignalAndWaitForSingleObjectEx (ordinal 230, 5 args = 20 bytes) ---
  * (SignalHandle, WaitHandle, WaitMode, Alertable, Timeout). The stub returned
- * success without signalling, so a thread waiting on SignalHandle never woke.
- * Queued guest I/O APCs are not run here, unlike the plain waits: running them
- * first would return before the signal. NtQueueApcThread's end the wait. */
+ * success without signalling, so a thread waiting on SignalHandle never woke. */
 static void bridge_NtSignalAndWaitForSingleObjectEx(void)
 {
     uint32_t alertable   = STACK_ARG(3);
