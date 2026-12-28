@@ -2,72 +2,76 @@
 #include "apu_gp_chain.h"
 static void test_chain(dsp_t *s)
 {
+    int64_t a = s->a, b = s->b, icount = s->icount;
+    uint32_t sr = s->sr, x0 = s->x0, x1 = s->x1, y0 = s->y0, y1 = s->y1, m0 = s->m[0], m1 = s->m[1], m2 = s->m[2], m3 = s->m[3], m4 = s->m[4], m5 = s->m[5], m6 = s->m[6], m7 = s->m[7], n0 = s->n[0], n1 = s->n[1], n2 = s->n[2], n3 = s->n[3], n4 = s->n[4], n5 = s->n[5], n6 = s->n[6], n7 = s->n[7], r0 = s->r[0], r1 = s->r[1], r2 = s->r[2], r3 = s->r[3], r4 = s->r[4], r5 = s->r[5], r6 = s->r[6], r7 = s->r[7];
     uint32_t ea, st_a[16], st_c[16]; int st_kind[16], sp = 0, ssp = 0;
-    const int64_t stop = s->icount + 2000000;
+    const int64_t stop = icount + 2000000;
     (void)ea;
-L_0000: s->icount++; /* movep #$90,x:$FFFFD4 */
+L_0000: icount++; /* movep #$90,x:$FFFFD4 */
     { uint32_t v; v = 0x90u; wr(s, 0, 0xFFFFD4u, v); }
-L_0002: s->icount++; /* movep #$1,x:$FFFFD6 */
+L_0002: icount++; /* movep #$1,x:$FFFFD6 */
     { uint32_t v; v = 0x1u; wr(s, 0, 0xFFFFD6u, v); }
-L_0004: s->icount++; /* movep #$80,x:$FFFFC5 */
+L_0004: icount++; /* movep #$80,x:$FFFFC5 */
     { uint32_t v; v = 0x80u; wr(s, 0, 0xFFFFC5u, v); }
-L_0006: s->icount++; /* move x:$80,x0 */
-    { uint32_t v; v = rd(s, 0, 0x80u); s->x0 = (v) & M24; }
-L_0008: s->icount++; /* move #$14C0,r0 */
-    { uint32_t v; v = 0x14C0u; s->r[0] = (v) & M24; }
-L_000A: s->icount++; /* move #$1400,r1 */
-    { uint32_t v; v = 0x1400u; s->r[1] = (v) & M24; }
-L_000C: s->icount++; /* move #$100,r2 */
-    { uint32_t v; v = 0x100u; s->r[2] = (v) & M24; }
-L_000E: s->icount++; /* move #$C20,r3 */
-    { uint32_t v; v = 0xC20u; s->r[3] = (v) & M24; }
-L_0010: s->icount++; /* dor #$20,$19 */
-    { uint32_t c; c = 0x20u; if (!c) goto L_001A; if (ssp + 2 > 16) { s->err = 40; return; } st_kind[sp] = 1; st_a[sp] = 0x19; st_c[sp] = c; sp++; ssp += 2; }
-L_0012: s->icount++; /* move x:(r0)+,x1 */
-    if (s->icount > stop) { s->err = 44; s->at = 0x12; return; }
-    { uint32_t v; if (s->m[0] != M24) { s->err = 30; return; } ea = s->r[0]; s->r[0] = (s->r[0] + 1u) & M24; v = rd(s, 0, ea); s->x1 = (v) & M24; }
-L_0013: s->icount++; /* clr a */
-    s->a = 0; flags(s, 0, 0);
-L_0014: s->icount++; /* macr x1,x0,a */
-    { int ovf = 0, st = 0; int64_t r; r = wrap56(s->a + (((int64_t)(sx24(s->x1)) * sx24(s->x0) * 2)), &ovf); { int rb = 24 - !!(s->sr & SR_S1) + !!(s->sr & SR_S0); int64_t half = (int64_t)1 << (rb - 1), low = r & (((int64_t)1 << rb) - 1); r -= low; if (low > half || (low == half && (r >> rb & 1))) r += (int64_t)1 << rb; r = wrap56(r, &ovf); } r = sat(s, r, 1, &st); s->a = r; flags(s, r, ovf || st); }
-L_0015: s->icount++; /* move x:(r2)+,y1 */
-    { uint32_t v; if (s->m[2] != M24) { s->err = 30; return; } ea = s->r[2]; s->r[2] = (s->r[2] + 1u) & M24; v = rd(s, 0, ea); s->y1 = (v) & M24; }
-L_0016: s->icount++; /* add y1,a */
-    { int ovf = 0, st = 0; int64_t r; r = wrap56(s->a + (sx24(s->y1) * ((int64_t)1 << 24)), &ovf); r = sat(s, r, 0, &st); s->a = r; flags(s, r, ovf || st); }
-L_0017: s->icount++; /* move a,x:(r1)+ */
-    { uint32_t v; v = limit24(s->sr, s->a); if (s->m[1] != M24) { s->err = 30; return; } ea = s->r[1]; s->r[1] = (s->r[1] + 1u) & M24; wr(s, 0, ea, v); }
-L_0018: s->icount++; /* asr a */
-    { int st = 0, k, carry; uint64_t raw = (uint64_t)s->a & 0x00FFFFFFFFFFFFFFull; int64_t r; k = 1; r = s->a >> (k > 63 ? 63 : k); carry = k && (raw >> (k - 1) & 1); r = sat(s, r, 0, &st); s->a = r; flags(s, r, st); s->sr = (s->sr & ~SR_C) | (carry ? SR_C : 0); }
-L_0019: s->icount++; /* move a,x:(r3)+ */
-    if (s->icount > stop) { s->err = 44; s->at = 0x19; return; }
-    { uint32_t v; v = limit24(s->sr, s->a); if (s->m[3] != M24) { s->err = 30; return; } ea = s->r[3]; s->r[3] = (s->r[3] + 1u) & M24; wr(s, 0, ea, v); }
+L_0006: icount++; /* move x:$80,x0 */
+    { uint32_t v; v = rd(s, 0, 0x80u); x0 = (v) & M24; }
+L_0008: icount++; /* move #$14C0,r0 */
+    { uint32_t v; v = 0x14C0u; r0 = (v) & M24; }
+L_000A: icount++; /* move #$1400,r1 */
+    { uint32_t v; v = 0x1400u; r1 = (v) & M24; }
+L_000C: icount++; /* move #$100,r2 */
+    { uint32_t v; v = 0x100u; r2 = (v) & M24; }
+L_000E: icount++; /* move #$C20,r3 */
+    { uint32_t v; v = 0xC20u; r3 = (v) & M24; }
+L_0010: icount++; /* dor #$20,$19 */
+    { uint32_t c; c = 0x20u; if (!c) goto L_001A; if (ssp + 2 > 16) { s->err = 40; goto out; } st_kind[sp] = 1; st_a[sp] = 0x19; st_c[sp] = c; sp++; ssp += 2; }
+L_0012: icount++; /* move x:(r0)+,x1 */
+    if (icount > stop) { s->err = 44; s->at = 0x12; goto out; }
+    { uint32_t v; if (m0 != M24) { s->err = 30; goto out; } ea = r0; r0 = (r0 + 1u) & M24; v = rd(s, 0, ea); x1 = (v) & M24; }
+L_0013: icount++; /* clr a */
+    a = 0; sr = flags(sr, 0, 0);
+L_0014: icount++; /* macr x1,x0,a */
+    { int ovf = 0, st = 0; int64_t r; r = wrap56(a + (((int64_t)(sx24(x1)) * sx24(x0) * 2)), &ovf); { int rb = 24 - !!(sr & SR_S1) + !!(sr & SR_S0); int64_t half = (int64_t)1 << (rb - 1), low = r & (((int64_t)1 << rb) - 1); r -= low; if (low > half || (low == half && (r >> rb & 1))) r += (int64_t)1 << rb; r = wrap56(r, &ovf); } r = sat(sr, r, 1, &st); a = r; sr = flags(sr, r, ovf || st); }
+L_0015: icount++; /* move x:(r2)+,y1 */
+    { uint32_t v; if (m2 != M24) { s->err = 30; goto out; } ea = r2; r2 = (r2 + 1u) & M24; v = rd(s, 0, ea); y1 = (v) & M24; }
+L_0016: icount++; /* add y1,a */
+    { int ovf = 0, st = 0; int64_t r; r = wrap56(a + (sx24(y1) * ((int64_t)1 << 24)), &ovf); r = sat(sr, r, 0, &st); a = r; sr = flags(sr, r, ovf || st); }
+L_0017: icount++; /* move a,x:(r1)+ */
+    { uint32_t v; v = limit24(sr, a); if (m1 != M24) { s->err = 30; goto out; } ea = r1; r1 = (r1 + 1u) & M24; wr(s, 0, ea, v); }
+L_0018: icount++; /* asr a */
+    { int st = 0, k, carry; uint64_t raw = (uint64_t)a & 0x00FFFFFFFFFFFFFFull; int64_t r; k = 1; r = a >> (k > 63 ? 63 : k); carry = k && (raw >> (k - 1) & 1); r = sat(sr, r, 0, &st); a = r; sr = flags(sr, r, st); sr = (sr & ~SR_C) | (carry ? SR_C : 0); }
+L_0019: icount++; /* move a,x:(r3)+ */
+    if (icount > stop) { s->err = 44; s->at = 0x19; goto out; }
+    { uint32_t v; v = limit24(sr, a); if (m3 != M24) { s->err = 30; goto out; } ea = r3; r3 = (r3 + 1u) & M24; wr(s, 0, ea, v); }
     if (sp && st_kind[sp - 1] == 1 && st_a[sp - 1] == 0x19) { if (--st_c[sp - 1]) goto L_0012; sp--; ssp -= 2; }
-L_001A: s->icount++; /* bsr $1D */
-    { if (ssp + 1 > 16) { s->err = 40; return; } st_kind[sp] = 0; st_a[sp] = 0x1Cu; sp++; ssp++; goto L_001D; }
-L_001C: s->icount++; /* rts */
+L_001A: icount++; /* bsr $1D */
+    { if (ssp + 1 > 16) { s->err = 40; goto out; } st_kind[sp] = 0; st_a[sp] = 0x1Cu; sp++; ssp++; goto L_001D; }
+L_001C: icount++; /* rts */
     goto do_rts;
-L_001D: s->icount++; /* move x:$1440,a */
-    if (s->icount > stop) { s->err = 44; s->at = 0x1D; return; }
-    { uint32_t v; v = rd(s, 0, 0x1440u); s->a = sx24(v) << 24; }
-L_001F: s->icount++; /* move a,x:$C60 */
-    { uint32_t v; v = limit24(s->sr, s->a); wr(s, 0, 0xC60u, v); }
-L_0021: s->icount++; /* move x:$81,x0 */
-    { uint32_t v; v = rd(s, 0, 0x81u); s->x0 = (v) & M24; }
-L_0023: s->icount++; /* move x0,x:$1480 */
-    { uint32_t v; v = s->x0; wr(s, 0, 0x1480u, v); }
-L_0025: s->icount++; /* rts */
+L_001D: icount++; /* move x:$1440,a */
+    if (icount > stop) { s->err = 44; s->at = 0x1D; goto out; }
+    { uint32_t v; v = rd(s, 0, 0x1440u); a = sx24(v) << 24; }
+L_001F: icount++; /* move a,x:$C60 */
+    { uint32_t v; v = limit24(sr, a); wr(s, 0, 0xC60u, v); }
+L_0021: icount++; /* move x:$81,x0 */
+    { uint32_t v; v = rd(s, 0, 0x81u); x0 = (v) & M24; }
+L_0023: icount++; /* move x0,x:$1480 */
+    { uint32_t v; v = x0; wr(s, 0, 0x1480u, v); }
+L_0025: icount++; /* rts */
     goto do_rts;
     goto done;
 do_rts:
     if (!sp) goto done;                   /* the chain's own return */
-    if (st_kind[sp - 1] != 0) { s->err = 41; return; }
+    if (st_kind[sp - 1] != 0) { s->err = 41; goto out; }
     sp--; ssp--;
     switch (st_a[sp]) {
     case 0x1C: goto L_001C;
     }
-    s->err = 42; return;
+    s->err = 42; goto out;
 done:
     if (sp) s->err = 43;
+out:
+    s->a = a; s->b = b; s->icount = icount; s->sr = sr; s->x0 = x0; s->x1 = x1; s->y0 = y0; s->y1 = y1; s->m[0] = m0; s->m[1] = m1; s->m[2] = m2; s->m[3] = m3; s->m[4] = m4; s->m[5] = m5; s->m[6] = m6; s->m[7] = m7; s->n[0] = n0; s->n[1] = n1; s->n[2] = n2; s->n[3] = n3; s->n[4] = n4; s->n[5] = n5; s->n[6] = n6; s->n[7] = n7; s->r[0] = r0; s->r[1] = r1; s->r[2] = r2; s->r[3] = r3; s->r[4] = r4; s->r[5] = r5; s->r[6] = r6; s->r[7] = r7;
 }
 
 static const apu_gp_chain chains[] = {

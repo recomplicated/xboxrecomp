@@ -130,11 +130,11 @@ static inline uint32_t acc_get(int64_t v, int part)
     return (uint32_t)((int32_t)(int8_t)(raw >> 48)) & M24;
 }
 /* Arithmetic saturation mode (SR bit 20), judged from bits 55, 48 and 47. */
-static inline int64_t sat(dsp_t *s, int64_t v, int rounded, int *satd)
+static inline int64_t sat(uint32_t sr, int64_t v, int rounded, int *satd)
 {
     uint64_t raw;
     int e7, e0, b47;
-    if (!(s->sr & SR_SM)) return v;
+    if (!(sr & SR_SM)) return v;
     raw = (uint64_t)v & 0x00FFFFFFFFFFFFFFull;
     e7 = (int)(raw >> 55 & 1); e0 = (int)(raw >> 48 & 1); b47 = (int)(raw >> 47 & 1);
     if (e7 == e0 && e0 == b47) return v;
@@ -142,18 +142,19 @@ static inline int64_t sat(dsp_t *s, int64_t v, int rounded, int *satd)
     if (!e7) return rounded ? ((int64_t)0x7FFFFF << 24) : (((int64_t)1 << 47) - 1);
     return -((int64_t)1 << 47);
 }
-static inline void flags(dsp_t *s, int64_t v, int ovf)
+static inline uint32_t flags(uint32_t sr, int64_t v, int ovf)
 {
-    uint32_t sr = s->sr & ~(SR_N | SR_Z | SR_V);
+    sr &= ~(SR_N | SR_Z | SR_V);
     if (v < 0) sr |= SR_N;
     if (v == 0) sr |= SR_Z;
     if (ovf) sr |= SR_V;
-    s->sr = sr;
+    return sr;
 }
-#define FN (!!(s->sr & SR_N))
-#define FZ (!!(s->sr & SR_Z))
-#define FV (!!(s->sr & SR_V))
-#define FC (!!(s->sr & SR_C))
+/* In a chain, whose registers are locals. */
+#define FN (!!(sr & SR_N))
+#define FZ (!!(sr & SR_Z))
+#define FV (!!(sr & SR_V))
+#define FC (!!(sr & SR_C))
 
 /* Peripherals: the frame flag and the DMA engine (registers from xemu's
  * map; their behaviour as the console showed it). */

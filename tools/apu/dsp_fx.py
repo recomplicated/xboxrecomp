@@ -712,12 +712,8 @@ class Emit:
         self.loop_start = {p[3][1][1]: p[0] + p[1] for p in self.prog if p[2] == "dor"}
 
     def reg(self, r):
-        if r in REG24:
-            return f"s->{r}"
-        if r in AREG:
-            return f"s->{r[0]}[{r[1]}]"
-        if r == "sr":
-            return "s->sr"
+        if r in REG24 or r in AREG or r == "sr":
+            return r
         raise Unsupported(r)
 
     def ea(self, o):
@@ -727,15 +723,15 @@ class Emit:
         if mode == "abs":
             return "", (y, f"0x{rest[0]:X}u")
         r = rest[0]
-        chk = f"if (s->m[{r}] != M24) {{ s->err = 30; return; }} "
+        chk = f"if (m{r} != M24) {{ s->err = 30; goto out; }} "
         if mode == "ind":
-            return chk, (y, f"s->r[{r}]")
+            return chk, (y, f"r{r}")
         if mode == "disp":
-            return chk, (y, f"((s->r[{r}] + (uint32_t){rest[1]}) & M24)")
+            return chk, (y, f"((r{r} + (uint32_t){rest[1]}) & M24)")
         if mode == "idxn":
-            return chk, (y, f"((s->r[{r}] + s->n[{r}]) & M24)")
-        step = {"inc": "1u", "dec": "(uint32_t)-1", "incn": f"s->n[{r}]", "decn": f"(uint32_t)-s->n[{r}]"}[mode]
-        return chk + f"ea = s->r[{r}]; s->r[{r}] = (s->r[{r}] + {step}) & M24; ", (y, "ea")
+            return chk, (y, f"((r{r} + n{r}) & M24)")
+        step = {"inc": "1u", "dec": "(uint32_t)-1", "incn": f"n{r}", "decn": f"(uint32_t)-n{r}"}[mode]
+        return chk + f"ea = r{r}; r{r} = (r{r} + {step}) & M24; ", (y, "ea")
 
     def get(self, o):
         """-> (pre, expression) 24-bit value."""
@@ -747,9 +743,9 @@ class Emit:
             return pre, f"rd(s, {y}, {a})"
         r = o[1]
         if r in ACC:
-            return "", f"limit24(s->sr, s->{r})"
+            return "", f"limit24(sr, {r})"
         if r in ACCPART:
-            return "", f"acc_get(s->{r[0]}, {r[1]})"
+            return "", f"acc_get({r[0]}, {r[1]})"
         return "", self.reg(r)
 
     def put(self, o, v):
@@ -758,14 +754,14 @@ class Emit:
             return f"{pre}wr(s, {y}, {a}, {v});"
         r = o[1]
         if r in ACC:
-            return f"s->{r} = sx24({v}) << 24;"
+            return f"{r} = sx24({v}) << 24;"
         if r in ACCPART:
-            return f"s->{r[0]} = acc_set(s->{r[0]}, {r[1]}, {v});"
+            return f"{r[0]} = acc_set({r[0]}, {r[1]}, {v});"
         return f"{self.reg(r)} = ({v}) & M24;"
 
     def alu_src(self, o):
         if o[0] == "reg" and o[1] in ACC:
-            return "", f"s->{o[1]}"
+            return "", o[1]
         pre, e = self.get(o)
         return pre, f"(sx24({e}) * ((int64_t)1 << 24))"
 
@@ -799,21 +795,21 @@ class Emit:
             return ""
         if op == "or":
             (_, imm, _), d = ops
-            return (f"{{ uint32_t a1 = acc_get(s->{d[1]}, 1) | 0x{imm:X}u; s->{d[1]} = acc_set(s->{d[1]}, 1, a1); "
-                    f"s->sr &= ~(SR_N | SR_Z | SR_V); if (a1 & 0x800000) s->sr |= SR_N; if (!a1) s->sr |= SR_Z; }}")
+            return (f"{{ uint32_t a1 = acc_get({d[1]}, 1) | 0x{imm:X}u; {d[1]} = acc_set({d[1]}, 1, a1); "
+                    f"sr &= ~(SR_N | SR_Z | SR_V); if (a1 & 0x800000) sr |= SR_N; if (!a1) sr |= SR_Z; }}")
         if op in ("andi", "ori"):
             (_, imm, _), (_, r) = ops
             sh = {"mr": 8, "ccr": 0}[r]
             if op == "andi":
-                return f"s->sr &= 0x{((imm << sh) | ~(0xFF << sh)) & M24:X}u;"
-            return f"s->sr |= 0x{imm << sh:X}u;"
+                return f"sr &= 0x{((imm << sh) | ~(0xFF << sh)) & M24:X}u;"
+            return f"sr |= 0x{imm << sh:X}u;"
         if op in ("abs", "neg"):
             d = ops[0][1]
-            e = f"-s->{d}" if op == "neg" else f"(s->{d} < 0 ? -s->{d} : s->{d})"
-            return (f"{{ int ovf = 0, st = 0; int64_t r = wrap56({e}, &ovf); r = sat(s, r, 0, &st); "
-                    f"s->{d} = r; flags(s, r, ovf || st); }}")
+            e = f"-{d}" if op == "neg" else f"({d} < 0 ? -{d} : {d})"
+            return (f"{{ int ovf = 0, st = 0; int64_t r = wrap56({e}, &ovf); r = sat(sr, r, 0, &st); "
+                    f"{d} = r; sr = flags(sr, r, ovf || st); }}")
         if op == "max":
-            return "{ int done = s->b - s->a <= 0; if (done) s->b = s->a; s->sr = (s->sr & ~SR_C) | (done ? 0 : SR_C); }"
+            return "{ int done = b - a <= 0; if (done) b = a; sr = (sr & ~SR_C) | (done ? 0 : SR_C); }"
         if op in ("move", "movec", "movep"):
             s_, d = ops
             if s_[0] == "imm" and n == 1 and op == "move" and d[0] == "reg" and (d[1] in REG24 or d[1] in ACC):
@@ -823,15 +819,15 @@ class Emit:
             return f"{{ uint32_t v; {pre}v = {v}; {self.put(d, 'v')} }}"
         if op == "lua":
             _, r, off = ops[0]
-            return f"{self.reg(ops[1][1])} = (s->r[{r}] + (uint32_t){off}) & M24;"
+            return f"{self.reg(ops[1][1])} = (r{r} + (uint32_t){off}) & M24;"
         if op in ("add", "sub", "cmp"):
             s_, d = ops
             pre, sv = self.alu_src(s_)
             sign = "+" if op == "add" else "-"
-            c = f"{{ int ovf = 0, st = 0; int64_t r; {pre}r = wrap56(s->{d[1]} {sign} {sv}, &ovf); "
+            c = f"{{ int ovf = 0, st = 0; int64_t r; {pre}r = wrap56({d[1]} {sign} {sv}, &ovf); "
             if op == "cmp":
-                return c + "flags(s, r, ovf); }"
-            return c + f"r = sat(s, r, 0, &st); s->{d[1]} = r; flags(s, r, ovf || st); }}"
+                return c + "sr = flags(sr, r, ovf); }"
+            return c + f"r = sat(sr, r, 0, &st); {d[1]} = r; sr = flags(sr, r, ovf || st); }}"
         if op in ("mpy", "mac", "macr", "mpyi"):
             if op == "mpyi":
                 (_, imm, sign), s2, d = ops
@@ -845,20 +841,20 @@ class Emit:
                 e1 = f"sx24({e1})"
                 neg = False
             prod = f"({'-' if neg else ''}((int64_t)({e1}) * sx24({e2}) * 2))"
-            acc = "0" if op in ("mpy", "mpyi") else f"s->{d[1]}"
+            acc = "0" if op in ("mpy", "mpyi") else d[1]
             c = f"{{ int ovf = 0, st = 0; int64_t r; {p1}{p2}r = wrap56({acc} + {prod}, &ovf); "
             if op == "macr":
-                c += ("{ int rb = 24 - !!(s->sr & SR_S1) + !!(s->sr & SR_S0); "
+                c += ("{ int rb = 24 - !!(sr & SR_S1) + !!(sr & SR_S0); "
                       "int64_t half = (int64_t)1 << (rb - 1), low = r & (((int64_t)1 << rb) - 1); r -= low; "
                       "if (low > half || (low == half && (r >> rb & 1))) r += (int64_t)1 << rb; "
                       "r = wrap56(r, &ovf); } ")
-            return c + f"r = sat(s, r, {1 if op == 'macr' else 0}, &st); s->{d[1]} = r; flags(s, r, ovf || st); }}"
+            return c + f"r = sat(sr, r, {1 if op == 'macr' else 0}, &st); {d[1]} = r; sr = flags(sr, r, ovf || st); }}"
         if op == "clr":
-            return f"s->{ops[0][1]} = 0;" + ("" if cond else " flags(s, 0, 0);")
+            return f"{ops[0][1]} = 0;" + ("" if cond else " sr = flags(sr, 0, 0);")
         if op == "and":
             (_, imm, _), d = ops
-            return (f"{{ uint32_t a1 = acc_get(s->{d[1]}, 1) & 0x{imm:X}u; s->{d[1]} = acc_set(s->{d[1]}, 1, a1); "
-                    f"s->sr &= ~(SR_N | SR_Z | SR_V); if (a1 & 0x800000) s->sr |= SR_N; if (!a1) s->sr |= SR_Z; }}")
+            return (f"{{ uint32_t a1 = acc_get({d[1]}, 1) & 0x{imm:X}u; {d[1]} = acc_set({d[1]}, 1, a1); "
+                    f"sr &= ~(SR_N | SR_Z | SR_V); if (a1 & 0x800000) sr |= SR_N; if (!a1) sr |= SR_Z; }}")
         if op in ("asl", "asr"):
             if len(ops) == 1:
                 pre, k, s_, d = "", "1", ops[0], ops[0]
@@ -870,13 +866,13 @@ class Emit:
                     pre, e = self.get(c_)
                     k = f"(int)({e} & 0x3F)"
             if op == "asl":
-                return (f"{{ int st = 0, k, ovf = 0, carry; uint64_t raw = (uint64_t)s->{s_[1]} & 0x00FFFFFFFFFFFFFFull; int64_t r; {pre}k = {k}; "
+                return (f"{{ int st = 0, k, ovf = 0, carry; uint64_t raw = (uint64_t){s_[1]} & 0x00FFFFFFFFFFFFFFull; int64_t r; {pre}k = {k}; "
                         f"r = k >= 56 ? 0 : (int64_t)((raw << k) << 8) >> 8; carry = k && k <= 56 && (raw >> (56 - k) & 1); "
                         f"if (k) {{ uint64_t top = k >= 55 ? raw : raw >> (55 - k); uint64_t all = k >= 55 ? 0x00FFFFFFFFFFFFFFull : (((uint64_t)1 << (k + 1)) - 1); ovf = top != 0 && top != all; }} "
-                        f"r = sat(s, r, 0, &st); s->{d[1]} = r; flags(s, r, ovf || st); s->sr = (s->sr & ~SR_C) | (carry ? SR_C : 0); }}")
-            return (f"{{ int st = 0, k, carry; uint64_t raw = (uint64_t)s->{s_[1]} & 0x00FFFFFFFFFFFFFFull; int64_t r; {pre}k = {k}; "
-                    f"r = s->{s_[1]} >> (k > 63 ? 63 : k); carry = k && (raw >> (k - 1) & 1); "
-                    f"r = sat(s, r, 0, &st); s->{d[1]} = r; flags(s, r, st); s->sr = (s->sr & ~SR_C) | (carry ? SR_C : 0); }}")
+                        f"r = sat(sr, r, 0, &st); {d[1]} = r; sr = flags(sr, r, ovf || st); sr = (sr & ~SR_C) | (carry ? SR_C : 0); }}")
+            return (f"{{ int st = 0, k, carry; uint64_t raw = (uint64_t){s_[1]} & 0x00FFFFFFFFFFFFFFull; int64_t r; {pre}k = {k}; "
+                    f"r = {s_[1]} >> (k > 63 ? 63 : k); carry = k && (raw >> (k - 1) & 1); "
+                    f"r = sat(sr, r, 0, &st); {d[1]} = r; sr = flags(sr, r, st); sr = (sr & ~SR_C) | (carry ? SR_C : 0); }}")
         if op in ("bset", "bclr"):
             (_, b), o = ops
             fx = f"v | (1u << {b})" if op == "bset" else f"v & ~(1u << {b})"
@@ -905,7 +901,7 @@ class Emit:
                 ret = "ret"
                 pre = (f"uint32_t ret = 0x{nxt:X}u; if (sp && st_kind[sp - 1] == 1 && st_a[sp - 1] == 0x{nxt - 1:X}) "
                        f"{{ if (--st_c[sp - 1]) ret = 0x{st:X}u; else {{ sp--; ssp -= 2; }} }} ")
-            return (f"{{ {pre}if (ssp + 1 > {SS_DEPTH}) {{ s->err = 40; return; }} st_kind[sp] = 0; st_a[sp] = {ret}; sp++; ssp++; "
+            return (f"{{ {pre}if (ssp + 1 > {SS_DEPTH}) {{ s->err = 40; goto out; }} st_kind[sp] = 0; st_a[sp] = {ret}; sp++; ssp++; "
                     f"goto {self.lab(ops[0][1])}; }}")
         if op == "rts":
             return "goto do_rts;"
@@ -917,7 +913,7 @@ class Emit:
                 pre, cnt = self.get(c_)
             after = la + 1
             return (f"{{ uint32_t c; {pre}c = {cnt}; if (!c) goto {self.lab(after)}; "
-                    f"if (ssp + 2 > {SS_DEPTH}) {{ s->err = 40; return; }} st_kind[sp] = 1; st_a[sp] = 0x{la:X}; st_c[sp] = c; sp++; ssp += 2; }}")
+                    f"if (ssp + 2 > {SS_DEPTH}) {{ s->err = 40; goto out; }} st_kind[sp] = 1; st_a[sp] = 0x{la:X}; st_c[sp] = c; sp++; ssp += 2; }}")
         raise Unsupported(f"{addr:04X} {txt}")
 
     def lab(self, a):
@@ -928,9 +924,15 @@ class Emit:
         return f"L_{a:04X}"
 
     def emit(self):
+        # The registers live in locals: the compiler keeps them in the host's
+        # own and drops what nothing reads, most flag updates among it.
+        regs = [("sr", "s->sr")] + [(x, f"s->{x}") for x in sorted(REG24)] + [(x, f"s->{x[0]}[{x[1]}]") for x in sorted(AREG)]
+        wide = [(x, f"s->{x}") for x in ("a", "b", "icount")]
         out = [f"static void {self.name}(dsp_t *s)", "{",
+               "    int64_t " + ", ".join(f"{x} = {at}" for x, at in wide) + ";",
+               "    uint32_t " + ", ".join(f"{x} = {at}" for x, at in regs) + ";",
                f"    uint32_t ea, st_a[{SS_DEPTH}], st_c[{SS_DEPTH}]; int st_kind[{SS_DEPTH}], sp = 0, ssp = 0;",
-               f"    const int64_t stop = s->icount + {BUDGET};",
+               f"    const int64_t stop = icount + {BUDGET};",
                "    (void)ea;"]
         targets = {o[1] for p in self.prog for o in p[3] if o[0] == "target"}
         # where a loop can come back to: a chain that spins stops there
@@ -945,16 +947,16 @@ class Emit:
                 if addr in targets or op in ("bra", "bsr", "rts", "dor", "rep") or op[:2] in ("br", "bs", "bc") \
                         or (op[0] == "b" and op[1:] in ("eq", "ne", "lt", "ge", "gt", "le", "mi", "pl", "cs", "cc")):
                     raise Unsupported(f"{addr:04X} repeated instruction is a branch or a target")
-                b = f"{{ uint32_t rc = {rep_n}; s->icount += {rep_n} - 1; do {{ {b} }} while (--rc); }}"
+                b = f"{{ uint32_t rc = {rep_n}; icount += {rep_n} - 1; do {{ {b} }} while (--rc); }}"
                 rep_n = None
             if op == "rep":
                 c_ = ops[0]
                 if c_[0] != "imm" or not c_[1]:
                     raise Unsupported(f"{addr:04X} {txt}")
                 rep_n = c_[1]
-            out.append(f"L_{addr:04X}: s->icount++; /* {txt} */")
+            out.append(f"L_{addr:04X}: icount++; /* {txt} */")
             if addr in guard:
-                out.append(f"    if (s->icount > stop) {{ s->err = 44; s->at = 0x{addr:X}; return; }}")
+                out.append(f"    if (icount > stop) {{ s->err = 44; s->at = 0x{addr:X}; goto out; }}")
             if b:
                 out.append(f"    {b}")
             last = addr + n - 1
@@ -965,15 +967,17 @@ class Emit:
         out.append("    goto done;")
         out.append("do_rts:")
         out.append("    if (!sp) goto done;                   /* the chain's own return */")
-        out.append("    if (st_kind[sp - 1] != 0) { s->err = 41; return; }")
+        out.append("    if (st_kind[sp - 1] != 0) { s->err = 41; goto out; }")
         out.append("    sp--; ssp--;")
         out.append("    switch (st_a[sp]) {")
         for r in sorted(set(self.returns)):
             out.append(f"    case 0x{r:X}: goto {self.lab(r)};")
         out.append("    }")
-        out.append("    s->err = 42; return;")
+        out.append("    s->err = 42; goto out;")
         out.append("done:")
         out.append("    if (sp) s->err = 43;")
+        out.append("out:")
+        out.append("    " + " ".join(f"{at} = {x};" for x, at in wide + regs))
         out.append("}")
         return "\n".join(out)
 
