@@ -8,6 +8,7 @@
  * test reads the variable to know which output to expect.
  */
 #include "kernel.h"
+#include "../../src/platform/host_log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,6 +70,7 @@ int main(void)
     check(xbox_NtWaitForSingleObject(ev, FALSE, &t) == STATUS_SUCCESS,
           "a signalled wait returns at once");
 
+    xbox_HostLogFlush();
     fflush(stderr);
     f = fopen(path, "r");
     got = f ? fread(buf, 1, sizeof buf - 1, f) : 0;

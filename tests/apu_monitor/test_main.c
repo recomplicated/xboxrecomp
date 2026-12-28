@@ -10,6 +10,7 @@
 #include "apu.h"
 #include "apu_xaudio2.h"
 #include "apu_regs.h"
+#include "../../src/platform/host_log.h"
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -159,12 +160,14 @@ static void voice_trace_case(void)
 
     snprintf(path, sizeof(path), "apu_monitor_trace_%s.txt",
              g_mode);
+    xbox_HostLogFlush();
     fflush(stderr);
     if (!freopen(path, "w", stderr)) { failures++; return; }
     for (int fr = 0; fr < 120; fr++) {
         memset(mixbins, 0, sizeof(mixbins));
         mcpx_apu_vp_frame(d, mixbins);
     }
+    xbox_HostLogFlush();
     fflush(stderr);
 
     f = fopen(path, "r");
@@ -243,6 +246,7 @@ static void ring_case(void)
     wr32(VPV + NV_PAVS_VOICE_TAR_PITCH_LINK, 0xFFFF);
 
     for (int phase = 0; phase < 2; phase++) {
+        xbox_HostLogFlush();
         fflush(stderr);
         if (!freopen(phase ? pb : pa, "w", stderr)) { failures++; return; }
         for (int fr = 0; fr < (phase ? 3 : 6) * LAP_FRAMES; fr++) {
@@ -261,6 +265,7 @@ static void ring_case(void)
             memset(mixbins, 0, sizeof(mixbins));
             mcpx_apu_vp_frame(d, mixbins);
         }
+        xbox_HostLogFlush();
         fflush(stderr);
     }
 

@@ -25,6 +25,7 @@
  *      when the program is given the argument "wrap" (see CMakeLists.txt).
  */
 #include "kernel.h"
+#include "../../src/platform/host_log.h"
 #include "xbox_memory_layout.h"   /* RECOMP_TLS */
 
 #include <stdio.h>
@@ -163,6 +164,7 @@ int main(int argc, char **argv)
         FILE *f;
         char line[512];
 
+        xbox_HostLogFlush();
         fflush(stderr);
         if (!freopen(logf, "w", stderr)) {
             puts("cannot redirect stderr");
@@ -177,6 +179,7 @@ int main(int argc, char **argv)
             g_esp = STACK_VA;
             fn();
         }
+        xbox_HostLogFlush();
         fflush(stderr);
         fclose(stderr);
 

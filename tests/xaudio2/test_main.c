@@ -150,6 +150,7 @@ static HRESULT fake_submit(const XAUDIO2_BUFFER *buffer)
 #undef IXAudio2SourceVoice_SubmitSourceBuffer
 #define IXAudio2SourceVoice_SubmitSourceBuffer(source, buffer, ...) fake_submit(buffer)
 #include "../../src/apu/apu_xaudio2.c"
+#include "../../src/platform/host_log.h"
 
 /* xa2_init reads the buffer variables on each call. */
 static void put_env(const char *assignment)
@@ -484,6 +485,7 @@ int main(void)
         put_env("RECOMP_AUDIO_BUF_COUNT=5");
         reset();
         max_queue = 5;
+        xbox_HostLogFlush();
         fflush(stderr);
         if (freopen("xa2_init_line.txt", "w", stderr)) {
             xa2_init();
