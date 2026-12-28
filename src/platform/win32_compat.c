@@ -525,7 +525,6 @@ BOOL DeleteFileA(LPCSTR path)
     SetLastError(w32_error_from_errno(errno));
     return FALSE;
 }
-HANDLE GetCurrentThread(void)   { return t_self_obj ? obj_handle(t_self_obj) : PSEUDO_CURRENT_THREAD; }
 HANDLE GetCurrentProcess(void)  { return PSEUDO_CURRENT_PROCESS; }
 
 static w32_object *obj_alloc(w32_kind kind)
@@ -537,6 +536,20 @@ static w32_object *obj_alloc(w32_kind kind)
     pthread_cond_init(&o->cond, NULL);
     pthread_cond_init(&o->gate, NULL);
     return o;
+}
+
+/* A thread CreateThread did not make (the process's first, one of a library's)
+ * gets its object when it is first asked for: without one, nothing could be
+ * queued to it. It is never freed. */
+HANDLE GetCurrentThread(void)
+{
+    if (!t_self_obj) {
+        w32_object *o = obj_alloc(K_THREAD);
+        o->thread = pthread_self();
+        o->tid    = GetCurrentThreadId();
+        t_self_obj = o;
+    }
+    return obj_handle(t_self_obj);
 }
 
 static void obj_release(w32_object *o)
@@ -1281,7 +1294,7 @@ VOID SwitchToThread(void) { sched_yield(); }
 
 DWORD QueueUserAPC(PAPCFUNC func, HANDLE thread, ULONG_PTR data)
 {
-    w32_object *o = (thread == PSEUDO_CURRENT_THREAD) ? t_self_obj : obj_from_handle(thread);
+    w32_object *o = obj_from_handle(thread == PSEUDO_CURRENT_THREAD ? GetCurrentThread() : thread);
     if (!o || o->kind != K_THREAD) return 0;
     pthread_mutex_lock(&o->lock);
     DWORD ok = 0;
