@@ -19,6 +19,7 @@
 
 #include "kernel.h"
 #include "xbox_memory_layout.h"
+#include "platform/host_log.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -36,10 +37,7 @@ ULONG_PTR xbox_kernel_thunk_table[XBOX_KERNEL_THUNK_TABLE_SIZE] = {0};
  * Logging Implementation
  * ============================================================================ */
 
-static FILE* g_log_file = NULL;
 static int   g_log_level = XBOX_LOG_INFO;
-static CRITICAL_SECTION g_log_cs;
-static BOOL  g_log_cs_init = FALSE;
 
 static const char* xbox_log_level_str(int level)
 {
@@ -56,31 +54,22 @@ static const char* xbox_log_level_str(int level)
 void xbox_log(int level, const char* subsystem, const char* fmt, ...)
 {
     va_list args;
-    char timestamp[32];
+    char text[1900];            /* with the rest, one call's most */
     SYSTEMTIME st;
 
     if (level > g_log_level)
         return;
 
-    GetLocalTime(&st);
-    snprintf(timestamp, sizeof(timestamp), "%02d:%02d:%02d.%03d",
-        st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-
-    if (g_log_cs_init)
-        EnterCriticalSection(&g_log_cs);
-
-    FILE* out = g_log_file ? g_log_file : stderr;
-    fprintf(out, "[%s] %s [%-6s] ", timestamp, xbox_log_level_str(level), subsystem);
-
+    text[0] = '\0';
     va_start(args, fmt);
-    vfprintf(out, fmt, args);
+    vsnprintf(text, sizeof text, fmt, args);
     va_end(args);
+    text[sizeof text - 1] = '\0';
 
-    fprintf(out, "\n");
-    fflush(out);
-
-    if (g_log_cs_init)
-        LeaveCriticalSection(&g_log_cs);
+    GetLocalTime(&st);
+    xbox_HostLog("[%02d:%02d:%02d.%03d] %s [%-6s] %s\n",
+                 st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+                 xbox_log_level_str(level), subsystem, text);
 }
 
 /* ============================================================================
@@ -333,8 +322,9 @@ ULONG_PTR xbox_resolve_ordinal(ULONG ordinal)
     case 164: return (ULONG_PTR)&xbox_LaunchDataPage;
 
     default:
-        xbox_log(XBOX_LOG_ERROR, XBOX_LOG_THUNK,
-            "Unresolved kernel ordinal %u", ordinal);
+        if (ordinal)            /* 0: a slot the title does not use */
+            xbox_log(XBOX_LOG_ERROR, XBOX_LOG_THUNK,
+                "Unresolved kernel ordinal %u", ordinal);
         return 0;
     }
 }
@@ -398,13 +388,6 @@ void xbox_kernel_init(void)
     ULONG unresolved = 0;
     uint32_t thunk_base = 0;
     uint32_t thunk_count = 0;
-
-    /* Initialize logging */
-    InitializeCriticalSection(&g_log_cs);
-    g_log_cs_init = TRUE;
-
-    /* Try to open log file, fall back to stderr */
-    g_log_file = fopen("xbox_kernel.log", "w");
 
     /* Set log level from environment variable if present */
     const char* log_env = getenv("XBOX_LOG_LEVEL");
@@ -493,17 +476,6 @@ void xbox_kernel_shutdown(void)
 {
     xbox_log(XBOX_LOG_INFO, XBOX_LOG_THUNK,
         "=== Xbox Kernel Replacement Layer shutting down ===");
-
-    /* Close log file */
-    if (g_log_file) {
-        fclose(g_log_file);
-        g_log_file = NULL;
-    }
-
-    if (g_log_cs_init) {
-        DeleteCriticalSection(&g_log_cs);
-        g_log_cs_init = FALSE;
-    }
 
     /* Zero thunk table */
     memset(xbox_kernel_thunk_table, 0, sizeof(xbox_kernel_thunk_table));

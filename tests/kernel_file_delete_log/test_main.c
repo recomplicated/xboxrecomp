@@ -11,6 +11,7 @@
  * Win32 backend on Windows and the POSIX one elsewhere.
  */
 #include "kernel.h"
+#include "platform/host_log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -172,7 +173,7 @@ int main(void)
 
     check(exists("kept.dat"), "a file nobody deleted is still there");
 
-    fflush(stderr);
+    xbox_HostLogFlush();
     f = fopen(logpath, "r");
     got = f ? fread(buf, 1, sizeof buf - 1, f) : 0;
     buf[got] = 0;
