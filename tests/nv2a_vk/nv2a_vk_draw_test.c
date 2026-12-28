@@ -5821,14 +5821,19 @@ static void test_part_clear(void)
  * its clear are not drawn, they are counted, and the renderer says so once. */
 static void test_refused(void)
 {
-    const char *path = "nv2a-vk-refused.log";
-    char line[256];
+    char path[64], line[256];
     unsigned said = 0;
     FILE *f;
     int saved;
 
     mark();
     xbox_HostLogFlush();
+    /* A file of its own: ctest runs this test twice, at times at once. */
+#if defined(_WIN32)
+    snprintf(path, sizeof path, "nv2a_vk_test_%lu.refused", (unsigned long)GetCurrentProcessId());
+#else
+    snprintf(path, sizeof path, "nv2a_vk_test_%lu.refused", (unsigned long)getpid());
+#endif
     f = fopen(path, "w");
     CHECK(f != NULL);
     if (!f)
