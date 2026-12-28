@@ -1119,7 +1119,12 @@ static void image_barrier(VkCommandBuffer cmd, VkImage image, VkImageAspectFlags
     vkCmdPipelineBarrier2(cmd, &d);
 }
 
-#define ALL_GRAPHICS VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT
+/* What touches an image. No vertex shader does: with those in it, the next pass's
+ * vertices would wait for this one's pixels. */
+#define PIXELS       (VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT \
+                      | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT \
+                      | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT \
+                      | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT)
 #define TRANSFER     VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT
 #define ANY_WRITE    VK_ACCESS_2_MEMORY_WRITE_BIT
 #define ANY_ACCESS   (VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT)
@@ -1131,8 +1136,8 @@ static void to_layout(Image *img, VkImageAspectFlags aspect, VkImageLayout *now,
                       VkImageLayout want)
 {
     image_barrier(g.cmd, img->image, aspect, *now, want,
-                  ALL_GRAPHICS | TRANSFER, ANY_WRITE,
-                  ALL_GRAPHICS | TRANSFER, ANY_ACCESS);
+                  PIXELS | TRANSFER, ANY_WRITE,
+                  PIXELS | TRANSFER, ANY_ACCESS);
     *now = want;
 }
 
@@ -2909,7 +2914,7 @@ static int zeta_one(Zeta *z)
     begin_recording();
     to_layout(&z->one, ZS_BITS, &z->one_layout,
               VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-    mb.srcStageMask = mb.dstStageMask = ALL_GRAPHICS;
+    mb.srcStageMask = mb.dstStageMask = PIXELS;
     mb.srcAccessMask = ANY_WRITE;
     mb.dstAccessMask = ANY_ACCESS;
     di.memoryBarrierCount = 1;
@@ -4435,7 +4440,7 @@ static void begin_rendering(void)
         surface_layout(g.surf, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     }
     /* Rendering that follows rendering on the same images. */
-    mb.srcStageMask = mb.dstStageMask = ALL_GRAPHICS;
+    mb.srcStageMask = mb.dstStageMask = PIXELS;
     mb.srcAccessMask = ANY_WRITE;
     mb.dstAccessMask = ANY_ACCESS;
     di.memoryBarrierCount = 1;
@@ -4669,7 +4674,7 @@ static void zeta_from_colours(Zeta *z, const Nv2aVkDepth *d, const Nv2aTarget *t
             return;
     }
     to_layout(&z->img, ZS_BITS, &z->layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-    mb.srcStageMask = mb.dstStageMask = ALL_GRAPHICS;
+    mb.srcStageMask = mb.dstStageMask = PIXELS;
     mb.srcAccessMask = ANY_WRITE;
     mb.dstAccessMask = ANY_ACCESS;
     di.memoryBarrierCount = 1;
