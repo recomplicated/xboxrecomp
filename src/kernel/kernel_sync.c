@@ -15,6 +15,7 @@
  */
 
 #include "kernel.h"
+#include "platform/bringup.h"
 #include "platform/host_log.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -726,8 +727,12 @@ NTSTATUS __stdcall xbox_NtReleaseMutant(HANDLE MutantHandle, PLONG PreviousCount
     xbox_CpuSignalBegin(MutantHandle);
     if (!ReleaseMutex(MutantHandle)) {
         DWORD err = GetLastError();
-        xbox_log(XBOX_LOG_ERROR, XBOX_LOG_SYNC,
-            "NtReleaseMutant: ReleaseMutex failed (error %u)", err);
+
+        /* No handle, or a mutant the thread does not own: the title's own
+         * mistake, which it is told of in the status. */
+        if ((MutantHandle && err != ERROR_NOT_OWNER) || xbox_BringupMs())
+            xbox_log(XBOX_LOG_ERROR, XBOX_LOG_SYNC,
+                "NtReleaseMutant: ReleaseMutex failed (error %u)", err);
         /* Releasing a mutex this thread does not own is the common failure. */
         return (err == ERROR_NOT_OWNER) ? STATUS_MUTANT_NOT_OWNED
                                         : STATUS_INVALID_HANDLE;
