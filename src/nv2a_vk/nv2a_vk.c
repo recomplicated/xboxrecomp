@@ -276,7 +276,7 @@ static volatile LONG s_exact_depth = 1;    /* as asked for; on where the card ca
 static Nv2aVkQuality s_now = { 1, 0, NV2A_VK_ALPHA_TEST_AA_SHARP, 0 };
 static volatile LONG s_upscale;         /* nv2a_vk_texture_upscale() */
 static volatile LONG s_upscaled;        /* how many files there are for it (larger_open()) */
-static volatile LONG s_sharp_2d = 1;    /* likewise */
+static volatile LONG s_fix_edge_bleeding = 1;    /* likewise */
 static volatile LONG s_picture;         /* the last shown: its scale and size */
 static volatile LONG s_aspect = NV2A_VK_ASPECT_AUTO;
 static volatile LONG s_textures_written;    /* nv2a_vk_textures_written() calls */
@@ -5495,7 +5495,7 @@ static void find_edges(GpuDraw *d, const Nv2aRawBatch *b, const Nv2aVkVertices *
     uint32_t st;
 
     s_edges.count = 0;
-    if (!s_sharp_2d || g.scale < 2)
+    if (!s_fix_edge_bleeding || g.scale < 2)
         return;
     nv2a_vk_edges(b, plan, b->inline_data ? (const uint8_t *)b->inline_data
                                           : vertices_memory(plan), s_edge_size, &s_edges);
@@ -6625,9 +6625,9 @@ int nv2a_vk_texture_upscale_is(void) { return (int)s_upscale; }
 
 int nv2a_vk_texture_upscale_can(void) { return s_upscaled != 0; }
 
-void nv2a_vk_sharp_2d(int on) { InterlockedExchange(&s_sharp_2d, on != 0); }
+void nv2a_vk_fix_edge_bleeding(int on) { InterlockedExchange(&s_fix_edge_bleeding, on != 0); }
 
-int nv2a_vk_sharp_2d_is(void) { return (int)s_sharp_2d; }
+int nv2a_vk_fix_edge_bleeding_is(void) { return (int)s_fix_edge_bleeding; }
 
 const char *nv2a_vk_card(void) { return g.props.deviceName; }
 

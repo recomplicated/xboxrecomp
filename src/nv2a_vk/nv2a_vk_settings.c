@@ -62,8 +62,8 @@ static int  aniso_is(void)       { return log2_of(nv2a_vk_anisotropy_is()); }
 static void aniso_set(int v)     { nv2a_vk_anisotropy(1 << v); }
 static int  exact_depth_is(void)  { return nv2a_vk_exact_depth_is(); }
 static void exact_depth_set(int v) { nv2a_vk_exact_depth(v); }
-static int  sharp_2d_is(void)    { return nv2a_vk_sharp_2d_is(); }
-static void sharp_2d_set(int v)  { nv2a_vk_sharp_2d(v); }
+static int  edge_bleeding_is(void) { return nv2a_vk_fix_edge_bleeding_is(); }
+static void edge_bleeding_set(int v) { nv2a_vk_fix_edge_bleeding(v); }
 static int  upscale_is(void)     { return nv2a_vk_texture_upscale_is(); }
 static void upscale_set(int v)   { nv2a_vk_texture_upscale(v); }
 static int  overscan_is(void)    { return (int)nv2a_vk_present_overscan_is(); }
@@ -193,7 +193,7 @@ static const struct {
       "Internal resolution",
       "How many times as wide and high as the game's own its pictures are drawn." },
     { "antialiasing", "RECOMP_NV2A_VK_AA", ENV_HERE, kAa, kAaSays, aa_is, aa_set,
-      0, 1u << 3 | 1u << 6, 1,          /* MSAA 8x, SSAA 8x not offered */
+      0, 1u << 3 | 1u << 6, 0,          /* MSAA 8x, SSAA 8x not offered */
       "Antialiasing",
       "Of the game's 3D scenes.\n"
       "MSAA: several samples of each pixel, for smooth edges.\n"
@@ -256,12 +256,11 @@ static const struct {
       "graphics card's own precision makes them flicker through each other. Costs GPU time."
       "\nOnly on cards, and drivers, with double precision and fragment shader barycentrics."
       " Without them this changes nothing." },
-    { "sharp_2d", "RECOMP_NV2A_VK_SHARP_2D", ENV_HERE, kOff, kOffSays, sharp_2d_is, sharp_2d_set,
-      0, 0, 0,
-      "Sharp 2D",
-      "At a scale of 2 or more, text, icons and menus drawn one texel to a game pixel look "
-      "as at 1x, only larger: sharp, without the faint lines a smoothed edge takes in from "
-      "what lies next to it in the game's picture (another letter, another icon)." },
+    { "fix_edge_bleeding", "RECOMP_NV2A_VK_FIX_EDGE_BLEEDING", ENV_HERE, kOff, kOffSays,
+      edge_bleeding_is, edge_bleeding_set, 0, 0, 0,
+      "Fix edge bleeding",
+      "At a scale of 2 or more, removes the faint lines that letters and icons pick up at "
+      "their edges from their neighbours in the game's picture." },
     { "edge_smoothing", "RECOMP_PRESENT_SMOOTHING", ENV_HERE, kSmooth, kSmoothSays,
       nv2a_vk_present_smooth_is, nv2a_vk_present_smooth, 1 + 1, 0, 0,     /* fxaa */
       "Edge smoothing",
@@ -323,13 +322,12 @@ int nv2a_vk_setting_offered(int which, int value)
 
 const int nv2a_vk_basic_rows[NV2A_VK_BASIC_ROWS] = {
     NV2A_VK_SET_FULLSCREEN, NV2A_VK_SET_WIDESCREEN, NV2A_VK_SET_VSYNC,
-    NV2A_VK_SET_SCALE, NV2A_VK_SET_SHARP_2D,
-    NV2A_VK_SET_AA, NV2A_VK_SET_ALPHA_TEST_AA, NV2A_VK_SET_SMOOTH,
+    NV2A_VK_SET_SCALE, NV2A_VK_SET_AA, NV2A_VK_SET_ALPHA_TEST_AA, NV2A_VK_SET_SMOOTH,
     NV2A_VK_SET_ANISO, NV2A_VK_SET_EXACT_DEPTH };
 
 const int nv2a_vk_advanced_rows[NV2A_VK_ADVANCED_ROWS] = {
     NV2A_VK_SET_ASPECT, NV2A_VK_SET_OVERSCAN, NV2A_VK_SET_FILTER, NV2A_VK_SET_TEXTURE_UPSCALE,
-    NV2A_VK_SET_PANEL };
+    NV2A_VK_SET_EDGE_BLEEDING, NV2A_VK_SET_PANEL };
 
 int nv2a_vk_basic_group_starts(int which) { return valid(which) && k[which].group; }
 

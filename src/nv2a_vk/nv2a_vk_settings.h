@@ -19,7 +19,7 @@ enum {
     NV2A_VK_SET_ASPECT, NV2A_VK_SET_WIDESCREEN, NV2A_VK_SET_FILTER, NV2A_VK_SET_VSYNC,
     NV2A_VK_SET_FULLSCREEN, NV2A_VK_SET_PANEL, NV2A_VK_SET_CAPTURE_FRAMES,
     NV2A_VK_SET_CAPTURE_EVERY, NV2A_VK_SET_FLIP_INTERVAL,
-    NV2A_VK_SET_EXACT_DEPTH, NV2A_VK_SET_SHARP_2D, NV2A_VK_SET_SMOOTH, NV2A_VK_SET_OVERSCAN,
+    NV2A_VK_SET_EXACT_DEPTH, NV2A_VK_SET_EDGE_BLEEDING, NV2A_VK_SET_SMOOTH, NV2A_VK_SET_OVERSCAN,
     NV2A_VK_SET_TEXTURE_UPSCALE,
     NV2A_VK_SET_MENU_OPENED,            /* 0 not yet, 1 by key, 2 by pad: not a choice */
     NV2A_VK_SETTINGS
@@ -56,13 +56,13 @@ const char *nv2a_vk_setting_value_label(int which, int value);
 /* Values a player is not offered; the file and the environment still take them. */
 int  nv2a_vk_setting_offered(int which, int value);
 
-/* The Basic tab's rows, in order: the display, the resolution, the smoothing of
- * edges, the detail. A group starts at each row this says. */
-#define NV2A_VK_BASIC_ROWS 10
+/* The Basic tab's rows, in order: the display, the resolution and the smoothing
+ * of edges, the detail. A group starts at each row this says. */
+#define NV2A_VK_BASIC_ROWS 9
 extern const int nv2a_vk_basic_rows[NV2A_VK_BASIC_ROWS];
 int  nv2a_vk_basic_group_starts(int which);
 /* The Advanced tab's, in order. */
-#define NV2A_VK_ADVANCED_ROWS 5
+#define NV2A_VK_ADVANCED_ROWS 6
 extern const int nv2a_vk_advanced_rows[NV2A_VK_ADVANCED_ROWS];
 
 /* For a launcher (the game's --settings): the Basic tab as text, before anything

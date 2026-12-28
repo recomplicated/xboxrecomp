@@ -94,10 +94,10 @@ int nv2a_vk_exact_depth_can(void);
 /* Drawn at 2x or more: a flat picture with its texels one to the title's pixel
  * (text, a HUD icon) read no nearer its edges than at 1x, past which a linear
  * filter would take in what lies next to it, a font's next glyph
- * (nv2a_vk_edges.h; RECOMP_NV2A_VK_SHARP_2D=on|off). On by default. Any
+ * (nv2a_vk_edges.h; RECOMP_NV2A_VK_FIX_EDGE_BLEEDING=on|off). On by default. Any
  * thread, any time: from the next batch on. */
-void nv2a_vk_sharp_2d(int on);
-int nv2a_vk_sharp_2d_is(void);
+void nv2a_vk_fix_edge_bleeding(int on);
+int nv2a_vk_fix_edge_bleeding_is(void);
 
 /* The title's textures twice as large, those there are files for, made ahead of playing
  * by a program of its own (nv2a_vk_upscaled.h): each is sampled as it is until its file has

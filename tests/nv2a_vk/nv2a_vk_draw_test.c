@@ -4907,10 +4907,10 @@ static void test_flat_edges(void)
     for (exact = 0; exact <= nv2a_vk_exact_depth_can(); exact++) {
         nv2a_vk_exact_depth(exact);
         flip();
-        nv2a_vk_sharp_2d(0);
+        nv2a_vk_fix_edge_bleeding(0);
         letters(0, 8, &last, &stroke);
         CHECK(last > 0x10 && stroke < 0xE0);
-        nv2a_vk_sharp_2d(1);
+        nv2a_vk_fix_edge_bleeding(1);
         letters(0, 8, &last, &stroke);
         CHECK(last == 0 && stroke > 0x80 && stroke < 0xE0);     /* still smooth */
         letters(0, 8, &last, &stroke);       /* from what is remembered */
@@ -6178,7 +6178,7 @@ static void test_settings(void)
               == (i == NV2A_VK_SET_ALPHA_TEST_AA ? 2 : i == NV2A_VK_SET_SCALE ? 3
                   : i == NV2A_VK_SET_ANISO ? 4 : i == NV2A_VK_SET_SMOOTH
                   || i == NV2A_VK_SET_WIDESCREEN || i == NV2A_VK_SET_FILTER || i == NV2A_VK_SET_VSYNC
-                  || i == NV2A_VK_SET_SHARP_2D));
+                  || i == NV2A_VK_SET_EDGE_BLEEDING));
     CHECK(s_console_wide == 1 && !ini_is(""));
     CHECK(!nv2a_vk_setting_name(NV2A_VK_SETTINGS) && !nv2a_vk_setting_name(-1));
     for (v = 0; nv2a_vk_setting_value(NV2A_VK_SET_SCALE, v); v++)
@@ -6305,15 +6305,15 @@ static void test_settings(void)
     _putenv_s("RECOMP_NV2A_VK_SCALE", "");
     _putenv_s("RECOMP_VIDEO_WIDESCREEN", "");
     /* Only the file's words: another is said, and left out. */
-    _putenv_s("RECOMP_NV2A_VK_SHARP_2D", "1");
+    _putenv_s("RECOMP_NV2A_VK_FIX_EDGE_BLEEDING", "1");
     _putenv_s("RECOMP_PRESENT_FILTER", "point");
-    nv2a_vk_sharp_2d(0);
+    nv2a_vk_fix_edge_bleeding(0);
     nv2a_vk_present_filter(0);
     nv2a_vk_settings_env();
-    CHECK(!nv2a_vk_sharp_2d_is() && !nv2a_vk_setting_forced(NV2A_VK_SET_SHARP_2D));
+    CHECK(!nv2a_vk_fix_edge_bleeding_is() && !nv2a_vk_setting_forced(NV2A_VK_SET_EDGE_BLEEDING));
     CHECK(nv2a_vk_present_filter_is() == 1
           && !strcmp(nv2a_vk_setting_forced(NV2A_VK_SET_FILTER), "RECOMP_PRESENT_FILTER"));
-    _putenv_s("RECOMP_NV2A_VK_SHARP_2D", "");
+    _putenv_s("RECOMP_NV2A_VK_FIX_EDGE_BLEEDING", "");
     _putenv_s("RECOMP_PRESENT_FILTER", "");
     nv2a_vk_present_filter(0);
     /* No file (RECOMP_SETTINGS=0): none read, none written. */
@@ -6746,25 +6746,26 @@ static void click(int x, int y)
     menu_pictures();
 }
 
-/* The Basic tab's rows are 31 apart from y 122, in four groups with a gap of 15
+/* The Basic tab's rows are 31 apart from y 122, in three groups with a gap of 15
  * before each but the first: fullscreen, widescreen, vsync; internal resolution
- * (R_SCALE), Sharp 2D; antialiasing, edge smoothing (no cut-out edges here);
+ * (R_SCALE), antialiasing, edge smoothing (no cut-out edges here);
  * anisotropic filtering and, on a card that can do it, exact depth. Then a line
  * and three below them. Advanced's (ADV()) are aspect, overscan crop, scaling to the
- * window, sharper textures, a gap, the performance panel, then Defaults. */
-#define ROWS    (8 + (nv2a_vk_exact_depth_can() ? 1 : 0))
+ * window, upscaled textures, edge bleeding, a gap, the performance panel, then
+ * Defaults. */
+#define ROWS    (7 + (nv2a_vk_exact_depth_can() ? 1 : 0))
 #define ROW(n)  (122 + 31 * (n))
-#define AT(n)   (ROW(n) + 15 * (((n) >= 3) + ((n) >= 5) + ((n) >= 7)))
-#define ADV(n)  (ROW(n) + 15 * ((n) >= 4))
+#define AT(n)   (ROW(n) + 15 * (((n) >= 3) + ((n) >= 6)))
+#define ADV(n)  (ROW(n) + 15 * ((n) >= 5))
 #define R_FULLSCREEN 0
 #define R_VSYNC  2
 #define R_SCALE  3
-#define R_SMOOTH 6
+#define R_SMOOTH 5
 #define A_ASPECT 0
 #define A_OVERSCAN 1
 #define A_UPSCALE 3
-#define A_PANEL  4
-#define A_DEFAULTS 5
+#define A_PANEL  5
+#define A_DEFAULTS 6
 #define F1_FRAMES 215                   /* the developer options' last tab */
 #define APPLY   (AT(ROWS) + 6)
 #define CANCEL  (AT(ROWS + 1) + 6)
