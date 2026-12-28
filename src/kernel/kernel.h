@@ -964,6 +964,7 @@ void     xbox_IrqRunDpcs(void);
 int      xbox_IrqIfSet(void);
 void     xbox_CpuStatsGet(XboxCpuStats *out, int reset);
 void     xbox_CpuReport(void);
+int      xbox_CpuThreads(void);         /* guest threads there are */
 
 /* ============================================================================
  * Synchronization (kernel_sync.c)

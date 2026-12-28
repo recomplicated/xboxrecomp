@@ -34,6 +34,7 @@
 #include "vblank_rate.h"
 #include "nv2a_perf.h"
 #include "nv2a_late.h"
+#include "nv2a_backend_services.h"
 #include "platform/bringup.h"
 #include "platform/host_log.h"
 #include "platform/host_time.h"
@@ -3134,6 +3135,28 @@ uint32_t xbox_VblankCount(void)
     return (uint32_t)g_vblank_total;
 }
 
+/* The one line a run that goes well prints: how it goes, about once a minute. */
+static void status_line(void)
+{
+    static uint64_t start_ns, last_ns;
+    static uint32_t last_flips;
+    uint64_t now = xbox_HostNowNs();
+    uint32_t flips = nv2a_pb_flip_count();
+
+    if (!start_ns) {
+        start_ns = last_ns = now;
+        last_flips = flips;
+    }
+    if (now - last_ns < 60000000000ull)
+        return;
+    xbox_HostLog("[STATUS] %.0f min: %.1f fps, memory %u of %u MB, %d threads\n",
+                 (now - start_ns) / 60e9, (flips - last_flips) * 1e9 / (double)(now - last_ns),
+                 (unsigned)(xbox_ConsoleRamUsedBytes() >> 20),
+                 (unsigned)(g_xbox_total_ram >> 20), xbox_CpuThreads());
+    last_ns = now;
+    last_flips = flips;
+}
+
 /* Count one vblank, and once per 600 print a line that
  * should read ~10000 ms at 60 Hz and ~10010 at 60/1.001. Also the shortest and longest gap between two, by
  * the performance counter rather than the clock the schedule runs on. */
@@ -3156,7 +3179,9 @@ static void kernel_vblank_count(long long now)
         if (g > gap_max) gap_max = g;
     }
     qlast = q;
-    if (++total % 600 == 0 && xbox_BringupMs()) {
+    if (++total % 600 == 0)
+        status_line();
+    if (total % 600 == 0 && xbox_BringupMs()) {
         xbox_HostLog("  [NV2A] vblank %llu: last 600 in %lld ms,"
                      " gap %.1f-%.1f ms, declined %ld\n",
                      total, last_ms ? now - last_ms : 0, gap_min, gap_max,

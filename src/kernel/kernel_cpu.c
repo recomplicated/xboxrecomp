@@ -1587,6 +1587,17 @@ void xbox_CpuStatsGet(XboxCpuStats *out, int reset)
     LeaveCriticalSection(&s_lock);
 }
 
+int xbox_CpuThreads(void)
+{
+    int i, n = 0;
+
+    EnterCriticalSection(&s_lock);
+    for (i = 0; i < XSCHED_MAX_THREADS; i++)
+        n += s_s.th[i].state != XSCHED_FREE;
+    LeaveCriticalSection(&s_lock);
+    return n;
+}
+
 /* Beside the [NV2A] vblank line, once per 600 vblanks (RECOMP_BRINGUP). */
 void xbox_CpuReport(void)
 {
