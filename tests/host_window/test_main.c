@@ -13,6 +13,8 @@
 #define nv2a_hook_pvideo_snapshot present_test_pvideo_snapshot
 #define nv2a_hook_pvideo_consume present_test_pvideo_consume
 #include "../../src/video/host_window.c"
+#include "../../src/video/fb_overlay.c"
+#include "../../src/nv2a/nv2a_regs.h"
 #undef xbox_GetMemoryOffset
 
 #define FRAME_VA 0x1000u

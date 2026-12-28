@@ -1,6 +1,7 @@
 # The host's window on the title's picture.
 add_library(xbox_video STATIC
     host_window.c
+    fb_overlay.c
 )
 target_include_directories(xbox_video PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
