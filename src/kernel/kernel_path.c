@@ -13,6 +13,8 @@
  */
 
 #include "kernel.h"
+#include "kernel_missing.h"
+#include "platform/host_log.h"
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -323,6 +325,13 @@ static int xbox_partition_device_digit(const char *xbox_path)
     return *rest == '\0' ? digit : 0;
 }
 
+/* Every path a title uses: only with RECOMP_MISSING_FILES=all. */
+static void log_path(const char *xbox_path, const char *where)
+{
+    if (xbox_missing_verbose())
+        xbox_HostLog("  [PATH] %s%s\n", xbox_path, where);
+}
+
 /*
  * The tree a guest path lands in, for the missing-file report.
  *
@@ -598,8 +607,7 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
     }
 
     if (xbox_partition_device_path(xbox_path, host_path_buf, buf_size)) {
-        fprintf(stderr, "  [PATH] %s -> partition image\n", xbox_path);
-        fflush(stderr);
+        log_path(xbox_path, " -> partition image");
         return TRUE;
     }
 
@@ -621,8 +629,7 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
 translate:
     if (g_xbox_path_hook)
         g_xbox_path_hook(xbox_path);
-    fprintf(stderr, "  [PATH] %s\n", xbox_path);
-    fflush(stderr);
+    log_path(xbox_path, "");
     {
         WCHAR remainder_wide[MAX_PATH];
         MultiByteToWideChar(CP_ACP, 0, remainder, -1, remainder_wide, MAX_PATH);
@@ -911,8 +918,7 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
         if (digit) {
             snprintf(host_path_buf, buf_size, "%s/Partition%c.img",
                      s_save_dir, digit);
-            fprintf(stderr, "  [PATH] %s -> partition image\n", xbox_path);
-            fflush(stderr);
+            log_path(xbox_path, " -> partition image");
             return TRUE;
         }
     }

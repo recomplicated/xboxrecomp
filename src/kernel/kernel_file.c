@@ -407,8 +407,7 @@ static int host_is_partition_image(const WCHAR *leaf)
 static NTSTATUS create_refused(const WCHAR *win_path, NTSTATUS st, DWORD err)
 {
     g_xbox_last_file_error = (uint32_t)err;
-    xbox_log(XBOX_LOG_WARN, XBOX_LOG_FILE,
-             "NtCreateFile FAILED: %S (0x%08X)", win_path, (unsigned)st);
+    XBOX_TRACE(XBOX_LOG_FILE, "NtCreateFile FAILED: %S (0x%08X)", win_path, (unsigned)st);
     return st;
 }
 
@@ -570,11 +569,8 @@ NTSTATUS __stdcall xbox_NtCreateFile(
          * already holds it open with a share mode the second open forbids --
          * and those need opposite responses. */
         g_xbox_last_file_error = (uint32_t)err;
-        /* A warning, not a compiled-out trace: a failed open is how a title
-         * silently decides a volume or asset is missing, and in a Release
-         * build that decision was invisible. */
-        xbox_log(XBOX_LOG_WARN, XBOX_LOG_FILE,
-                 "NtCreateFile FAILED: %S (err=%u)", win_path, err);
+        /* A trace: the bridge reports each failed open (kernel_missing.c). */
+        XBOX_TRACE(XBOX_LOG_FILE, "NtCreateFile FAILED: %S (err=%u)", win_path, err);
         NTSTATUS st = win32_file_status(err);
         if (IoStatusBlock) {
             IoStatusBlock->Status = st;

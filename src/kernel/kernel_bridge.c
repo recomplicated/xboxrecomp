@@ -4260,16 +4260,10 @@ static NTSTATUS bridge_create_file_impl(
                                           disposition, options, &name);
     uint32_t status = (uint32_t)st;
 
-    /* Paired with the [PATH] line the translation just printed: that says what
-     * was asked for, this says whether it opened. A failed open is not itself
-     * a bug -- a title probing the cache partition before the disc expects one
-     * -- so the status is what separates a probe from a real miss. */
     {
         extern uint32_t xbox_LastFileError(void);
         uint32_t _e = status ? xbox_LastFileError() : 0u;
-        /* The guest's own path, read from its OBJECT_ATTRIBUTES. The POSIX
-         * path backend prints no [PATH] line, so without this a failed open
-         * on macOS said that something was missing but not what. */
+        /* The guest's own path, read from its OBJECT_ATTRIBUTES. */
         char gpath[160] = "?";
         if (name.Buffer) {
             uint32_t len = name.Length, k;
@@ -4815,19 +4809,18 @@ static void bridge_NtReadFile(void)
          * early looks identical to one that never started -- until you can
          * see where each one landed. */
         if (poff)
-            fprintf(stderr, "  [READ] from=0x%08X ev=%08X apc=%08X @%lld want=%u got=%u st=0x%08X  %02X %02X %02X %02X\n",
+            xbox_HostLog("  [READ] from=0x%08X ev=%08X apc=%08X @%lld want=%u got=%u st=0x%08X  %02X %02X %02X %02X\n",
                     g_xbox_kernel_caller, STACK_ARG(1), STACK_ARG(2),
                     (long long)off.QuadPart, length, got,
                     (uint32_t)ios.Status,
                     got > 0 ? p[0] : 0, got > 1 ? p[1] : 0,
                     got > 2 ? p[2] : 0, got > 3 ? p[3] : 0);
         else
-            fprintf(stderr, "  [READ] from=0x%08X @seq want=%u got=%u st=0x%08X  %02X %02X %02X %02X\n",
+            xbox_HostLog("  [READ] from=0x%08X @seq want=%u got=%u st=0x%08X  %02X %02X %02X %02X\n",
                     g_xbox_kernel_caller,
                     length, got, (uint32_t)ios.Status,
                     got > 0 ? p[0] : 0, got > 1 ? p[1] : 0,
                     got > 2 ? p[2] : 0, got > 3 ? p[3] : 0);
-        fflush(stderr);
     }
     /* A read that fails at once (the end of the file, a bad handle) sets
      * no status block, event or APC on the console, and an asynchronous

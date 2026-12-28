@@ -11,6 +11,7 @@
 #include <fcntl.h>
 
 /* Logging is orthogonal to file/search behavior; no title or runtime init. */
+int xbox_missing_verbose(void) { return 0; }
 void xbox_log(int level, const char *subsystem, const char *fmt, ...)
 { (void)level; (void)subsystem; (void)fmt; }
 

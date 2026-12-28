@@ -185,7 +185,7 @@ static void test_default(void)
     fail("D:\\adx\\music_TITLE.adx", NAME_NF, READ, XBOX_FILE_OPEN, OPTS);
     snprintf(want, sizeof want, "  [FILE] missing D:\\adx\\music_TITLE.adx -> %s" SEP "adx" SEP "music_TITLE.adx\n", g_game);
     check(log_count(want) == 1, "a miss under an existing directory is named");
-    check(printed() == 0, "... and prints no FAILED line");
+    check(printed() == 0 && log_count("[PATH]") == 0, "... and prints no FAILED line, nor its path");
 
     for (i = 0; i < 9; i++)
         fail(i & 1 ? "d:\\ADX\\MUSIC_title.ADX" : "D:\\adx\\music_TITLE.adx", NAME_NF, READ, XBOX_FILE_OPEN, OPTS);
@@ -284,6 +284,9 @@ static void test_all(void)
     for (i = 0; i < 5; i++)
         fail("D:\\adx\\music_loop1.adx", NAME_NF, READ, XBOX_FILE_OPEN, OPTS);
     check(printed() == 5, "every FAILED line prints, repeats included");
+#if defined(_WIN32)
+    check(log_count("  [PATH] D:\\adx\\music_loop1.adx\n") == 5, "... and every path");
+#endif
     check(log_count("[FILE] missing D:\\adx\\music_loop1.adx") == 1, "the miss is still named once");
     fail("d:\\media\\se\\dsp.bin", PATH_NF, READ, XBOX_FILE_OPEN, OPTS);
     check(log_count("  [FILE] not found (no such directory) d:\\media\\se\\dsp.bin -> ") == 1,
@@ -298,7 +301,6 @@ static void test_all(void)
     probe("D:\\adx\\maybe.adx");
     check(log_count("  [FILE] not found (game, probe) D:\\adx\\maybe.adx -> ") == 1, "a probe is listed");
     fail("D:\\adx\\create.adx", NAME_NF, READ, 2 /* FILE_CREATE */, OPTS);
-    /* The Win32 path layer logs the translation ([PATH]); only report lines count. */
     check(log_count("[FILE] missing D:\\adx\\create.adx") == 0 &&
           log_count(") D:\\adx\\create.adx -> ") == 0, "a create is still not a miss");
     xbox_missing_counts(&hi, &lo, &at);

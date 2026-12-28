@@ -10,7 +10,8 @@
  * RECOMP_MISSING_FILES  unset/1: high-confidence misses and a summary
  *                       all:     also low-confidence misses, other trees,
  *                                attribute probes, and a FAILED line for
- *                                every failed open
+ *                                every failed open, and a [PATH] line for
+ *                                every path used (Windows)
  *                       0:       off; nothing recorded
  * In every mode a failed open gets its FAILED line unless it was of an
  * existing file (FILE_OPEN) that is not there.

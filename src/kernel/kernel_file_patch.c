@@ -16,6 +16,7 @@
  * to its cache partition would keep the patched bytes after the mod is off.
  */
 #include "kernel.h"
+#include "platform/host_log.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -129,9 +130,8 @@ static void refuse(int mod, const char *xbox_path, uint64_t offset, const char *
     if (s_mods[mod].state == 0)
         return;                      /* said once per mod */
     s_mods[mod].state = 0;
-    fprintf(stderr, "  [MODS] %s refused: %s at 0x%llX: %s\n", s_mods[mod].name,
-            xbox_path, (unsigned long long)offset, why);
-    fflush(stderr);
+    xbox_HostLog("  [MODS] %s refused: %s at 0x%llX: %s\n", s_mods[mod].name,
+                 xbox_path, (unsigned long long)offset, why);
 }
 
 int xbox_file_patch_add(const char *mod, const char *xbox_path, uint64_t offset,
@@ -368,10 +368,9 @@ static void check_all(void)
                 bytes += s_patches[j].length;
                 places++;
             }
-        fprintf(stderr, "  [MODS] %s: %u bytes in %u place%s\n", s_mods[i].name, bytes, places,
-                places == 1 ? "" : "s");
+        xbox_HostLog("  [MODS] %s: %u bytes in %u place%s\n", s_mods[i].name, bytes, places,
+                     places == 1 ? "" : "s");
     }
-    fflush(stderr);
     s_checked = 1;
 }
 
@@ -401,8 +400,8 @@ static void mark(HANDLE h, int file)
         int cap = s_marked_cap ? 2 * s_marked_cap : 16;
         Marked *m = (Marked *)realloc(s_marked, (size_t)cap * sizeof *m);
         if (!m) {
-            fprintf(stderr, "  [MODS] out of memory: %s read unpatched\n",
-                    s_files[file].xbox_path);
+            xbox_HostLog("  [MODS] out of memory: %s read unpatched\n",
+                         s_files[file].xbox_path);
             return;
         }
         s_marked = m;
