@@ -323,6 +323,17 @@ NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
         }
         break;
 
+    case XC_FACTORY_AV_REGION:
+    case XC_FACTORY_GAME_REGION:
+        /* A North American console, as the AV pack and XC_DVD_REGION say. */
+        if (ValueLength >= sizeof(ULONG)) {
+            *(PULONG)Value = ValueIndex == XC_FACTORY_GAME_REGION ? XC_GAME_REGION_NA
+                : AV_REFRESH_60Hz | (AV_STANDARD_NTSC_M << AV_STANDARD_SHIFT);
+            if (Type) *Type = 4;
+            if (ResultLength) *ResultLength = sizeof(ULONG);
+        }
+        break;
+
     case XC_MISC:
         /* Misc flags: 0 = no special flags */
         if (ValueLength >= sizeof(ULONG)) {

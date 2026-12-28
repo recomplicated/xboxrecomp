@@ -1322,6 +1322,11 @@ NTSTATUS __stdcall xbox_ExSaveNonVolatileSetting(ULONG ValueIndex, ULONG Type, P
 #define XC_DVD_REGION             0x12
 #define XC_MAX_OS                 0xFF
 
+/* Set at the factory: where the console was sold. */
+#define XC_FACTORY_AV_REGION      0x103   /* AV_STANDARD_* in the second byte, 50/60 Hz above */
+#define XC_FACTORY_GAME_REGION    0x104   /* as the XBE certificate's GameRegion bits */
+#define XC_GAME_REGION_NA         0x01
+
 /* Older spellings kept so existing call sites still build. */
 #define XC_PARENTAL_CONTROL       XC_P_CONTROL_GAMES
 #define XC_PARENTAL_PASSWORD      XC_P_CONTROL_PASSWORD

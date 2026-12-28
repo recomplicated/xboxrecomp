@@ -60,6 +60,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "FAIL: XC_TIMEZONE_BIAS %ld, host bias %ld\n", (long)bias, (long)host_bias());
         return 1;
     }
+    if (query(XC_FACTORY_AV_REGION) != 0x00400100 || query(XC_FACTORY_GAME_REGION) != 1) {
+        fprintf(stderr, "FAIL: AV region 0x%08lX, game region 0x%lX, want North America\n",
+                (unsigned long)query(XC_FACTORY_AV_REGION),
+                (unsigned long)query(XC_FACTORY_GAME_REGION));
+        return 1;
+    }
     memset(blk, 0xCC, sizeof blk);
     if (xbox_ExQueryNonVolatileSetting(XC_MAX_OS, &type, blk, sizeof blk, &len)
         || type != 3 || len != 0x60) {
