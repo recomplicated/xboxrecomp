@@ -5,18 +5,18 @@
  * scans, save metadata, loose-file fallbacks -- so the report has to name the
  * file a dump lacks and stay quiet about the rest. This drives each condition
  * that decides it on and off over a temporary game directory, the three
- * modes, the repeat suppression, the table cap and concurrent callers.
+ * modes, which FAILED lines print, the table cap and concurrent callers.
  *
  * Each failed open is simulated the way the bridge sees it: the path is
  * translated first (which fills the thread's last host path, as the failed
- * NtCreateFile would), then the bridge's own sequence runs -- ask whether the
- * FAILED line is a repeat, then note the failure.
+ * NtCreateFile would), then reported as the bridge does.
  *
  * Cross-platform: Win32 backend on Windows and Proton, POSIX elsewhere.
  */
 #include "kernel.h"
 #include "kernel_missing.h"
 #include "recomp_exit_hook.h"
+#include "platform/host_log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,7 +46,7 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va) { (void)xbox_va; return NUL
 
 static int failures;
 static char g_root[512], g_game[512], g_log[600], g_list[600];
-static volatile LONG g_printed;     /* FAILED lines the bridge would print */
+static int g_before;                /* FAILED lines of the modes before */
 
 static void check(int ok, const char *what)
 {
@@ -70,9 +70,7 @@ static void fail(const char *guest, uint32_t status, uint32_t access,
     xbox_host_char host[MAX_PATH];
     if (guest[0] == '\\' || guest[1] == ':')
         xbox_translate_path(guest, host, MAX_PATH);
-    if (!xbox_missing_is_reported(guest))
-        InterlockedIncrement(&g_printed);
-    xbox_missing_note(guest, status, access, disp, opts, 0);
+    xbox_missing_open_failed(guest, status, 2, access, disp, opts);
 }
 
 static void probe(const char *guest)
@@ -96,12 +94,12 @@ static void unix_eol(char *b)
 static int log_count(const char *s)
 {
     FILE *f;
-    static char buf[1 << 22];
+    static char buf[1 << 23];
     size_t n;
     int c = 0;
     const char *p;
 
-    fflush(stderr);
+    xbox_HostLogFlush();
     f = fopen(g_log, "rb");
     if (!f) return -1;
     n = fread(buf, 1, sizeof buf - 1, f);
@@ -111,6 +109,12 @@ static int log_count(const char *s)
     for (p = buf; (p = strstr(p, s)) != NULL; p += strlen(s))
         c++;
     return c;
+}
+
+/* FAILED lines printed in this mode. */
+static int printed(void)
+{
+    return log_count(" FAILED (") - g_before;
 }
 
 static void read_file(const char *path, char *out, size_t cap)
@@ -138,7 +142,7 @@ static void mode(const char *v)
 {
     set_env("RECOMP_MISSING_FILES", v);
     xbox_missing_reset();
-    g_printed = 0;
+    g_before = log_count(" FAILED (");
 }
 
 static void test_tree(void)
@@ -171,7 +175,6 @@ static void test_default(void)
 {
     char want[1024], list[8192];
     uint32_t hi, lo, at;
-    LONG before;
     int i;
 
     printf("default mode\n");
@@ -182,19 +185,18 @@ static void test_default(void)
     fail("D:\\adx\\music_TITLE.adx", NAME_NF, READ, XBOX_FILE_OPEN, OPTS);
     snprintf(want, sizeof want, "  [FILE] missing D:\\adx\\music_TITLE.adx -> %s" SEP "adx" SEP "music_TITLE.adx\n", g_game);
     check(log_count(want) == 1, "a miss under an existing directory is named");
-    check(g_printed == 1, "its first FAILED line prints");
+    check(printed() == 0, "... and prints no FAILED line");
 
     for (i = 0; i < 9; i++)
         fail(i & 1 ? "d:\\ADX\\MUSIC_title.ADX" : "D:\\adx\\music_TITLE.adx", NAME_NF, READ, XBOX_FILE_OPEN, OPTS);
     check(log_count("[FILE] missing") == 1, "repeats, in any case, are named once");
-    check(g_printed == 1, "repeats of a reported path print no FAILED line");
+    check(printed() == 0, "... nor do repeats");
 
     fail("d:\\media\\event\\CLIP0001.BIN", PATH_NF, READ, XBOX_FILE_OPEN, OPTS);
     fail("d:\\media\\event\\CLIP0001.BIN", PATH_NF, READ, XBOX_FILE_OPEN, OPTS);
     check(log_count("not found") == 0, "a miss under an absent directory prints nothing");
-    check(g_printed == 3, "its FAILED lines all print (it was never reported)");
+    check(printed() == 0, "... no FAILED line either");
 
-    before = g_printed;
     xbox_missing_counts(&hi, &lo, &at);
     fail("D:\\adx\\a.adx", NAME_NF, READ, 3 /* FILE_OPEN_IF */, OPTS);
     fail("D:\\adx\\b.adx", NAME_NF, READ | 0x40000000u, XBOX_FILE_OPEN, OPTS);
@@ -218,7 +220,12 @@ static void test_default(void)
               "creates, writes, dirs, relative names, other statuses, trees, probes: not counted");
     }
     check(log_count("[FILE] missing") == 1 && log_count("not found") == 0, "... and not printed");
-    check(g_printed == before + 14, "... and their FAILED lines all print");
+    check(printed() == 2 && log_count("D:\\adx\\a.adx (disp 3) -> 0xC0000034 FAILED (win32 err=2 ERROR_FILE_NOT_FOUND)") == 1 &&
+          log_count("D:\\adx\\i.adx (disp 1) -> 0xC0000043 FAILED") == 1,
+          "... but a failed create and another status print FAILED");
+    xbox_missing_open_failed(NULL, PATH_NF, 0, READ, XBOX_FILE_OPEN, OPTS);
+    check(printed() == 3 && log_count("  [FILE] ? (disp 1) -> 0xC000003A FAILED") == 1,
+          "... and so does an open with no readable name");
 
     xbox_missing_counts(&hi, &lo, &at);
     check(hi == 1 && lo == 1 && at == 12, "counts: 1 high, 1 low, 12 attempts");
@@ -227,8 +234,9 @@ static void test_default(void)
     recomp_exit_hook_run("window");
     xbox_missing_summary("exit");
     check(log_count("  [FILE] summary: 1 game file missing, 1 not found under absent directories, "
-                    "12 failed opens, 9 repeats not printed (RECOMP_MISSING_FILES=all lists them)\n") == 1,
-          "the window exit hook prints the summary once, with the repeats left out");
+                    "12 failed opens of them; failed opens of any file not printed: 24 "
+                    "(RECOMP_MISSING_FILES=all prints them)\n") == 1,
+          "the window exit hook prints the summary once, with the lines left out");
 
     read_file(g_list, list, sizeof list);
     snprintf(want, sizeof want, "high 10 D:\\adx\\music_TITLE.adx %s" SEP "adx" SEP "music_TITLE.adx\n", g_game);
@@ -259,7 +267,10 @@ static void test_complete_dump(void)
     fail("d:\\media\\event\\CLIP0001.BIN", PATH_NF, READ, XBOX_FILE_OPEN, OPTS);
     fail("z:\\media\\cache_b.dat", NAME_NF, READ, XBOX_FILE_OPEN, OPTS);
     xbox_missing_summary("exit");
-    check(log_count("[FILE] summary") == before, "no summary when no game file is missing");
+    check(log_count("[FILE] summary") == before + 1 &&
+          log_count("0 game files missing, 1 not found under absent directories, 1 failed open of them; "
+                    "failed opens of any file not printed: 2 ") == 1, "the summary counts them");
+    check(printed() == 0 && log_count("sound.dat") == 0, "nothing else is said");
 }
 
 static void test_all(void)
@@ -272,7 +283,7 @@ static void test_all(void)
     check(xbox_missing_verbose() == 1, "all is verbose: NtOpenFile and IoCreateFile successes print");
     for (i = 0; i < 5; i++)
         fail("D:\\adx\\music_loop1.adx", NAME_NF, READ, XBOX_FILE_OPEN, OPTS);
-    check(g_printed == 5, "every FAILED line prints, repeats included");
+    check(printed() == 5, "every FAILED line prints, repeats included");
     check(log_count("[FILE] missing D:\\adx\\music_loop1.adx") == 1, "the miss is still named once");
     fail("d:\\media\\se\\dsp.bin", PATH_NF, READ, XBOX_FILE_OPEN, OPTS);
     check(log_count("  [FILE] not found (no such directory) d:\\media\\se\\dsp.bin -> ") == 1,
@@ -294,8 +305,8 @@ static void test_all(void)
     check(hi == 1 && lo == 1 && at == 6, "counts: 1 high, 1 low, 6 attempts");
     xbox_missing_summary("exit");
     check(log_count("  [FILE] summary: 1 game file missing, 1 not found under absent directories, "
-                    "6 failed opens, 3 other, 1 probe [at exit]\n") == 1,
-          "the summary adds other and probes and its exit, no repeats");
+                    "6 failed opens of them, 3 other, 1 probe [at exit]\n") == 1,
+          "the summary adds other and probes and its exit, nothing left out");
 }
 
 static void test_off(void)
@@ -312,7 +323,7 @@ static void test_off(void)
     xbox_missing_counts(&hi, &lo, &at);
     check(log_count("[FILE]") == lines, "no line at all");
     check(hi == 0 && lo == 0 && at == 0, "nothing recorded");
-    check(g_printed == 2, "every FAILED line prints, as before the report");
+    check(printed() == 0, "... and no FAILED line");
 }
 
 static void test_cap(void)
@@ -320,21 +331,20 @@ static void test_cap(void)
     char p[64];
     uint32_t hi;
     int i;
-    printf("the 1024-path table\n");
+    printf("the 8192-path table\n");
     mode(NULL);
-    for (i = 0; i < 1025; i++) {
+    for (i = 0; i < 8193; i++) {
         snprintf(p, sizeof p, "D:\\adx\\cap%04d.adx", i);
         fail(p, NAME_NF, READ, XBOX_FILE_OPEN, OPTS);
     }
     xbox_missing_counts(&hi, NULL, NULL);
-    check(hi == 1024, "1024 paths are named");
-    check(log_count("missing-file table full") == 1, "the 1025th is counted, and the cap said once");
-    fail("D:\\adx\\cap1024.adx", NAME_NF, READ, XBOX_FILE_OPEN, OPTS);
+    check(hi == 8192, "8192 paths are named");
+    check(log_count("missing-file table full") == 1, "the 8193rd is counted, and the cap said once");
+    fail("D:\\adx\\cap8192.adx", NAME_NF, READ, XBOX_FILE_OPEN, OPTS);
     check(log_count("missing-file table full") == 1, "... only once");
-    check(g_printed == 1026, "a path past the cap keeps printing its FAILED lines");
     xbox_missing_summary("exit");
-    check(log_count("1024 game files missing, 0 not found under absent directories, 1026 failed opens, "
-                    "2 past the 1024-path table\n") == 1, "the summary counts the unnamed");
+    check(log_count("8192 game files missing, 0 not found under absent directories, 8194 failed opens of them, "
+                    "2 past the 8192-path table; failed opens of any file not printed: 8194 ") == 1, "the summary counts the unnamed");
 }
 
 #define THREADS 8
@@ -368,16 +378,12 @@ static void test_threads(void)
     check(at == THREADS * ROUNDS * 2, "every attempt is counted");
     check(hi == 1 + THREADS * 10, "every unique path is counted once");
     check(log_count("[FILE] missing") - lines_before == (int)hi, "every unique path is named once");
-    /* A FAILED line prints for each path's first attempt; a racing thread
-     * may print one more before the path is classified, never fewer. */
-    check(g_printed >= (LONG)hi && g_printed <= (LONG)hi + THREADS * (LONG)hi,
-          "FAILED lines: one per path, give or take a race");
     xbox_missing_summary("exit");
     {
         char want[200];
-        snprintf(want, sizeof want, "%u failed opens, %ld repeats not printed",
-                 (unsigned)at, (long)(at - g_printed));
-        check(log_count(want) == 1, "repeats not printed + FAILED lines printed = attempts");
+        snprintf(want, sizeof want, "%u failed opens of them; failed opens of any file not printed: %u ",
+                 (unsigned)at, (unsigned)at);
+        check(log_count(want) == 1, "every line left out is counted");
     }
 }
 

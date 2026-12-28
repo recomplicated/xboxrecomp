@@ -2,8 +2,9 @@
  * host_log.h - log lines for a thread that must not wait for a file.
  *
  * A write to stderr can block for tens of milliseconds, on the disk or on
- * another thread's write. The GPU thread's lines go through here: they are
- * kept in memory, and a thread of their own writes them to stderr.
+ * another thread's write. The GPU thread's lines and the kernel's [FILE]
+ * lines go through here: they are kept in memory, and a thread of their own
+ * writes them to stderr.
  */
 #ifndef XBOX_HOST_LOG_H
 #define XBOX_HOST_LOG_H

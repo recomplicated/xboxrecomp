@@ -34,6 +34,7 @@
 #include "vblank_rate.h"
 #include "nv2a_perf.h"
 #include "nv2a_late.h"
+#include "platform/host_log.h"
 #include "platform/host_time.h"
 #include "apu/apu_stats.h"
 #include "recomp_icall_feedback.h"
@@ -4223,7 +4224,7 @@ static NTSTATUS bridge_create_file_open(
         return STATUS_OBJECT_PATH_NOT_FOUND;
 
     if (bridge_is_cdrom_device(name.Buffer)) {
-        fprintf(stderr, "  [FILE] %s -> synthetic DVD device handle\n",
+        xbox_HostLog("  [FILE] %s -> synthetic DVD device handle\n",
                 name.Buffer);
         if (handle_va)
             BRIDGE_MEM32(handle_va) = BRIDGE_CDROM_HANDLE;
@@ -4244,13 +4245,10 @@ static NTSTATUS bridge_create_file_open(
 }
 
 /* Every guest open -- NtCreateFile, NtOpenFile, IoCreateFile -- comes through
- * here, so this is where each attempt is logged and where the missing-file
- * report (kernel_missing.c) sees it. NtOpenFile and IoCreateFile used to
- * print nothing at all. Their failures print now, since the report needs
- * them; their successes only under RECOMP_MISSING_FILES=all, because a
- * title that streams through IoCreateFile would otherwise log
- * every open by default. ntcreate: the caller is NtCreateFile, whose
- * success line has always printed. */
+ * here. A failure goes to kernel_missing.c, which decides what is printed.
+ * The successes of NtOpenFile and IoCreateFile print only under
+ * RECOMP_MISSING_FILES=all: a title may stream through them. ntcreate: the
+ * caller is NtCreateFile, whose successes always print. */
 static NTSTATUS bridge_create_file_impl(
     uint32_t handle_va, ACCESS_MASK access, uint32_t obj_attrs_va,
     uint32_t iostatus_va, ULONG file_attrs, ULONG share,
@@ -4280,26 +4278,14 @@ static NTSTATUS bridge_create_file_impl(
                 gpath[k] = name.Buffer[k];
             gpath[len] = 0;
         }
-        if (status) {
-            /* Once a path has its "[FILE] missing" line, its later attempts
-             * are counted rather than printed: a looping stream re-opens a
-             * missing file every loop (97 lines in 100 s on one title). The
-             * report decides; with it off, every attempt prints as before. */
-            if (!xbox_missing_is_reported(gpath))
-                fprintf(stderr, "  [FILE] %s (disp %u) -> 0x%08X FAILED (win32 err=%u%s)\n",
-                        gpath, (unsigned)disposition, status, _e,
-                        _e == 32u ? " ERROR_SHARING_VIOLATION"
-                      : _e ==  2u ? " ERROR_FILE_NOT_FOUND"
-                      : _e ==  3u ? " ERROR_PATH_NOT_FOUND" : "");
-            if (name.Buffer)
-                xbox_missing_note(gpath, status, (uint32_t)access,
-                                  (uint32_t)disposition, (uint32_t)options, 0);
-        } else if (ntcreate || xbox_missing_verbose())
-            fprintf(stderr, "  [FILE] %s (disp %u opts 0x%X from 0x%08X) -> 0x%08X\n",
-                    gpath, (unsigned)disposition, (unsigned)options,
-                    g_xbox_kernel_caller, status);
+        if (status)
+            xbox_missing_open_failed(name.Buffer ? gpath : NULL, status, _e, (uint32_t)access,
+                                     (uint32_t)disposition, (uint32_t)options);
+        else if (ntcreate || xbox_missing_verbose())
+            xbox_HostLog("  [FILE] %s (disp %u opts 0x%X from 0x%08X) -> 0x%08X\n",
+                         gpath, (unsigned)disposition, (unsigned)options,
+                         g_xbox_kernel_caller, status);
     }
-    fflush(stderr);
     return st;
 }
 
@@ -4988,8 +4974,8 @@ static void bridge_NtSetInformationFile(void)
         g_eax = (uint32_t)xbox_RenameFileByHandle(handle, &oa,
                     (BOOLEAN)(BRIDGE_MEM8(info_va) != 0));
         if (g_eax)
-            fprintf(stderr, "  [FILE] rename to %s -> 0x%08X FAILED\n",
-                    path, g_eax);
+            xbox_HostLog("  [FILE] rename to %s -> 0x%08X FAILED\n",
+                         path, g_eax);
         bridge_write_io_result(ios_va, g_eax, (NTSTATUS)g_eax, 0);
         return;
     }
@@ -5231,8 +5217,8 @@ static void bridge_NtDeviceIoControlFile(void)
             uint32_t data_len = BRIDGE_MEM32(in_va + 12);
             uint32_t page     = BRIDGE_MEM8(in_va + 30) & 0x3F;
 
-            fprintf(stderr, "  [FILE] DVD MODE SENSE(10) page 0x%02X, "
-                            "%u bytes -> authentication page\n", page, data_len);
+            xbox_HostLog("  [FILE] DVD MODE SENSE(10) page 0x%02X, "
+                         "%u bytes -> authentication page\n", page, data_len);
 
             if (data_va && data_len) {
                 uint32_t i;
@@ -5276,8 +5262,8 @@ static void bridge_NtDeviceIoControlFile(void)
             uint32_t data_len = BRIDGE_MEM32(in_va + 12);
             uint32_t i;
 
-            fprintf(stderr, "  [FILE] DVD SCSI command 0x%02X, %u bytes "
-                            "-> zeroed\n", BRIDGE_MEM8(in_va + 28), data_len);
+            xbox_HostLog("  [FILE] DVD SCSI command 0x%02X, %u bytes "
+                         "-> zeroed\n", BRIDGE_MEM8(in_va + 28), data_len);
             if (data_va)
                 for (i = 0; i < data_len; i++)
                     BRIDGE_MEM8(data_va + i) = 0;
@@ -5287,8 +5273,8 @@ static void bridge_NtDeviceIoControlFile(void)
             return;
         }
 
-        fprintf(stderr, "  [FILE] DVD device IOCTL 0x%X (in=%u out=%u) "
-                        "-> STATUS_SUCCESS\n", ioctl, in_len, out_len);
+        xbox_HostLog("  [FILE] DVD device IOCTL 0x%X (in=%u out=%u) "
+                     "-> STATUS_SUCCESS\n", ioctl, in_len, out_len);
         if (out_va && out_len) {
             uint32_t i;
             for (i = 0; i < out_len; i++)
@@ -5347,7 +5333,7 @@ static void bridge_NtDeviceIoControlFile(void)
         return;
     }
 
-    fprintf(stderr, "  [FILE] NtDeviceIoControlFile(0x%X) - unhandled\n", ioctl);
+    xbox_HostLog("  [FILE] NtDeviceIoControlFile(0x%X) - unhandled\n", ioctl);
     bridge_write_iostatus(ios_va, 0xC00000BBu, 0);
     g_eax = 0xC00000BBu; /* STATUS_NOT_SUPPORTED */
 }
@@ -5357,7 +5343,7 @@ static void bridge_NtFsControlFile(void)
 {
     uint32_t fsctl = STACK_ARG(5);
     uint32_t ios_va = STACK_ARG(4);
-    fprintf(stderr, "  [FILE] NtFsControlFile(0x%X) - stub\n", fsctl);
+    xbox_HostLog("  [FILE] NtFsControlFile(0x%X) - stub\n", fsctl);
     bridge_write_iostatus(ios_va, 0xC00000BBu, 0);
     g_eax = 0xC00000BBu;
 }

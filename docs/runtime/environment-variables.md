@@ -43,7 +43,7 @@ Start here when a title does not run. See [Step 6: Iterative Debugging](../pipel
 | `RECOMP_PEEK=<va>[,...]` | off | Prints guest words when the title hangs or ends early. | `guest_watch.c` |
 | `RECOMP_TRAP_NULL` | off | Protects the null page so a null dereference faults. | `xbox_memory_layout.c` |
 | `RECOMP_FORCE_RETURN` | off | Turns on the early return of functions generated with `--force-return`; without it they behave normally. | `xbox_memory_layout.c` |
-| `RECOMP_MISSING_FILES` | list | `0` turns the missing-file report off, `all` lists every miss, otherwise the default report. | `kernel_missing.c` |
+| `RECOMP_MISSING_FILES` | list | By default, one `[FILE] missing` line for each game file that is not there and a summary at exit. `all` also prints every failed open; `0` turns the report off. An open that fails for another reason always prints. | `kernel_missing.c` |
 | `RECOMP_MISSING_FILES_LIST=<path>` | off | Writes the missing-file list to that path on exit. | `kernel_missing.c` |
 | `RECOMP_CMDLINE=<text>` | off | Command line handed to the title, as a launcher would (`+map intro`). | `kernel_bridge.c` |
 | `RECOMP_RELAUNCH=0` | on | A title's reboot into its own XBE (Unreal Engine titles load each level so) starts this executable again with the launch data page; `0` turns that off. | `kernel_bridge.c` |

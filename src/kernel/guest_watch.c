@@ -10,6 +10,7 @@
 #include "memory_layout_private.h"
 #include "kernel.h"
 #include "kernel_missing.h"
+#include "platform/host_log.h"
 #include "apu/apu_wav.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -623,6 +624,7 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
      * its last second is past the header. Bounded, in case the frame
      * thread is wedged inside a write. */
     apu_wav_close_nowait(500);
+    xbox_HostLogFlush();
     _exit(3);
     return 0;
 }

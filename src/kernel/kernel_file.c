@@ -17,6 +17,7 @@
 #define _GNU_SOURCE   /* FNM_CASEFOLD */
 #include "kernel.h"
 #include "guest_guard.h"
+#include "platform/host_log.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -927,9 +928,8 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
              * surfaces far away. Halo's save path hits one, gets
              * STATUS_NOT_IMPLEMENTED, converts it to DOS error 317 and asserts
              * "couldn't open or create saved game file". */
-            fprintf(stderr, "  [FILE] NtSetInformationFile: unhandled class %d\n",
-                    (int)FileInformationClass);
-            fflush(stderr);
+            xbox_HostLog("  [FILE] NtSetInformationFile: unhandled class %d\n",
+                         (int)FileInformationClass);
             return STATUS_NOT_IMPLEMENTED;
     }
 }
@@ -1271,8 +1271,7 @@ NTSTATUS __stdcall xbox_RenameFileByHandle(
         if (!ok)
             return win32_file_status(GetLastError());
     }
-    fprintf(stderr, "  [FILE] rename %S -> %S\n", src, dst);
-    fflush(stderr);
+    xbox_HostLog("  [FILE] rename %S -> %S\n", src, dst);
     return STATUS_SUCCESS;
 }
 
@@ -1551,9 +1550,8 @@ NTSTATUS __stdcall xbox_NtCreateFile(
         if (e == EMFILE || e == ENFILE) {
             static volatile LONG warned;
             if (InterlockedExchange(&warned, 1) == 0) {
-                fprintf(stderr, "  [FILE] out of host file descriptors (%s): "
-                        "raise the open-file limit\n", host_path);
-                fflush(stderr);
+                xbox_HostLog("  [FILE] out of host file descriptors (%s): "
+                             "raise the open-file limit\n", host_path);
             }
         }
         XBOX_TRACE(XBOX_LOG_FILE, "NtCreateFile FAILED: %s (errno=%d)", host_path, e);
@@ -1834,9 +1832,8 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
              * surfaces far away. Halo's save path hits one, gets
              * STATUS_NOT_IMPLEMENTED, converts it to DOS error 317 and asserts
              * "couldn't open or create saved game file". */
-            fprintf(stderr, "  [FILE] NtSetInformationFile: unhandled class %d\n",
-                    (int)FileInformationClass);
-            fflush(stderr);
+            xbox_HostLog("  [FILE] NtSetInformationFile: unhandled class %d\n",
+                         (int)FileInformationClass);
             return STATUS_NOT_IMPLEMENTED;
     }
 }
@@ -1900,14 +1897,12 @@ NTSTATUS __stdcall xbox_RenameFileByHandle(
             return STATUS_OBJECT_NAME_COLLISION;
         if (rename(src, dst) != 0) {
             int e = errno;
-            fprintf(stderr, "  [FILE] rename %s -> %s FAILED (%s)\n",
-                    src, dst, strerror(e));
-            fflush(stderr);
+            xbox_HostLog("  [FILE] rename %s -> %s FAILED (%s)\n",
+                         src, dst, strerror(e));
             return errno_to_status(e);
         }
     }
-    fprintf(stderr, "  [FILE] rename %s -> %s\n", src, dst);
-    fflush(stderr);
+    xbox_HostLog("  [FILE] rename %s -> %s\n", src, dst);
     w32_handle_set_path(FileHandle, dst);
     return STATUS_SUCCESS;
 }

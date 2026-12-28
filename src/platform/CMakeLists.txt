@@ -36,8 +36,8 @@ target_include_directories(host_time PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-# host_log: log lines written by a thread of their own (host_log.h), for the
-# GPU thread. Carried by platform, as host_time is.
+# host_log: log lines written by a thread of their own (host_log.h).
+# Carried by platform, as host_time is.
 add_library(host_log STATIC host_log.c)
 target_include_directories(host_log PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if(NOT WIN32)

@@ -4,33 +4,31 @@
  * Which failed opens count. A title fails opens all the time on purpose: it
  * probes its cache partition before building it, scans numbered files until
  * one is absent, looks for save metadata, and falls back from an archive to
- * a loose-file layout it never shipped. On one title every one of those is a
- * [FILE] ... FAILED line on a complete dump. So a miss is only a read-only
+ * a loose-file layout it never shipped: thousands of failed opens on a
+ * complete dump, in one title's level load. So a miss is only a read-only
  * FILE_OPEN of a file, by absolute name, in the game-files tree -- and it is
  * "high confidence" only when the directory it should be in exists. In runs
  * with files removed from a dump, that split named exactly the removed files
  * and put every probe in the low bucket.
  *
- * Repeats. A looping stream re-opens its missing file every loop (97 FAILED
- * lines in 100 s on one title). Once a path has its "[FILE] missing" line,
- * the bridge asks xbox_missing_is_reported before printing FAILED again and
- * leaves it out; the summary counts what was left out. Verbose prints every
- * attempt, and off prints exactly what it did before this report existed.
+ * FAILED lines. An open that found no such file or directory gets one only
+ * when verbose; the summary counts the others. Any other failure, and one to
+ * create a file or of no readable name, always prints.
  *
  * Memory is fixed: one static table of SLOTS paths, open addressing, no
- * allocation. Past it, misses are counted but not named, and their repeats
- * cannot be recognised, so they keep printing.
+ * allocation. Past it, misses are counted but not named.
  */
 #include "kernel.h"
 #include "kernel_missing.h"
 #include "recomp_exit_hook.h"
+#include "platform/host_log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 
-#define SLOTS      1024
+#define SLOTS      8192
 #define GUEST_MAX  160      /* the per-attempt line's truncation */
 
 enum { MODE_UNREAD = -1, MODE_OFF = 0, MODE_DEFAULT = 1, MODE_ALL = 2 };
@@ -53,7 +51,7 @@ static SRWLOCK      s_lock = SRWLOCK_INIT;
  * thread they report on may be inside the lock. */
 static volatile LONG s_high, s_low, s_other, s_probe;
 static volatile LONG s_attempts;    /* failed game-tree opens */
-static volatile LONG s_repeats;     /* FAILED lines left out */
+static volatile LONG s_quiet;       /* FAILED lines left out */
 static volatile LONG s_unnamed;     /* misses past the table */
 static volatile LONG s_cap_said, s_summary_done, s_list_done, s_atexit_set;
 /* Read and set without a lock: every thread computes the same value from
@@ -141,23 +139,35 @@ int xbox_missing_verbose(void)
     return mode() == MODE_ALL;
 }
 
-int xbox_missing_is_reported(const char *guest_path)
+static int not_found(uint32_t status)
 {
-    char key[GUEST_MAX];
-    uint32_t h;
-    missing_slot *s;
-    int hit;
+    return status == (uint32_t)STATUS_OBJECT_NAME_NOT_FOUND
+        || status == (uint32_t)STATUS_OBJECT_PATH_NOT_FOUND;
+}
 
-    if (!guest_path || mode() != MODE_DEFAULT || load(&s_high) == 0)
-        return 0;
-    h = fold(guest_path, key);
-    AcquireSRWLockExclusive(&s_lock);
-    s = find(key, h);
-    hit = s && s->cls == CLASS_HIGH;
-    ReleaseSRWLockExclusive(&s_lock);
-    if (hit)
-        InterlockedIncrement(&s_repeats);
-    return hit;
+static void summary_at_exit(void)
+{
+    if (InterlockedExchange(&s_atexit_set, 1) == 0) {
+        atexit(at_exit);
+        recomp_exit_hook_add(xbox_missing_summary);   /* the windows' ExitProcess */
+    }
+}
+
+void xbox_missing_open_failed(const char *guest_path, uint32_t status,
+                              uint32_t host_error, uint32_t access,
+                              uint32_t disposition, uint32_t options)
+{
+    if (!guest_path || mode() == MODE_ALL || !not_found(status) || disposition != XBOX_FILE_OPEN) {
+        xbox_HostLog("  [FILE] %s (disp %u) -> 0x%08X FAILED (win32 err=%u%s)\n",
+                     guest_path ? guest_path : "?", (unsigned)disposition, (unsigned)status, (unsigned)host_error,
+                     host_error == 32u ? " ERROR_SHARING_VIOLATION"
+                   : host_error ==  2u ? " ERROR_FILE_NOT_FOUND"
+                   : host_error ==  3u ? " ERROR_PATH_NOT_FOUND" : "");
+    } else if (mode() == MODE_DEFAULT) {
+        InterlockedIncrement(&s_quiet);
+        summary_at_exit();
+    }
+    xbox_missing_note(guest_path, status, access, disposition, options, 0);
 }
 
 void xbox_missing_note(const char *guest_path, uint32_t status,
@@ -172,8 +182,7 @@ void xbox_missing_note(const char *guest_path, uint32_t status,
 
     if (m == MODE_OFF || !guest_path || !guest_path[0])
         return;
-    if (status != (uint32_t)STATUS_OBJECT_NAME_NOT_FOUND
-            && status != (uint32_t)STATUS_OBJECT_PATH_NOT_FOUND)
+    if (!not_found(status))
         return;
     if (disposition != XBOX_FILE_OPEN || (access & WRITE_ACCESS)
             || (options & XBOX_FILE_DIRECTORY_FILE))
@@ -209,20 +218,15 @@ void xbox_missing_note(const char *guest_path, uint32_t status,
 
     if (!s) {
         InterlockedIncrement(&s_unnamed);
-        if (InterlockedExchange(&s_cap_said, 1) == 0) {
-            fprintf(stderr, "  [FILE] missing-file table full (%d paths): "
-                    "further misses are counted, not named\n", SLOTS);
-            fflush(stderr);
-        }
+        if (InterlockedExchange(&s_cap_said, 1) == 0)
+            xbox_HostLog("  [FILE] missing-file table full (%d paths): "
+                         "further misses are counted, not named\n", SLOTS);
         return;
     }
     if (!first)
         return;
 
-    if (InterlockedExchange(&s_atexit_set, 1) == 0) {
-        atexit(at_exit);
-        recomp_exit_hook_add(xbox_missing_summary);   /* the windows' ExitProcess */
-    }
+    summary_at_exit();
 
     /* Outside the lock: the stat, the narrowing and the print. Only the
      * rule trees have a host path from this call; the last host path of a
@@ -258,26 +262,25 @@ void xbox_missing_note(const char *guest_path, uint32_t status,
         switch (cls) {
         case CLASS_HIGH:
             InterlockedIncrement(&s_high);
-            fprintf(stderr, "  [FILE] missing %s -> %s\n", s->guest, host);
+            xbox_HostLog("  [FILE] missing %s -> %s\n", s->guest, host);
             break;
         case CLASS_LOW:
             InterlockedIncrement(&s_low);
             if (m == MODE_ALL)
-                fprintf(stderr, "  [FILE] not found (no such directory) %s -> %s\n",
-                        s->guest, host);
+                xbox_HostLog("  [FILE] not found (no such directory) %s -> %s\n",
+                             s->guest, host);
             break;
         case CLASS_PROBE:
             InterlockedIncrement(&s_probe);
-            fprintf(stderr, "  [FILE] not found (%s, probe) %s -> %s\n",
-                    tree_name(tree), s->guest, host);
+            xbox_HostLog("  [FILE] not found (%s, probe) %s -> %s\n",
+                         tree_name(tree), s->guest, host);
             break;
         default:
             InterlockedIncrement(&s_other);
-            fprintf(stderr, "  [FILE] not found (%s) %s -> %s\n",
-                    tree_name(tree), s->guest, host);
+            xbox_HostLog("  [FILE] not found (%s) %s -> %s\n",
+                         tree_name(tree), s->guest, host);
             break;
         }
-        fflush(stderr);
     }
 }
 
@@ -297,7 +300,7 @@ static void write_list(const char *path)
     FILE *f = fopen(path, "w");
     int i;
     if (!f) {
-        fprintf(stderr, "  [FILE] RECOMP_MISSING_FILES_LIST: cannot write %s\n", path);
+        xbox_HostLog("  [FILE] RECOMP_MISSING_FILES_LIST: cannot write %s\n", path);
         return;
     }
     AcquireSRWLockExclusive(&s_lock);
@@ -311,12 +314,12 @@ static void write_list(const char *path)
     fclose(f);
 }
 
-void xbox_missing_summary(const char *why)
+static void summary(const char *why)
 {
     int m = mode();
-    LONG hi, lo, ot, pr, at, rp, un;
+    LONG hi, lo, ot, pr, at, qu, un;
     const char *list;
-    char extra[160] = "";
+    char extra[256] = "";
 
     if (m == MODE_OFF)
         return;
@@ -328,18 +331,13 @@ void xbox_missing_summary(const char *why)
         write_list(list);
 
     hi = load(&s_high); lo = load(&s_low); ot = load(&s_other);
-    pr = load(&s_probe); at = load(&s_attempts); rp = load(&s_repeats);
+    pr = load(&s_probe); at = load(&s_attempts); qu = load(&s_quiet);
     un = load(&s_unnamed);
-    /* By default a complete dump, whose only misses are probes, prints
-     * nothing; verbose sums up whatever it listed. */
-    if (m == MODE_DEFAULT ? hi == 0 : hi + lo + ot + pr + un == 0)
+    if (hi + lo + ot + pr + un + qu == 0)
         return;
     if (InterlockedExchange(&s_summary_done, 1) != 0)
         return;
 
-    if (rp)
-        snprintf(extra + strlen(extra), sizeof extra - strlen(extra),
-                 ", %ld repeat%s not printed", (long)rp, rp == 1 ? "" : "s");
     if (m == MODE_ALL && ot)
         snprintf(extra + strlen(extra), sizeof extra - strlen(extra), ", %ld other", (long)ot);
     if (m == MODE_ALL && pr)
@@ -348,15 +346,23 @@ void xbox_missing_summary(const char *why)
     if (un)
         snprintf(extra + strlen(extra), sizeof extra - strlen(extra),
                  ", %ld past the %d-path table", (long)un, SLOTS);
+    if (qu)
+        snprintf(extra + strlen(extra), sizeof extra - strlen(extra),
+                 "; failed opens of any file not printed: %ld (RECOMP_MISSING_FILES=all prints them)",
+                 (long)qu);
     /* Verbose also says which exit printed it: atexit, firmware, window or
      * bugcheck. */
-    fprintf(stderr, "  [FILE] summary: %ld game file%s missing, %ld not found under "
-            "absent directories, %ld failed open%s%s%s%s%s%s\n",
-            (long)hi, hi == 1 ? "" : "s", (long)lo, (long)at, at == 1 ? "" : "s", extra,
-            m == MODE_DEFAULT && lo ? " (RECOMP_MISSING_FILES=all lists them)" : "",
-            m == MODE_ALL ? " [at " : "", m == MODE_ALL && why ? why : "",
-            m == MODE_ALL ? "]" : "");
-    fflush(stderr);
+    xbox_HostLog("  [FILE] summary: %ld game file%s missing, %ld not found under "
+                 "absent directories, %ld failed open%s of them%s%s%s%s\n",
+                 (long)hi, hi == 1 ? "" : "s", (long)lo, (long)at, at == 1 ? "" : "s", extra,
+                 m == MODE_ALL ? " [at " : "", m == MODE_ALL && why ? why : "",
+                 m == MODE_ALL ? "]" : "");
+}
+
+void xbox_missing_summary(const char *why)
+{
+    summary(why);
+    xbox_HostLogFlush();        /* most callers end the process next */
 }
 
 void xbox_missing_counts(uint32_t *high, uint32_t *low, uint32_t *attempts)
@@ -376,7 +382,7 @@ void xbox_missing_reset(void)
     InterlockedExchange(&s_other, 0);
     InterlockedExchange(&s_probe, 0);
     InterlockedExchange(&s_attempts, 0);
-    InterlockedExchange(&s_repeats, 0);
+    InterlockedExchange(&s_quiet, 0);
     InterlockedExchange(&s_unnamed, 0);
     InterlockedExchange(&s_cap_said, 0);
     InterlockedExchange(&s_summary_done, 0);

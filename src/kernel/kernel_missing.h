@@ -9,8 +9,11 @@
  *
  * RECOMP_MISSING_FILES  unset/1: high-confidence misses and a summary
  *                       all:     also low-confidence misses, other trees,
- *                                attribute probes; every FAILED line prints
- *                       0:       off; nothing recorded, every FAILED line
+ *                                attribute probes, and a FAILED line for
+ *                                every failed open
+ *                       0:       off; nothing recorded
+ * In every mode a failed open gets its FAILED line unless it was of an
+ * existing file (FILE_OPEN) that is not there.
  * RECOMP_MISSING_FILES_LIST=<path>: the unique misses, written at summary
  */
 #ifndef KERNEL_MISSING_H
@@ -22,6 +25,12 @@
 extern "C" {
 #endif
 
+/* A guest open failed: prints its FAILED line or counts it, and records it
+ * (xbox_missing_note, same thread rule). guest_path NULL: unreadable. host_error: the Win32 code. */
+void xbox_missing_open_failed(const char *guest_path, uint32_t status,
+                              uint32_t host_error, uint32_t access,
+                              uint32_t disposition, uint32_t options);
+
 /* Record a failed open (is_probe 0) or a failed NtQueryFullAttributesFile
  * (is_probe 1, with disposition FILE_OPEN and options 0). Call it on the
  * thread that made the failed call, right after it: the host path comes
@@ -30,11 +39,6 @@ extern "C" {
 void xbox_missing_note(const char *guest_path, uint32_t status,
                        uint32_t access, uint32_t disposition,
                        uint32_t options, int is_probe);
-
-/* 1 when guest_path already has a "[FILE] missing" line and the per-attempt
- * FAILED line for this attempt should not print; counts the attempt as a
- * repeat. Always 0 under RECOMP_MISSING_FILES=all and =0. */
-int xbox_missing_is_reported(const char *guest_path);
 
 /* 1 under RECOMP_MISSING_FILES=all: the bridge then also logs the opens
  * it is quiet about by default. */
