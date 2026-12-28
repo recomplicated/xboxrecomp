@@ -547,6 +547,24 @@ void xbox_SetDeferredIoApc(int on) { g_defer_io_apc = on; }
 
 static int bridge_run_io_apcs(uint32_t alertable, uint32_t wait_mode);
 
+/* Routines NtQueueApcThread queued to this thread, for its alertable
+ * user-mode waits. The host's own APC carries each over and ends the wait
+ * (thread_apc_arrived); it runs inside the host's wait, off the guest CPU, so
+ * the guest routine runs once the wait is back (bridge_run_thread_apcs). */
+struct thread_apc {
+    struct thread_apc *next;
+    uint32_t routine, arg[3];
+};
+static RECOMP_TLS struct thread_apc *g_thread_apcs, *g_thread_apcs_last;
+
+static void bridge_run_thread_apcs(void);
+
+/* Only an alertable wait in user mode ends for one of these. */
+static BOOLEAN user_alertable(uint32_t alertable, uint32_t wait_mode)
+{
+    return (BOOLEAN)alertable && (wait_mode & 0xFF) == 1 /* UserMode */;
+}
+
 struct bridge_thread_start {
     recomp_func_t fn;
     uint32_t ctx1, ctx2, stack_top, obj_va, tls_size;
@@ -2317,9 +2335,10 @@ static void bridge_KeWaitForSingleObject(void)
         if (ge) {
             g_eax = (uint32_t)xbox_KeWaitForSingleObject(
                 ge, wait_reason, wait_mode,
-                (BOOLEAN)alertable, XBOX_TO_NATIVE(timeout_ptr));
+                user_alertable(alertable, wait_mode), XBOX_TO_NATIVE(timeout_ptr));
             if (g_eax == 0 && type == 1)               /* synchronization: consumed */
                 BRIDGE_MEM32(object + 4) = 0;
+            bridge_run_thread_apcs();
             return;
         }
     }
@@ -2332,7 +2351,8 @@ static void bridge_KeWaitForSingleObject(void)
 
     g_eax = (uint32_t)xbox_KeWaitForSingleObject(
         h, wait_reason, wait_mode,
-        (BOOLEAN)alertable, XBOX_TO_NATIVE(timeout_ptr));
+        user_alertable(alertable, wait_mode), XBOX_TO_NATIVE(timeout_ptr));
+    bridge_run_thread_apcs();
 }
 
 /* ── NtWaitForSingleObject (ordinal 233) ─────────────────── */
@@ -2352,6 +2372,7 @@ static void bridge_NtWaitForSingleObject(void)
         return;
     g_eax = (uint32_t)xbox_NtWaitForSingleObject(
         handle, (BOOLEAN)alertable, XBOX_TO_NATIVE(timeout_ptr));
+    bridge_run_thread_apcs();
 }
 
 /* ── NtClearEvent (ordinal 186) ──────────────────────────── */
@@ -2418,8 +2439,9 @@ static void bridge_NtWaitForSingleObjectEx(void)
     if (bridge_run_io_apcs(alertable, wait_mode))
         return;
     g_eax = (uint32_t)xbox_NtWaitForSingleObjectEx(
-        handle, (KPROCESSOR_MODE)wait_mode, (BOOLEAN)alertable,
+        handle, (KPROCESSOR_MODE)wait_mode, user_alertable(alertable, wait_mode),
         XBOX_TO_NATIVE(timeout_ptr));
+    bridge_run_thread_apcs();
 }
 
 /* ── MmQueryAddressProtect (ordinal 179) ─────────────────── */
@@ -2490,8 +2512,9 @@ static void bridge_NtWaitForMultipleObjectsEx(void)
     if (bridge_run_io_apcs(alertable, wait_mode))
         return;
     g_eax = (uint32_t)xbox_NtWaitForMultipleObjectsEx(
-        count, handles, wait_type, (BOOLEAN)alertable,
+        count, handles, wait_type, user_alertable(alertable, wait_mode),
         XBOX_TO_NATIVE(timeout_ptr));
+    bridge_run_thread_apcs();
 }
 
 /*
@@ -2599,8 +2622,9 @@ static void bridge_KeDelayExecutionThread(void)
     if (bridge_run_io_apcs(alertable, wait_mode))
         return;
     g_eax = (uint32_t)xbox_KeDelayExecutionThread(
-        (KPROCESSOR_MODE)wait_mode, (BOOLEAN)alertable,
+        (KPROCESSOR_MODE)wait_mode, user_alertable(alertable, wait_mode),
         XBOX_TO_NATIVE(interval_ptr));
+    bridge_run_thread_apcs();
 }
 
 /* ── KeBugCheck (ordinal 95) / KeBugCheckEx (96) ─────────── */
@@ -4410,7 +4434,7 @@ static void bridge_NtOpenFile(void)
 recomp_func_t recomp_lookup_kernel(uint32_t xbox_va);
 
 static void deliver_one_apc(uint32_t apc_routine, uint32_t apc_context,
-                            uint32_t iostatus)
+                            uint32_t iostatus, uint32_t arg3)
 {
     /* The APC can be game code or a kernel export. Halo's XAPI passes the
      * latter -- 0xFE0000FC, one of our own synthetic thunk VAs -- so the recomp
@@ -4430,7 +4454,7 @@ static void deliver_one_apc(uint32_t apc_routine, uint32_t apc_context,
          * stack address in its caller's esi. */
         CallbackRegs saved;
         callback_regs_save(&saved);
-        g_esp -= 4; BRIDGE_MEM32(g_esp) = 0;
+        g_esp -= 4; BRIDGE_MEM32(g_esp) = arg3;
         g_esp -= 4; BRIDGE_MEM32(g_esp) = iostatus;
         g_esp -= 4; BRIDGE_MEM32(g_esp) = apc_context;
         g_esp -= 4; BRIDGE_MEM32(g_esp) = 0;   /* dummy return address */
@@ -4446,7 +4470,7 @@ static void deliver_one_apc(uint32_t apc_routine, uint32_t apc_context,
         if (apc_routine >= KERNEL_VA_BASE && apc_routine < KERNEL_VA_END) {
             ord = g_slot_ordinals[(apc_routine - KERNEL_VA_BASE) / 4];
         }
-        xbox_HostLog("  [KERNEL] file I/O APC 0x%08X unresolved"
+        xbox_HostLog("  [KERNEL] APC routine 0x%08X unresolved"
                      " (kernel ordinal %u)\n", apc_routine, ord);
     }
 }
@@ -4465,7 +4489,7 @@ static void bridge_complete_file_io(uint32_t event_token, uint32_t apc_routine,
             uint32_t *q = g_io_apc[g_io_apc_count++];
             q[0] = apc_routine; q[1] = apc_context; q[2] = iostatus;
         } else {
-            deliver_one_apc(apc_routine, apc_context, iostatus);
+            deliver_one_apc(apc_routine, apc_context, iostatus, 0);
         }
     }
 }
@@ -4488,9 +4512,39 @@ static int bridge_run_io_apcs(uint32_t alertable, uint32_t wait_mode)
     memcpy(q, g_io_apc, sizeof(q[0]) * n);
     g_io_apc_count = 0;
     for (i = 0; i < n; i++)
-        deliver_one_apc(q[i][0], q[i][1], q[i][2]);
+        deliver_one_apc(q[i][0], q[i][1], q[i][2], 0);
     g_eax = 0x000000C0u;                 /* STATUS_USER_APC */
     return 1;
+}
+
+/* After a wait: the routines that ended it, in the order they were queued.
+ * The wait then answers STATUS_USER_APC, as measured on the console
+ * (conformance/kernel_threads, io.apc_*). One queued by a routine waits for
+ * the next alertable wait. */
+static void bridge_run_thread_apcs(void)
+{
+    struct thread_apc *a = g_thread_apcs, *next;
+
+    if (!a)
+        return;
+    g_thread_apcs = g_thread_apcs_last = NULL;
+    for (; a; a = next) {
+        next = a->next;
+        deliver_one_apc(a->routine, a->arg[0], a->arg[1], a->arg[2]);
+        free(a);
+    }
+    g_eax = 0x000000C0u;                 /* STATUS_USER_APC */
+}
+
+static VOID WINAPI thread_apc_arrived(ULONG_PTR param)
+{
+    struct thread_apc *a = (struct thread_apc *)param;
+
+    if (g_thread_apcs_last)
+        g_thread_apcs_last->next = a;
+    else
+        g_thread_apcs = a;
+    g_thread_apcs_last = a;
 }
 
 /* -- XeLoadSection / XeUnloadSection (ordinals 327/328, 1 arg = 4 bytes) --
@@ -6233,7 +6287,7 @@ static void bridge_KeWaitForMultipleObjects(void)
     g_eax = (uint32_t)xbox_KeWaitForMultipleObjects(
         count, (PVOID *)handles, wait_type,
         STACK_ARG(3), (KPROCESSOR_MODE)STACK_ARG(4),
-        (BOOLEAN)alertable, XBOX_TO_NATIVE(timeout_va),
+        user_alertable(alertable, STACK_ARG(4)), XBOX_TO_NATIVE(timeout_va),
         XBOX_TO_NATIVE(STACK_ARG(7)));
 
     /* Only a successful wait consumes synchronization events. WaitAny's
@@ -6244,6 +6298,7 @@ static void bridge_KeWaitForMultipleObjects(void)
              (wait_type != 0 && g_eax < count && g_eax == i)))
             BRIDGE_MEM32(guest_events[i] + 4) = 0;
     }
+    bridge_run_thread_apcs();
 }
 
 #undef BRIDGE_MAXIMUM_WAIT_OBJECTS
@@ -9332,14 +9387,32 @@ static void bridge_NtProtectVirtualMemory(void)
     }
 }
 
-/* --- NtQueueApcThread (ordinal 206, 5 args = 20 bytes) --- */
+/* --- NtQueueApcThread (ordinal 206, 5 args = 20 bytes) ---
+ * (ThreadHandle, Routine, Arg1, Arg2, Arg3): the thread runs Routine(Arg1,
+ * Arg2, Arg3) in its next alertable user-mode wait, or in the one it is in.
+ * XAPI's QueueUserAPC. The stub dropped it, and Metal Slug 3's main thread,
+ * asleep until its workers' messages come this way, never woke. */
 static void bridge_NtQueueApcThread(void)
 {
-    (void)STACK_ARG(0);
-    (void)STACK_ARG(1);
-    (void)STACK_ARG(2);
-    (void)STACK_ARG(3);
-    (void)STACK_ARG(4);
+    HANDLE thread = bridge_resolve_handle(STACK_ARG(0));
+    struct thread_apc *a = (struct thread_apc *)calloc(1, sizeof *a);
+
+    if (!a) {
+        g_eax = 0xC0000017u;             /* STATUS_NO_MEMORY */
+        return;
+    }
+    a->routine = STACK_ARG(1);
+    a->arg[0]  = STACK_ARG(2);
+    a->arg[1]  = STACK_ARG(3);
+    a->arg[2]  = STACK_ARG(4);
+    if (!QueueUserAPC(thread_apc_arrived, thread, (ULONG_PTR)a)) {
+        xbox_HostLog("  [KERNEL] NtQueueApcThread: token=0x%08X handle=%p "
+                     "routine=0x%08X not queued (error %lu)\n", STACK_ARG(0),
+                     thread, a->routine, (unsigned long)GetLastError());
+        free(a);
+        g_eax = 0xC0000008u;             /* STATUS_INVALID_HANDLE */
+        return;
+    }
     g_eax = 0;
 }
 
@@ -9490,7 +9563,7 @@ static void bridge_NtSetTimerEx(void)
  * (SignalHandle, WaitHandle, WaitMode, Alertable, Timeout). The stub returned
  * success without signalling, so a thread waiting on SignalHandle never woke.
  * Queued guest I/O APCs are not run here, unlike the plain waits: running them
- * first would return before the signal. */
+ * first would return before the signal. NtQueueApcThread's end the wait. */
 static void bridge_NtSignalAndWaitForSingleObjectEx(void)
 {
     uint32_t alertable   = STACK_ARG(3);
@@ -9498,8 +9571,9 @@ static void bridge_NtSignalAndWaitForSingleObjectEx(void)
 
     g_eax = (uint32_t)xbox_NtSignalAndWaitForSingleObjectEx(
         bridge_resolve_handle(STACK_ARG(0)), bridge_resolve_handle(STACK_ARG(1)),
-        (KPROCESSOR_MODE)STACK_ARG(2), (BOOLEAN)alertable,
+        (KPROCESSOR_MODE)STACK_ARG(2), user_alertable(alertable, STACK_ARG(2)),
         XBOX_TO_NATIVE(timeout_ptr));
+    bridge_run_thread_apcs();
 }
 
 /* --- NtWriteFileGather (ordinal 237, 8 args = 32 bytes) --- */

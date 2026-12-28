@@ -18,6 +18,11 @@
  *   - deferred: the routine has not run when NtReadFile returns; an alertable
  *     user-mode NtWaitForSingleObjectEx runs it and returns STATUS_USER_APC;
  *     esp is exact after both calls.
+ *   - NtQueueApcThread, against the console's answers (conformance/
+ *     kernel_threads, io.apc_*): a routine runs in the thread's alertable
+ *     user-mode wait or sleep, in the order queued, with its three arguments,
+ *     and the wait returns STATUS_USER_APC; no other wait runs it; one queued
+ *     from another thread ends a wait already begun.
  */
 #include "kernel.h"
 #include "xbox_memory_layout.h"   /* RECOMP_TLS */
@@ -38,12 +43,15 @@ extern ptrdiff_t g_xbox_mem_offset;
 static uint8_t *mem;
 static int apc_runs;
 static uint32_t apc_seen_context;
+static uint32_t apc_seen[4][3];         /* the first runs' arguments */
 
 /* VOID NTAPI ApcRoutine(PVOID ApcContext, PIO_STATUS_BLOCK, ULONG):
  * stdcall, so it pops its return address and three arguments. */
 static void test_apc(void)
 {
     apc_seen_context = *(uint32_t *)(mem + g_esp + 4);
+    if (apc_runs < 4)
+        memcpy(apc_seen[apc_runs], mem + g_esp + 4, sizeof apc_seen[0]);
     apc_runs++;
     g_esp += 16;
 }
@@ -68,7 +76,9 @@ static void check(int ok, const char *what, const char *detail)
 
 /* Guest layout. */
 enum {
-    THUNK_VA = 0x10000,   /* NtOpenFile, NtReadFile, NtWaitForSingleObjectEx, NtCreateFile */
+    THUNK_VA = 0x10000,   /* NtOpenFile, NtReadFile, NtWaitForSingleObjectEx, NtCreateFile,
+                           * NtQueueApcThread, KeDelayExecutionThread, NtCreateEvent,
+                           * NtDuplicateObject */
     STACK_VA = 0x20000,
     NAME_VA  = 0x30000,   /* path characters */
     ANSI_VA  = 0x30100,   /* ANSI_STRING */
@@ -121,6 +131,101 @@ static void read_with_apc(uint32_t handle)
     call(1, args, 8);
 }
 
+static void queue_apc(uint32_t thread, uint32_t context)
+{
+    uint32_t args[5] = { thread, APC_VA, context, context + 1, context + 2 };
+    call(4, args, 5);
+}
+
+/* An event nobody sets. */
+static uint32_t make_event(void)
+{
+    uint32_t args[4] = { HANDLE_VA, 0, 0 /* notification */, 0 };
+    call(6, args, 4);
+    return g_eax == 0 ? *(uint32_t *)(mem + HANDLE_VA) : 0;
+}
+
+/* 0 without a timeout: one that is alertable ends when an APC comes. */
+static void wait_event(uint32_t event, uint32_t mode, uint32_t alertable, int timeout)
+{
+    uint32_t args[4] = { event, mode, alertable, timeout ? TIMEOUT_VA : 0 };
+    memset(mem + TIMEOUT_VA, 0, 8);
+    call(2, args, 4);
+}
+
+#ifdef _WIN32
+static uint32_t s_thread;               /* the main thread's guest handle */
+
+static DWORD WINAPI queue_later(LPVOID arg)
+{
+    uint32_t args[5] = { s_thread, APC_VA, 0x300, 0, 0 };
+    uint32_t *sp = (uint32_t *)(mem + STACK_VA + 0x1000);   /* its own stack */
+
+    (void)arg;
+    Sleep(100);
+    sp[0] = 0xBEEF0004u;
+    memcpy(sp + 1, args, sizeof args);
+    g_esp = STACK_VA + 0x1000;
+    recomp_lookup_kernel(*(uint32_t *)(mem + THUNK_VA + 4 * 4))();
+    return 0;
+}
+#endif
+
+static void queued_to_a_thread(void)
+{
+    const uint32_t self = 0xFFFFFFFEu;  /* NtCurrentThread() */
+    uint32_t event = make_event(), args[3];
+    char detail[160];
+
+    check(event != 0, "queued: NtCreateEvent", NULL);
+    apc_runs = 0;
+    queue_apc(self, 0x100);
+    check(g_eax == 0 && apc_runs == 0, "queued: NtQueueApcThread returns, nothing has run", NULL);
+    queue_apc(self, 0x200);
+    wait_event(event, 1, 0, 1);
+    check(g_eax == 0x102u && apc_runs == 0, "queued: a plain wait does not run it", NULL);
+    wait_event(event, 0, 1, 1);
+    check(g_eax == 0x102u && apc_runs == 0, "queued: an alertable kernel-mode wait does not", NULL);
+    wait_event(event, 1, 1, 1);
+    snprintf(detail, sizeof detail, "status 0x%08X, runs %d", g_eax, apc_runs);
+    check(g_eax == 0xC0u && apc_runs == 2, "queued: an alertable wait runs both, STATUS_USER_APC", detail);
+    check(apc_seen[0][0] == 0x100 && apc_seen[0][1] == 0x101 && apc_seen[0][2] == 0x102
+          && apc_seen[1][0] == 0x200, "queued: in order, with their three arguments", NULL);
+    check(g_esp == STACK_VA + 4 + 16, "queued: esp is exactly past the wait's arguments", NULL);
+    wait_event(event, 1, 1, 1);
+    check(g_eax == 0x102u && apc_runs == 2, "queued: the next wait has none left", NULL);
+
+    apc_runs = 0;
+    queue_apc(self, 0x100);
+    args[0] = 1; args[1] = 1; args[2] = TIMEOUT_VA;         /* SleepEx(0, TRUE) */
+    memset(mem + TIMEOUT_VA, 0, 8);
+    call(5, args, 3);
+    snprintf(detail, sizeof detail, "status 0x%08X, runs %d", g_eax, apc_runs);
+    check(g_eax == 0xC0u && apc_runs == 1, "queued: an alertable sleep of zero runs it", detail);
+
+    queue_apc(0x48FFFFFFu, 0x100);
+    check(g_eax != 0, "queued: a handle that is no thread's fails", NULL);
+
+#ifdef _WIN32       /* the POSIX shim looks for APCs only before it blocks */
+    {
+        HANDLE t;
+
+        args[0] = self; args[1] = HANDLE_VA; args[2] = 0;   /* no options */
+        call(7, args, 3);
+        s_thread = *(uint32_t *)(mem + HANDLE_VA);
+        check(g_eax == 0 && s_thread, "queued: NtDuplicateObject of the thread's own handle", NULL);
+        apc_runs = 0;
+        t = CreateThread(NULL, 0, queue_later, NULL, 0, NULL);
+        wait_event(event, 1, 1, 0);
+        snprintf(detail, sizeof detail, "status 0x%08X, runs %d", g_eax, apc_runs);
+        check(g_eax == 0xC0u && apc_runs == 1 && apc_seen_context == 0x300,
+              "queued: another thread's ends a wait without a timeout", detail);
+        WaitForSingleObject(t, INFINITE);
+        CloseHandle(t);
+    }
+#endif
+}
+
 int main(void)
 {
     char dir[MAX_PATH], file[MAX_PATH], detail[160];
@@ -160,7 +265,11 @@ int main(void)
     *(uint32_t *)(mem + THUNK_VA + 4) = 0x80000000u | 219u;  /* NtReadFile */
     *(uint32_t *)(mem + THUNK_VA + 8) = 0x80000000u | 234u;  /* NtWaitForSingleObjectEx */
     *(uint32_t *)(mem + THUNK_VA + 12) = 0x80000000u | 190u; /* NtCreateFile */
-    xbox_kernel_set_thunk_address(THUNK_VA, 4);
+    *(uint32_t *)(mem + THUNK_VA + 16) = 0x80000000u | 206u; /* NtQueueApcThread */
+    *(uint32_t *)(mem + THUNK_VA + 20) = 0x80000000u | 99u;  /* KeDelayExecutionThread */
+    *(uint32_t *)(mem + THUNK_VA + 24) = 0x80000000u | 189u; /* NtCreateEvent */
+    *(uint32_t *)(mem + THUNK_VA + 28) = 0x80000000u | 197u; /* NtDuplicateObject */
+    xbox_kernel_set_thunk_address(THUNK_VA, 8);
     xbox_kernel_init();
     xbox_path_init(dir, dir);
     xbox_kernel_bridge_init();
@@ -249,6 +358,8 @@ int main(void)
         check(g_eax == 0x103u && apc_runs == 1 && memcmp(mem + BUF_VA, "APC!", 4) == 0,
               "async: a read at an offset pends and completes", detail);
     }
+
+    queued_to_a_thread();
 
 done:
     DeleteFileA(file);

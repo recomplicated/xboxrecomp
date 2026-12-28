@@ -120,7 +120,7 @@ Marked in bold in the case tables below.
 |---|---|
 | `lock.read_write` | the read-write lock calls are stubs |
 | `lock.critical_region_suspend` | the critical region calls are no-ops |
-| `io.apc_alertable_wait`, `io.apc_running` | APCs are stubs |
+| `io.apc_alertable_wait`, `io.apc_running` | `NtQueueApcThread` was a stub; it works since, the title not run again |
 | `io.read_plain.ticks` | the host's disk, not the scheduler |
 | `io.kick_flush.ticks` | not looked into |
 | `prio.main.opened`, `prio.main.begun` | opening the results file boosts the console's main thread by 1 (9), not ours; which call of `report_open` gives it is not known |
@@ -336,7 +336,7 @@ reference existed.
 |---|---|
 | The read-write lock calls (`ExAcquireReadWriteLockShared`, `...Exclusive`, `ExReleaseReadWriteLock`) are stubs that return at once. A real one must also give up the CPU while it waits, a `kernel_cpu.c` change, so it is left for the user's word. | `lock.read_write` |
 | `KeEnterCriticalRegion` and `KeLeaveCriticalRegion` are no-ops, so a suspend stops the thread inside the region; the hardware defers it to the region's end. | `lock.critical_region_suspend` |
-| `NtQueueApcThread` and `KeInsertQueueApc` are stubs that return success; a queued routine never runs. | `io.apc_*` |
+| `KeInsertQueueApc` is a stub that returns success; a routine queued with it never runs. `NtQueueApcThread` was one too; it now gives the console's answers in `tests/kernel_io_apc`, and the title has not been run again. | `io.apc_*` |
 | A read's completion routine runs inside `NtReadFile`, before the caller waits. The hardware does the same, so it is not a difference; the runtime's deferred mode (`xbox_SetDeferredIoApc`) is off for this title. | `io.read_with_apc` |
 | D3D's KickOff is short on the console with the GPU idle: the flush bit clears within 5 us, 1000 KickOffs take 4 ticks, and the thread below the spinner does not run meanwhile. A title's long spins on that bit here come from the flip hold, which leaves it set until the vblank. What the bit does while the console's GPU sits at a FLIP_STALL is not measured. | `io.kick_flush` |
 

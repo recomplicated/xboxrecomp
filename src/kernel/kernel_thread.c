@@ -171,7 +171,10 @@ NTSTATUS __stdcall xbox_KeDelayExecutionThread(
         return STATUS_INVALID_PARAMETER;
 
     if (Interval->QuadPart == 0) {
-        /* Zero interval = yield the thread's time slice */
+        /* Zero interval = yield the thread's time slice; an alertable one
+         * takes what is queued to the thread */
+        if (Alertable && SleepEx(0, TRUE) == WAIT_IO_COMPLETION)
+            return STATUS_ALERTED;
         if (!xbox_CpuSleep(1))
             SwitchToThread();
         return STATUS_SUCCESS;
