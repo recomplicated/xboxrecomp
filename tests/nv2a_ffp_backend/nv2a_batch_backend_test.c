@@ -296,6 +296,48 @@ static void test_two_sided(void)
     CHECK(s_got.attrs[2].size == 0 && near(s_got.attrs[2].current[2], -1));
 }
 
+/* Highlights: SET_SPECULAR_PARAMS' curve of n.h, (x - 0.5) / (1.5 - x) here. */
+static void test_highlights(void)
+{
+    static const struct { uint32_t reg; float v[3]; } lit[] = {
+        { 0x0A10, { 0.1f, 0.1f, 0.1f } }, { 0x1000, { 0, 0, 0 } }, { 0x100C, { 0, 0, 0 } },
+        { 0x1018, { 1, 0.5f, 0 } }, { 0x1028, { 0, 0, -0.75f } }, { 0x1034, { 0, 0, -1 } },
+        { 0x09E0, { -0.5f, -1, 1.5f } },
+    };
+    unsigned i, k;
+
+    for (i = 0; i < 16; i++)
+        method_float(0x0480 + 4 * i, i % 5 ? 0.0f : 1.0f);
+    for (i = 0; i < sizeof lit / sizeof lit[0]; i++)
+        for (k = 0; k < 3; k++)
+            method_float(lit[i].reg + 4 * k, lit[i].v[k]);
+    for (i = 0; i < 4; i++)
+        for (k = 0; k < 3; k++)
+            put_float(0x2800 + 12 * i + 4 * k, k == 2 ? -1.0f : 0.0f);
+    method(0x1720 + 4 * 2, 0x2800);
+    method(0x1760 + 4 * 2, 2u | 3u << 4 | 12u << 8);
+    method(0x0298, 0);
+    method(0x03BC, 1);
+    method(0x0314, 1);
+    method(0x0294, 1);
+    method(0x03B8, 0);
+    draw_arrays(5, 0, 3);
+    CHECK(near(s_got.out[0].d1[0], 0));
+    method(0x03B8, 1);                           /* n.h = 0.75: a third */
+    draw_arrays(5, 0, 3);
+    CHECK(near(s_got.out[0].d0[0], 0.1f));
+    CHECK(near(s_got.out[0].d1[0], 1 / 3.0f) && near(s_got.out[0].d1[1], 1 / 6.0f));
+    method(0x0294, 0);                           /* in with the colour */
+    draw_arrays(5, 0, 3);
+    CHECK(near(s_got.out[0].d0[0], 0.1f + 1 / 3.0f) && near(s_got.out[0].d1[0], 0));
+    method_float(0x1034 + 8, 1);                 /* the light behind */
+    draw_arrays(5, 0, 3);
+    CHECK(near(s_got.out[0].d0[0], 0.1f));
+    method(0x03B8, 0);
+    method(0x0314, 0);
+    method(0x1760 + 4 * 2, 2);
+}
+
 /* Batches of one or two vertices are handed over like any other. */
 static void test_points(void)
 {
@@ -696,6 +738,7 @@ int main(void)
     register_ours();
     test_fixed_function();
     test_two_sided();
+    test_highlights();
     test_points();
     test_textures_and_combiner();
     test_inline_and_immediate();

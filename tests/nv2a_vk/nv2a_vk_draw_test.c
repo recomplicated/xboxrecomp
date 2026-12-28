@@ -5000,11 +5000,17 @@ static void random_fixed_state(void)
         }
     for (j = 0; j < 16; j++)
         method_float(0x0680 + 4 * j, j % 5 == 0 ? 1.0f : 0.0f);
+    constant(56, small_float(), small_float(), small_float(), 1);
     constant(57, small_float() * 0.01f, small_float() * 0.01f, 0.1f, 0.2f);
     constant(59, 0, 0, 0, 0);
     method(0x0328, skin);
     method(0x0314, rnd() % 4 != 0);
     method(0x0298, rnd() & 0xFFFF);
+    method(0x03B8, rnd() & 1);                  /* highlights, apart, a local eye */
+    method(0x0294, 0x20000u | (rnd() & 0x10001u));
+    method_float(0x09E0, -0.2f);
+    method_float(0x09E4, -0.5f);
+    method_float(0x09E8, 1.3f);
     method(0x03BC, rnd() & rnd() & 0xFFFF);
     method(0x03A4, rnd() & 1);
     method(0x17C4, rnd() & 1);
@@ -5025,6 +5031,7 @@ static void random_fixed_state(void)
         }
         method_float(0x1024 + 0x80 * i, rnd() & 1 ? 25.0f : 1e10f);    /* its range */
         for (j = 0; j < 3; j++) {
+            method_float(0x1028 + 0x80 * i + 4 * j, small_float() * 0.5f);
             method_float(0x1034 + 0x80 * i + 4 * j, small_float() * 0.5f);
             method_float(0x105C + 0x80 * i + 4 * j, 20.0f + 10.0f * small_float());
             method_float(0x1068 + 0x80 * i + 4 * j, j ? 0.01f : 0.5f);

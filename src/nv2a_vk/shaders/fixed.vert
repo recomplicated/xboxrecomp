@@ -20,7 +20,9 @@
 layout(constant_id = 1) const uint K_SWITCHES = 0u;     // skinning; 8: lit, 16: normals
                                                         // made unit ones, 32: fog, its
                                                         // distance << 6, 512: lit behind,
-                                                        // 1024 << st: a texture matrix
+                                                        // 1024 << st: a texture matrix,
+                                                        // 1 << 14: lit with highlights,
+                                                        // 15: apart, 16: a local eye
 layout(constant_id = 2) const uint K_MATERIAL = 0u;
 layout(constant_id = 3) const uint K_LIGHTS = 0u;
 layout(constant_id = 4) const uint K_ARRAYS = 0u;
@@ -135,9 +137,30 @@ void skinned(vec4 pos, out vec4 e, out vec3 n)
     e = at;
 }
 
-// lit_color(): false when not lit.
-bool lit(bool back, vec4 pos, vec4 eye, vec3 skin_n, out vec4 o)
+// highlight(): SET_SPECULAR_PARAMS' curve of n.h, about a power of it.
+float highlight(vec3 n, vec3 l, vec3 e, uint light, bool infinite)
 {
+    bool local = KNOWN ? (K_SWITCHES >> 16 & 1u) != 0u : (reg(0x0294u) & 0x10000u) != 0u;
+    vec3 h = l;
+    float x, under;
+
+    if (local) {
+        vec3 v = constant(56).xyz - e;                      // SET_EYE_POSITION
+
+        h += v / max(length(v), 1e-8);
+        h /= max(length(h), 1e-8);
+    } else if (infinite) {
+        h = row3(light + 0x28u);
+    }
+    x = max(dot(n, h), 0.0);
+    under = regf(0x09E4u) * x + regf(0x09E8u);
+    return under > 1e-8 ? max(x + regf(0x09E0u), 0.0) / under : 0.0;
+}
+
+// lit_color(): false when not lit.
+bool lit(bool back, vec4 pos, vec4 eye, vec3 skin_n, out vec4 o, out vec3 shine)
+{
+    bool shiny = !back && (KNOWN ? (K_SWITCHES >> 14 & 1u) != 0u : (reg(0x03B8u) & 1u) != 0u);
     uint colmat = (KNOWN ? K_MATERIAL : reg(0x0298u)) >> (back ? 8u : 0u), from;
     uint mask = KNOWN ? K_LIGHTS : reg(0x03BCu);
     uint colour = misc() & 0xFFu;
@@ -147,6 +170,7 @@ bool lit(bool back, vec4 pos, vec4 eye, vec3 skin_n, out vec4 o)
     float len;
 
     o = vec4(0.0);
+    shine = vec3(0.0);
     if (!on(8u, 0x0314u))
         return false;
     if (skin() != 0) {
@@ -198,8 +222,21 @@ bool lit(bool back, vec4 pos, vec4 eye, vec3 skin_n, out vec4 o)
             if (have_vc && (colmat >> 2 & 3u) == 1u) amb *= vc.rgb;
             if (have_vc && (colmat >> 4 & 3u) == 1u) dif *= vc.rgb;
             o.rgb += att * (amb + dif * ndl);
+            if (shiny && ndl > 0.0) {
+                vec3 spc = row3(b + 0x18u);
+
+                from = colmat >> 6 & 3u;
+                if (from == 1u && have_vc) spc *= vc.rgb;
+                if (from == 2u && has(4u)) spc *= attr(4u).rgb;
+                shine += att * spc * highlight(n, l, e, b, kind == 1u);
+            }
         }
     }
+    if (!(KNOWN ? (K_SWITCHES >> 15 & 1u) != 0u : (reg(0x0294u) & 1u) != 0u)) {
+        o.rgb += shine;
+        shine = vec3(0.0);
+    }
+    shine = clamp(shine, 0.0, 1.0);
     o.a = have_vc && (colmat >> 4 & 3u) == 1u ? vc.a : regf(back ? 0x17ACu : 0x03B4u);
     o = clamp(o, 0.0, 1.0);
     return true;
@@ -269,7 +306,7 @@ float fog_distance(vec4 eye)
 void main()
 {
     vec4 pos = attr(0u), in_ = pos, eye = vec4(0.0), clip, p, d0, b0, tex[4];
-    vec3 n = vec3(0.0);
+    vec3 n = vec3(0.0), d1, b1;
     float fog = 0.0;
     bool skinned_on = skin() != 0;
 
@@ -290,10 +327,10 @@ void main()
     if (on(32u, 0x02A4u))
         fog = fog_distance(skinned_on ? eye : times(0x0480u, pos));
 
-    if (!lit(false, pos, eye, n, d0))
+    if (!lit(false, pos, eye, n, d0, d1))
         d0 = fetch(misc() & 0xFFu);                         // no array: the current colour
     d0 = clamp(d0, 0.0, 1.0);
-    if (!on(512u, 0x17C4u) || !lit(true, pos, eye, n, b0))
+    if (!on(512u, 0x17C4u) || !lit(true, pos, eye, n, b0, b1))
         b0 = vec4(0.0, 0.0, 0.0, 1.0);
 
     tex[0] = attr(misc() >> 8 & 0xFFu);
@@ -303,5 +340,5 @@ void main()
     for (uint st = 0u; st < 4u; st++)
         if (on(1024u << st, 0x0420u + 4u * st))
             tex[st] = times(0x06C0u + 64u * st, tex[st]);
-    emit(p, d0, vec4(0.0), b0, vec4(0.0, 0.0, 0.0, 1.0), 0.0, fog, tex);
+    emit(p, d0, vec4(d1, 0.0), b0, vec4(0.0, 0.0, 0.0, 1.0), 0.0, fog, tex);
 }

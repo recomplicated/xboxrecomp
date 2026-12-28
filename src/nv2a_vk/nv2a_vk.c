@@ -5252,6 +5252,8 @@ static void fixed_words(const Nv2aRawBatch *b, const Nv2aVkVertices *v, uint32_t
     }
     if (lit) {
         w[0] |= (uint32_t)(r[0x17C4 / 4] != 0) << 9;
+        w[0] |= (r[0x03B8 / 4] & 1) << 14 | (r[0x0294 / 4] & 1) << 15
+              | (r[0x0294 / 4] >> 16 & 1) << 16;
         w[1] = r[0x0298 / 4] & 0xFFFF;
         w[2] = r[0x03BC / 4] & 0xFFFF;
         read |= 1u << 4;

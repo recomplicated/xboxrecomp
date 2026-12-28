@@ -153,7 +153,7 @@ composite matrix). Before that, `SET_TEXGEN_S`, `T` and `R` may replace one by t
 eye-space normal, the view direction reflected about it, or a sphere map's
 coordinate, as OpenGL defines them, always from a local viewer; the normal goes
 through the inverse model-view matrix. There are no linear modes of it, no fog
-coordinate, specular, or point sprite. Reflection is checked against Splinter
+coordinate or point sprite. Reflection is checked against Splinter
 Cell's windows by eye, the other two by the test alone.
 
 ### Lighting
@@ -174,7 +174,7 @@ mirror of the last value written to every 3D-class method (`s_reg`), because
 lights and material colours are the kind of state the executor does not model
 one field at a time. Normals go through the model-view matrix itself rather than
 the inverse transpose (exact for rotations and uniform scale); there is no
-specular, no spot cone, no back-face colour and no skinning.
+spot cone and no highlight on a back face.
 
 A vertex is lit whenever lighting is on, with or without a normal array.
 Without one the normal is attribute 2's current value, as `SET_VERTEX_DATA*`

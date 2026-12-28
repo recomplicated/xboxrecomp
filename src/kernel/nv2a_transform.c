@@ -207,7 +207,7 @@ float nv2a_aa_scale_y(void) { return g_gpu.aa_sy > 1.0f ? g_gpu.aa_sy : 1.0f; }
  * texturing, combiners and depth buffer.
  *
  * ponytail: of the texture-coordinate generation no linear modes (the stream's
- * coordinates stay), no specular, no point sprites. */
+ * coordinates stay), no point sprites. */
 
 /* Is this batch transformed by the fixed-function unit? Where its vertices
  * come from (arrays, INLINE_ARRAY, SET_VERTEX) makes no difference. */
@@ -232,9 +232,8 @@ int nv2a_batch_is_ffp(void)
  * instead: 1, or the global ambient. Everything is in eye space.
  *
  * ponytail: normals go through the model-view matrix itself rather than the
- * inverse transpose (exact for rotations and uniform scale), no specular, no
- * spot cones, no skinning. Add them when a mesh looks
- * wrong rather than dark. */
+ * inverse transpose (exact for rotations and uniform scale), no spot cones, no
+ * highlights on back faces. Add them when a mesh looks wrong rather than dark. */
 #define NV_LIGHTS 8
 
 /* RECOMP_FFP_FLIP_NORMALS: a compatibility option, off by default. See
@@ -331,15 +330,46 @@ static int skinned_eye(uint32_t index, float e[4], float n[3])
     return 1;
 }
 
+/* What SET_SPECULAR_PARAMS makes of n.h, h half way between the light (l, a
+ * unit vector) and the viewer: (x + L) / (M x + N), 1 where they meet, which
+ * D3D fits to a power. An infinite light and viewer have h in a register. */
+static float highlight(const float n[3], const float l[3], const float e[3], uint32_t light,
+                       int infinite)
+{
+    float h[3] = { l[0], l[1], l[2] }, v[3], len, x, under;
+    int i;
+
+    if (g_gpu_reg[0x0294 / 4] & 0x10000) {          /* SET_LIGHT_CONTROL: local eye */
+        const float *eye = nv2a_vsh_constant(56);   /* SET_EYE_POSITION */
+
+        for (i = 0; i < 3; i++)
+            v[i] = eye[i] - e[i];
+        len = fmaxf(sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]), 1e-8f);
+        for (i = 0; i < 3; i++)
+            h[i] += v[i] / len;
+        len = fmaxf(sqrtf(h[0] * h[0] + h[1] * h[1] + h[2] * h[2]), 1e-8f);
+        for (i = 0; i < 3; i++)
+            h[i] /= len;
+    } else if (infinite) {
+        for (i = 0; i < 3; i++)
+            h[i] = reg_f(light + 0x28 + 4 * (uint32_t)i);
+    }
+    x = fmaxf(n[0] * h[0] + n[1] * h[1] + n[2] * h[2], 0.0f);
+    under = reg_f(0x09E4) * x + reg_f(0x09E8);
+    return under > 1e-8f ? fmaxf(x + reg_f(0x09E0), 0.0f) / under : 0.0f;
+}
+
 /* back: what a back face shows, with SET_LIGHT_TWO_SIDE_EN: the normal turned
- * round and the back colours of the lights and the material. */
-static int lit_color(uint32_t index, int back, float out[4])
+ * round and the back colours of the lights and the material. shine: the
+ * highlights, where SET_LIGHT_CONTROL keeps them apart from the colour. */
+static int lit_color(uint32_t index, int back, float out[4], float shine[3])
 {
     const float *mv = (const float *)&g_gpu_reg[0x0480 / 4];
     float pos[4], nrm[4], vc[4], e[3], n[3], len;
     uint32_t mask = g_gpu_reg[0x03BC / 4], colmat = g_gpu_reg[0x0298 / 4] >> (back ? 8 : 0), from;
-    int i, have_vc;
+    int i, have_vc, shiny = !back && (g_gpu_reg[0x03B8 / 4] & 1);
 
+    shine[0] = shine[1] = shine[2] = 0.0f;
     /* Lit whenever lighting is on, a normal array or not (ffp_normal()). */
     if (!g_gpu_reg[0x0314 / 4])
         return 0;
@@ -427,6 +457,23 @@ static int lit_color(uint32_t index, int back, float out[4])
             if (have_vc && ((colmat >> 4) & 3) == 1) dif[k] *= vc[k];
             out[k] += att * (amb[k] + dif[k] * ndl);
         }
+        if (shiny && ndl > 0.0f) {
+            float pow = att * highlight(n, l, e, b, kind == 1), c[4];
+            uint32_t of = (colmat >> 6) & 3;
+            int vertex = of == 1 ? have_vc
+                       : of == 2 && nv2a_fetch_attr(&g_gpu.attr[4], index, c);
+
+            for (k = 0; k < 3; k++)
+                shine[k] += pow * reg_f(b + 0x18 + 4 * (uint32_t)k)
+                          * (!vertex ? 1.0f : of == 1 ? vc[k] : c[k]);
+        }
+    }
+    for (i = 0; i < 3; i++) {
+        if (!(g_gpu_reg[0x0294 / 4] & 1)) {
+            out[i] += shine[i];
+            shine[i] = 0.0f;
+        }
+        shine[i] = shine[i] < 0.0f ? 0.0f : shine[i] > 1.0f ? 1.0f : shine[i];
     }
     out[3] = (have_vc && ((colmat >> 4) & 3) == 1) ? vc[3] : reg_f(back ? 0x17AC : 0x03B4);
     for (i = 0; i < 4; i++)
@@ -546,7 +593,7 @@ static float ffp_fog(uint32_t index, const float eye[4])
 static int ffp_vertex(uint32_t index, Nv2aVshOutput *out)
 {
     const float *m = g_gpu.composite, *off = nv2a_vsh_constant(59);
-    float in[4], clip[4], c[4], w;
+    float in[4], clip[4], c[4], none[3], w;
     uint32_t st;
     int i;
 
@@ -597,7 +644,7 @@ static int ffp_vertex(uint32_t index, Nv2aVshOutput *out)
         out->fog[0] = ffp_fog(index, eye);
     }
 
-    if (!lit_color(index, 0, c)) {
+    if (!lit_color(index, 0, c, out->d1)) {
         const VertexAttr *ca = nv2a_color_attr();
 
         /* Without a colour array, the current colour (gpu lab v21,
@@ -610,7 +657,7 @@ static int ffp_vertex(uint32_t index, Nv2aVshOutput *out)
     for (i = 0; i < 4; i++)
         out->d0[i] = c[i] < 0.0f ? 0.0f : c[i] > 1.0f ? 1.0f : c[i];
     /* Unlit, a back face is black. */
-    if (!g_gpu_reg[0x17C4 / 4] || !lit_color(index, 1, out->b0)) {
+    if (!g_gpu_reg[0x17C4 / 4] || !lit_color(index, 1, out->b0, none)) {
         memset(out->b0, 0, sizeof out->b0);
         out->b0[3] = 1.0f;
     }

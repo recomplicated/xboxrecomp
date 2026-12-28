@@ -763,7 +763,7 @@ Logged once when a title uses it: stage program 8 (BRDF), dot mappings 5 to 7
 distance in the fixed function, depth buffers sampled with another layout, as
 another depth format or, of 16 bits, as colours; w-buffer draws over other depths,
 which are lost. Silent: linear texture-coordinate generation, edge flags, smooth polygons,
-fixed-function specular, depths in guest memory (the title's CPU finds none); in a
+back-face highlights of the fixed function, depths in guest memory (the title's CPU finds none); in a
 w-buffer, depths of less than 1, the polygon offset's slope by the host's rule, and
 other draws' depths exact only where flat, without their range. The software
 renderer has no w-buffer.
