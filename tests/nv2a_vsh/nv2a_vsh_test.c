@@ -103,6 +103,43 @@ int main(void)
             return 1;
         }
     }
+
+    /* A launched program: mul c[5], v0, c[6]. It writes the constant only
+     * with context writes on, and the draws' program stays the current one. */
+    {
+        uint32_t m[4] = {0}, start, rev0, rev1;
+        const float c6[4] = {2.0f, 3.0f, 4.0f, 5.0f}, zero[4] = {0};
+        const float data[4] = {1.0f, 10.0f, 100.0f, -1.0f};
+        const float *c5;
+
+        m[1] = (2u << 21) | (6u << 13);
+        src(m, 0, V, 0, XYZW); src(m, 1, C, 0, XYZW);
+        m[3] |= (0xFu << 12) | (5u << 3) | 1u;                  /* c[5], final */
+        nv2a_vsh_set_instruction(20, m);
+        nv2a_vsh_set_constant(5, zero);
+        nv2a_vsh_set_constant(6, c6);
+        nv2a_vsh_program_memory(&start, &rev0);
+
+        c5 = nv2a_vsh_constant(5);
+        nv2a_vsh_set_cxt_write(0);
+        if (!nv2a_vsh_launch(20, data) || c5[0] != 0.0f || c5[3] != 0.0f) {
+            puts("FAIL: a launch without context writes changed c[5]");
+            return 1;
+        }
+        nv2a_vsh_set_cxt_write(1);
+        if (!nv2a_vsh_launch(20, data) || c5[0] != 2.0f || c5[1] != 30.0f
+            || c5[2] != 400.0f || c5[3] != -5.0f) {
+            printf("FAIL: launched c[5] %g %g %g %g, want 2 30 400 -5\n",
+                   c5[0], c5[1], c5[2], c5[3]);
+            return 1;
+        }
+        nv2a_vsh_set_cxt_write(0);
+        nv2a_vsh_program_memory(&start, &rev1);
+        if (start != 0 || rev1 != rev0) {
+            puts("FAIL: a launch moved the draws' program");
+            return 1;
+        }
+    }
     puts("ok");
     return 0;
 }

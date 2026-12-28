@@ -2026,6 +2026,14 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     }
 
     /* Vertex programs and their constants: forwarded as they arrive. */
+    case 0x1E80: case 0x1E84: case 0x1E88: case 0x1E8C:   /* SET_TRANSFORM_DATA */
+        break;                                    /* kept in g_gpu_reg */
+    case 0x1E90: {                                /* LAUNCH_TRANSFORM_PROGRAM */
+        float data[4];
+        memcpy(data, &g_gpu_reg[0x1E80 / 4], sizeof data);
+        nv2a_vsh_launch(param, data);
+        break;
+    }
     case 0x1E94:                                  /* TRANSFORM_EXECUTION_MODE */
         g_gpu.xf_mode = param;
         break;

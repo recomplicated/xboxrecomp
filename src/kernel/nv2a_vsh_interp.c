@@ -657,6 +657,22 @@ int nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out)
     return vsh_run_fields(in, out);
 }
 
+int nv2a_vsh_launch(uint32_t slot, const float data[4])
+{
+    float in[NV2A_VSH_INPUTS][4] = {{0}};
+    uint32_t start = s_start_slot;
+    Nv2aVshOutput out;
+    int ran;
+
+    memcpy(in[0], data, sizeof in[0]);
+    /* Not through nv2a_vsh_set_start_slot: the draws' program is unchanged,
+     * and its decoded or compiled form stays good. */
+    s_start_slot = slot;
+    ran = vsh_run_fields((const float (*)[4])in, &out);
+    s_start_slot = start;
+    return ran;
+}
+
 static int vsh_run_fields(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out)
 {
     static int dump = -1;

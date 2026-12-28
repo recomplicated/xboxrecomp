@@ -52,6 +52,12 @@ void nv2a_vsh_set_cxt_write(uint32_t enable);         /* _CXT_WRITE_EN      */
  * transform this batch" rather than drawing garbage. */
 int  nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out);
 
+/* LAUNCH_TRANSFORM_PROGRAM: runs the program at `slot` once, on no vertex,
+ * with SET_TRANSFORM_DATA's four floats in v0. What it is for is what it
+ * writes to the constants, with _CXT_WRITE_EN on (D3D's vertex state
+ * shaders). The start slot stays the draws'. Returns 0 as nv2a_vsh_run. */
+int  nv2a_vsh_launch(uint32_t slot, const float data[4]);
+
 /* The RCC instruction's result for x: 1/x, its size clamped to the range
  * the NV2A gives. The fixed-function transform divides by w with it. */
 float nv2a_vsh_rcc(float x);
