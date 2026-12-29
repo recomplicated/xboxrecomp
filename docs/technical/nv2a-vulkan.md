@@ -109,6 +109,16 @@ limiting the end result:
 
 Windows first. Other hosts are untested until someone can run them.
 
+## Quirks
+
+What a card's driver gets wrong, or is too slow at, has a name in `nv2a_vk_quirks.c`, with
+what goes wrong and which cards have it. The renderer asks for the name, never for the
+maker, and `RECOMP_NV2A_VK_QUIRKS` turns each on or off on any card.
+
+- Add one only for a fault reproduced on a card, with the driver's version in its row.
+- A way that is right on every card and costs nothing is no quirk: do it everywhere.
+- What a card says of itself (a format, an extension) is asked of Vulkan, not listed here.
+
 ## Shaders
 
 Ubershaders: one vertex and one fragment shader that interpret the NV2A state
@@ -135,6 +145,8 @@ and now no longer than one without. The first pass above went from 4.4 to 3.1 s 
 depth and from 3.2 to 1.9 without, and draws as fast. A colour may differ by a level in a byte: with exact
 depth in 4 of 60 captured frames, 449 bytes at most. `program.vert`, for the title's own programs,
 stays whole.
+For the 44 pipelines of a Burnout Revenge race on a Mali-G68 (r38p1) that is 2 s, not 24, and
+without `fixed.vert` cut down one with it took 1.1 s there.
 
 - `nv2a_vk_pipelines.c` has all of it: one table of both kinds, one queue, one group of
   threads. What is drawn now and lacks its own goes first, then the general ones a setting

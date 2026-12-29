@@ -27,7 +27,7 @@ function(nv2a_vk_add_to target)
         ${NV2A_VK_DIR}/nv2a_vk_shrink.c
         ${NV2A_VK_DIR}/nv2a_vk_present.c
         ${NV2A_VK_DIR}/nv2a_vk_settings.c ${NV2A_VK_DIR}/nv2a_vk_pipeline_cache.c
-        ${NV2A_VK_DIR}/nv2a_vk_pipelines.c
+        ${NV2A_VK_DIR}/nv2a_vk_pipelines.c ${NV2A_VK_DIR}/nv2a_vk_quirks.c
         ${NV2A_VK_DIR}/nv2a_vk_progress.c ${NV2A_VK_DIR}/nv2a_vk_smooth.c
         ${NV2A_VK_DIR}/nv2a_vk_mods.c ${NV2A_VK_DIR}/nv2a_vk_upscaled.c)
     target_include_directories(${target} PRIVATE

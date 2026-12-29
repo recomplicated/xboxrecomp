@@ -22,7 +22,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "platform/win32_compat.h"
+#endif
 
 #include "nv2a_backend_services.h"
 #include "nv2a_vk.h"
@@ -30,6 +34,7 @@
 #include "nv2a_vk_pipeline_cache.h"
 #include "nv2a_vk_pipelines.h"
 #include "nv2a_vk_present.h"
+#include "nv2a_vk_quirks.h"
 #include "nv2a_vk_upscaled.h"
 #include "nv2a_vk_settings.h"
 #include "nv2a_vk_tex.h"
@@ -188,13 +193,15 @@ static struct {
     VkPhysicalDeviceMemoryProperties mem;
     int has_border, has_fill_modes, has_wide_lines, has_smooth_lines, has_aniso, has_exact_counts;
     int has_parts;              /* pipelines can be made of them */
+    int has_blend_at_draw;      /* else it is in the pipelines */
     int fades;                  /* surfaces of 16 bits in the shader: fade() */
     int has_logic_ops;
+    int replaces_depth;                 /* the last draw's shader (draw_open) */
     int has_shaded_counts;              /* fragment shaders run, by draw */
     int has_sample_shading;
     int view_ok[NV2A_VK_VIEWS];
     int draw_ok[NV2A_VK_VIEWS];         /* and drawn into */
-    int signed_ok;                      /* R16G16B16A16_SNORM drawn into, and sampled */
+    VkFormat signed_format;             /* signed channels drawn into, and sampled; or 0 */
 
     Frame frames[MAX_FRAMES];
     Frame *f;                   /* being recorded */
@@ -238,6 +245,7 @@ static struct {
     uint32_t samples;                   /* of a pixel, in what is drawn in depth */
     int many;                           /* the batch is drawn with them */
     int bound_many;                     /* and what rendering is open on is so */
+    uint32_t quirks;                    /* the card's (nv2a_vk_quirks.h) */
     Nv2aVkCopyback copyback;            /* as asked for */
     Nv2aVkCopyback mode;                /* as it is done */
     uint8_t *window;                    /* the window's unguarded view, or NULL */
@@ -861,6 +869,9 @@ static void passes_end(void)                /* the frame is with the GPU */
 
 /* ---- recording ---------------------------------------------------------- */
 
+static int quirk(uint32_t which) { return (g.quirks & which) != 0; }
+static void rhythm(void);
+
 static void begin_recording(void)
 {
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
@@ -944,7 +955,7 @@ static void submit_commands(int last)
     slow_end(NV2A_VK_SLOW_SUBMIT, from);
     nv2a_vk_present_unlock(0);
     if (r != VK_SUCCESS) {
-        say_once(1, "the device is lost", 0);
+        say_once(1, "the device is lost", (uint32_t)r);
         g.lost = 1;
         return;
     }
@@ -1005,9 +1016,10 @@ static void frame_wait(Frame *f)
     if (f->submitted) {
         double from = now_ms();
         int phase = waits_for_gpu();
+        VkResult r = vkWaitForFences(g.dev, 1, &f->fence, VK_TRUE, UINT64_MAX);
 
-        if (vkWaitForFences(g.dev, 1, &f->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
-            say_once(1, "the device is lost", 0);
+        if (r != VK_SUCCESS)
+            say_once(1, "the device is lost", (uint32_t)r);
         nv2a_perf_phase(phase);
         slow_end(NV2A_VK_SLOW_WAIT, from);
         s_stats.wait_ms += now_ms() - from;
@@ -3921,10 +3933,10 @@ static int texture_place(const Texture *key, const Nv2aVkTexNative *n, uint32_t 
 {
     const Nv2aVkTexInfo *i = &key->info;
     PlaceAsk a = { key, n, color, kind, mask,
-                   kind == PLACE_SIGNED ? VK_FORMAT_R16G16B16A16_SNORM
+                   kind == PLACE_SIGNED ? g.signed_format
                    : kind == PLACE_AS_IS ? view_format(n->view) : VK_FORMAT_R32_SFLOAT };
     int drawable = kind == PLACE_AS_IS ? g.draw_ok[n->view]
-                 : kind == PLACE_SIGNED ? g.signed_ok : 1;
+                 : kind == PLACE_SIGNED ? g.signed_format != 0 : 1;
     uint32_t counts[MAX_PARTS], face, level, p;
     Texture *t;
     int look, moved = 0, r;
@@ -3979,7 +3991,7 @@ static int texture_drawn(const Texture *key, uint32_t color, Sampled *out)
         return dirty ? refuse(NV2A_VK_REFUSED_SHAPE, key->offset, key->offset) : 0;
     if (depths ? depth.bytes != 4 || i->faces * i->levels != 1
                : !nv2a_vk_tex_native(color, key->filter, &n)
-                 && (!g.signed_ok || !(mask = nv2a_vk_tex_signed(color, key->filter))
+                 && (!g.signed_format || !(mask = nv2a_vk_tex_signed(color, key->filter))
                      || !nv2a_vk_tex_native(color, 0, &n)))
         return dirty ? refuse(NV2A_VK_REFUSED_KIND, key->offset, color) : 0;
     any = p = 0;
@@ -4428,6 +4440,10 @@ static void begin_rendering(void)
         && g.bound_many == g.many)
         return;
     end_rendering();
+    if (quirk(QUIRK_CUT_PASSES) && !g.rhythm_capped) {
+        rhythm();
+        begin_recording();
+    }
     if (g.surf == &s_nothing) {
         ;
     } else if (g.many) {
@@ -5214,20 +5230,25 @@ static void dyn_bias(float constant, float clamp, float slope)
         vkCmdSetDepthBias(g.cmd, constant, clamp, slope);
 }
 
+/* Before the masks and the reference (QUIRK_STENCIL_MASKS). */
 static void dyn_stencil_op(VkStencilOp fail, VkStencilOp pass, VkStencilOp zfail,
                            VkCompareOp cmp)
 {
+    if (quirk(QUIRK_STENCIL_MASKS))
+        g.dyn.known &= ~(uint32_t)DS_SOP;
     dyn_u32(DS_SOP, &g.dyn.sop, (uint32_t)fail | (uint32_t)pass << 8
                                 | (uint32_t)zfail << 16 | (uint32_t)cmp << 24);
 }
 
-/* What of the key no pipeline has. */
+/* What of the key no pipeline has, where the card can set it at a draw. */
 static void dyn_output(uint64_t key)
 {
     VkBool32 on = (key & KEY_BLEND) != 0;
     VkColorComponentFlags mask = (VkColorComponentFlags)(key >> KEY_MASK & 0xF);
     VkColorBlendEquationEXT e;
 
+    if (!g.has_blend_at_draw)
+        return;
     key &= KEYS_AT_A_DRAW;
     if (dyn_same(DS_OUTPUT, &g.dyn.output, &key, sizeof key))
         return;
@@ -5326,6 +5347,8 @@ static int submit(const GpuDraw *d, uint32_t verts, uint32_t vertex, uint32_t in
     if (g.bound_pipe != pipe) {
         vkCmdBindPipeline(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         g.bound_pipe = pipe;
+        if (quirk(QUIRK_CULL_AT_BIND) && (g.dyn.known & DS_CULL))
+            vkCmdSetCullMode(g.cmd, g.dyn.cull);
     }
     dyn_output(key);
     if (!dyn_same(DS_SCISSOR, &g.dyn.scissor, &clip, sizeof clip))
@@ -5854,7 +5877,7 @@ static uint64_t output_key(const Nv2aRawBatch *b, uint32_t topo, int replace,
  * the title asks. Rendering must be open for the state, and submit() opens it
  * after its last chance to flush; so the state goes in between. */
 static void draw_open(const Nv2aRawBatch *b, const Nv2aVkVertices *plan,
-                      uint32_t indices, const uint32_t fill[2])
+                      uint32_t indices, const uint32_t fill[2], uint64_t key)
 {
     VkDeviceSize need = (VkDeviceSize)indices * 4 + 4 * sizeof(GpuDraw) + 4096
         + plan->bytes + sizeof plan->header + PROGRAM_BYTES + CONSTANT_BYTES
@@ -5866,6 +5889,10 @@ static void draw_open(const Nv2aRawBatch *b, const Nv2aVkVertices *plan,
         flush();
     if (b->regs[0x17CC / 4])
         count_room();
+    if (quirk(QUIRK_DEPTH_WRITERS) && g.replaces_depth != ((key & KEY_DEPTH_REPLACE) != 0)) {
+        end_rendering();
+        g.replaces_depth = !g.replaces_depth;
+    }
     begin_rendering();
     if (b->regs[0x17CC / 4])
         count_begin();
@@ -6084,7 +6111,7 @@ static int draw(const Nv2aRawBatch *b)
     as.zeta = zeta_used();
     as.ahead = 0;
     key = draw_key(b, gpu, topo, fill, &scissor, &as, &d);
-    draw_open(b, &plan, indices, fill);
+    draw_open(b, &plan, indices, fill, key);
     batch_state(b);
     if (draws_lines(topo, fill))
         vkCmdSetLineWidth(g.cmd, line_width(b));
@@ -6119,14 +6146,12 @@ static int draw(const Nv2aRawBatch *b)
     return 1;
 }
 
-/* NVIDIA's driver may lock the card up when a part of a multisampled image is cleared
- * (Dolphin's BUG_BROKEN_MSAA_CLEAR). A depth buffer may be larger than the surface. */
+/* A part of a multisampled image. A depth buffer may be larger than the surface. */
 static int clear_locks_up(const VkRect2D *rect, int zeta)
 {
-    const uint32_t nvidia = 0x10DE;
     uint32_t w = rect->extent.width, h = rect->extent.height;
 
-    return g.many && g.props.vendorID == nvidia
+    return g.many && quirk(QUIRK_PART_CLEAR)
         && (w != g.surf->w || h != g.surf->h
             || (zeta && zeta_used() && (w != g.zeta->w || h != g.zeta->h)));
 }
@@ -6571,6 +6596,7 @@ void nv2a_vk_samples(int n)
 }
 
 int nv2a_vk_samples_is(void) { return (int)s_samples; }
+int nv2a_vk_samples_can(int n) { return n == 1 || samples_can((uint32_t)n); }
 
 void nv2a_vk_shade_samples(int on) { InterlockedExchange(&s_shade_samples, on != 0); }
 int nv2a_vk_shade_samples_is(void) { return (int)s_shade_samples; }
@@ -6804,7 +6830,7 @@ static uint32_t s_submit_draws;
 
 static int rhythm_due(void)
 {
-    if (!g.recording || g.lost)
+    if (!g.recording || g.lost || (g.rendering && quirk(QUIRK_CUT_PASSES)))
         return 0;
     if (s_submit_draws && g.recorded_draws >= s_submit_draws)
         return 2;
@@ -7208,7 +7234,23 @@ typedef struct {
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT blend;
 } Features;
 
-typedef struct { int border, smooth_lines, parts, stencil_export, exact, amd_corners; } Extras;
+typedef struct { int border, smooth_lines, parts, stencil_export, exact, amd_corners, blend, bc; } Extras;
+
+/* Phones' and tablets' cards have neither blending set at the draw nor BC textures. A
+ * PC's without them is too old: its player is told so (say_unsupported). */
+#if defined(__ANDROID__)
+#define MAY_LACK_BLEND_AND_BC 1
+#else
+#define MAY_LACK_BLEND_AND_BC 0
+#endif
+
+/* RECOMP_..=0: as on a card without it. */
+static int switched_off(const char *name)
+{
+    const char *e = getenv(name);
+
+    return e && strcmp(e, "0") == 0;
+}
 
 static void features_chain(Features *x)
 {
@@ -7232,10 +7274,10 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
     VkPhysicalDeviceProperties p;
 
     vkGetPhysicalDeviceProperties(phys, &p);
-    if (p.apiVersion < VK_API_VERSION_1_3
-        || !has_extension(phys, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME))
+    if (p.apiVersion < VK_API_VERSION_1_3)
         return 0;
     features_chain(&have);
+    extra->blend = has_extension(phys, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
     extra->border = has_extension(phys, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
     extra->smooth_lines = has_extension(phys, VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME);
     if (extra->border)
@@ -7256,9 +7298,19 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
         have.bary.pNext = have.v13.pNext;
         have.v13.pNext = &have.bary;
     }
-    have.blend.pNext = have.v13.pNext;
-    have.v13.pNext = &have.blend;
+    if (extra->blend) {
+        have.blend.pNext = have.v13.pNext;
+        have.v13.pNext = &have.blend;
+    }
     vkGetPhysicalDeviceFeatures2(phys, &have.f);
+    extra->blend = extra->blend && have.blend.extendedDynamicState3ColorBlendEnable
+                 && have.blend.extendedDynamicState3ColorBlendEquation
+                 && have.blend.extendedDynamicState3ColorWriteMask;
+    extra->bc = have.f.features.textureCompressionBC != 0;
+    if (!MAY_LACK_BLEND_AND_BC && !(extra->blend && extra->bc))
+        return 0;
+    extra->blend = extra->blend && !switched_off("RECOMP_NV2A_VK_BLEND_AT_DRAW");
+    extra->bc = extra->bc && !switched_off("RECOMP_NV2A_VK_BC");
     extra->exact = extra->exact && have.bary.fragmentShaderBarycentric;
     extra->amd_corners = !extra->exact
         && has_extension(phys, VK_AMD_SHADER_EXPLICIT_VERTEX_PARAMETER_EXTENSION_NAME);
@@ -7272,11 +7324,7 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
         || !have.v12.timelineSemaphore
         || !have.v13.dynamicRendering || !have.v13.synchronization2
         || !have.v13.shaderDemoteToHelperInvocation
-        || !have.blend.extendedDynamicState3ColorBlendEnable
-        || !have.blend.extendedDynamicState3ColorBlendEquation
-        || !have.blend.extendedDynamicState3ColorWriteMask
-        || !have.f.features.shaderSampledImageArrayDynamicIndexing
-        || !have.f.features.textureCompressionBC)
+        || !have.f.features.shaderSampledImageArrayDynamicIndexing)
         return 0;
     features_chain(want);
     want->v12.runtimeDescriptorArray = VK_TRUE;
@@ -7288,7 +7336,7 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
     want->v13.synchronization2 = VK_TRUE;
     want->v13.shaderDemoteToHelperInvocation = VK_TRUE;
     want->f.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
-    want->f.features.textureCompressionBC = VK_TRUE;
+    want->f.features.textureCompressionBC = extra->bc ? VK_TRUE : VK_FALSE;
     want->f.features.samplerAnisotropy = have.f.features.samplerAnisotropy;
     want->f.features.sampleRateShading = have.f.features.sampleRateShading;
     want->f.features.depthClamp = have.f.features.depthClamp;
@@ -7320,12 +7368,35 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
         want->bary.pNext = want->v13.pNext;
         want->v13.pNext = &want->bary;
     }
-    want->blend.extendedDynamicState3ColorBlendEnable = VK_TRUE;
-    want->blend.extendedDynamicState3ColorBlendEquation = VK_TRUE;
-    want->blend.extendedDynamicState3ColorWriteMask = VK_TRUE;
-    want->blend.pNext = want->v13.pNext;
-    want->v13.pNext = &want->blend;
+    if (extra->blend) {
+        want->blend.extendedDynamicState3ColorBlendEnable = VK_TRUE;
+        want->blend.extendedDynamicState3ColorBlendEquation = VK_TRUE;
+        want->blend.extendedDynamicState3ColorWriteMask = VK_TRUE;
+        want->blend.pNext = want->v13.pNext;
+        want->v13.pNext = &want->blend;
+    }
     return 1;
+}
+
+/* Of g.phys, and says which driver it has. */
+static void find_quirks(void)
+{
+    VkPhysicalDeviceDriverProperties d = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+    VkPhysicalDeviceProperties2 p = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+    char names[256], unknown[32], *c;
+
+    p.pNext = &d;
+    vkGetPhysicalDeviceProperties2(g.phys, &p);
+    for (c = d.driverInfo; *c; c++)     /* Qualcomm's has lines */
+        if ((unsigned char)*c < ' ')
+            *c = ' ';
+    g.quirks = nv2a_vk_quirks(g.props.vendorID, (uint32_t)d.driverID,
+                              getenv("RECOMP_NV2A_VK_QUIRKS"), unknown, sizeof unknown);
+    xbox_HostLog("[NV2A-VK] driver %u, %s %s; quirks: %s\n", (unsigned)d.driverID, d.driverName,
+                 d.driverInfo, nv2a_vk_quirk_names(g.quirks, names, sizeof names));
+    if (*unknown)
+        xbox_HostLog("[NV2A-VK] no quirk %s: %s\n", unknown,
+                     nv2a_vk_quirk_names(~0u, names, sizeof names));
 }
 
 static int create_device(void)
@@ -7341,7 +7412,7 @@ static int create_device(void)
     float one[2] = { 1.0f, 1.0f };
     Features want, chosen;
     uint32_t n = 16, i, k, q;
-    Extras extra = { 0, 0, 0, 0, 0 };
+    Extras extra = { 0, 0, 0, 0, 0, 0, 0 };
     int best = -1;
 
     if (vkEnumeratePhysicalDevices(g.instance, &n, list) < 0)
@@ -7376,6 +7447,7 @@ static int create_device(void)
     }
     if (best < 0 || !usable(g.phys, &chosen, &extra))
         return 0;
+    find_quirks();
     vkGetPhysicalDeviceMemoryProperties(g.phys, &g.mem);
     qi.queueFamilyIndex = g.family;
     if (extra.border)
@@ -7391,7 +7463,8 @@ static int create_device(void)
     if (extra.exact)
         ext[exts++] = extra.amd_corners ? VK_AMD_SHADER_EXPLICIT_VERTEX_PARAMETER_EXTENSION_NAME
                                         : VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME;
-    ext[exts++] = VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME;
+    if (extra.blend)
+        ext[exts++] = VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME;
     more =nv2a_vk_present_device_extensions(&n);
     for (i = 0; i < n; i++)
         ext[exts++] = more[i];
@@ -7413,6 +7486,8 @@ static int create_device(void)
     g.has_smooth_lines = extra.smooth_lines;
     parts = getenv("RECOMP_NV2A_VK_PARTS");
     g.has_parts = extra.parts && !(parts && strcmp(parts, "0") == 0);
+    g.has_blend_at_draw = extra.blend;
+    nv2a_vk_tex_card_has_bc(extra.bc);
     g.fades = 1;
     g.has_stencil_export = extra.stencil_export;
     g.has_exact_counts = chosen.f.features.occlusionQueryPrecise != 0;
@@ -7444,8 +7519,14 @@ static int create_device(void)
                                   | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT
                                   | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
 
-        vkGetPhysicalDeviceFormatProperties(g.phys, VK_FORMAT_R16G16B16A16_SNORM, &p);
-        g.signed_ok = (p.optimalTilingFeatures & need) == need;
+        /* Half floats where a card does not filter the other (a Mali-G68). */
+        for (i = 0; i < 2 && !g.signed_format; i++) {
+            VkFormat f = i ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R16G16B16A16_SNORM;
+
+            vkGetPhysicalDeviceFormatProperties(g.phys, f, &p);
+            if ((p.optimalTilingFeatures & need) == need)
+                g.signed_format = f;
+        }
     }
     return 1;
 }
@@ -7748,6 +7829,7 @@ static void pipelines_start(void)
 #undef CODE
     }
     card.has_parts = g.has_parts;
+    card.has_blend_at_draw = g.has_blend_at_draw;
     card.has_exact_depth = g.has_exact_depth;
     card.counts_pixels = g.f->shaded != VK_NULL_HANDLE;
     card.log_slow = s_draw_clock;
@@ -7803,6 +7885,8 @@ static const char *start(void)
     if (e && *e)
         g.fades = strcmp(e, "0") != 0;
     g.samples = samples_wanted();
+    if (quirk(QUIRK_GENERAL_SHADERS))
+        nv2a_vk_shader_compile(NV2A_VK_COMPILE_SYNC);
     e = getenv("RECOMP_NV2A_VK_SHADER_COMPILE");
     if (e)
         nv2a_vk_shader_compile_named(e);
@@ -7833,14 +7917,14 @@ int nv2a_vk_init(void)
 /* For who has no log open. Only with a window, so that a run by a script never waits. */
 static void say_unsupported(void)
 {
+#if defined(_WIN32)
     if (g.dev || !getenv("RECOMP_FB_WINDOW"))
         return;
-#if defined(_WIN32)
     xr_dpi_aware();
-#endif
     MessageBoxA(NULL, "Your graphics card or driver does not support the Vulkan version"
                 " this game needs.\n\nTry updating your graphics driver.",
                 "Cannot start the game", MB_OK | MB_ICONERROR);
+#endif
 }
 
 void nv2a_vk_init_from_env(void)

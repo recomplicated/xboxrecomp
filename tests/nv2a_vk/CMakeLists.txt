@@ -39,6 +39,11 @@ add_test(NAME texture-files COMMAND texture-files-test)
 # performance panel with -DXBOXRECOMP_IMGUI=<Dear ImGui's folder>.
 include(${V}/nv2a_vk.cmake)
 if(XBOXRECOMP_NV2A_VK)
+    # Which card has which quirks: no Vulkan device needed.
+    add_executable(nv2a-vk-quirks-test nv2a_vk_quirks_test.c ${V}/nv2a_vk_quirks.c)
+    target_include_directories(nv2a-vk-quirks-test PRIVATE ${V} ${XBOXRECOMP_VULKAN_INCLUDE})
+    add_test(NAME nv2a-vk-quirks COMMAND nv2a-vk-quirks-test)
+
     add_executable(nv2a-vk-draw-test nv2a_vk_draw_test.c ${NV2A_EXEC_SOURCES}
         ${K}/guest_guard.c ${K}/nv2a_capture.c ${K}/../platform/recomp_exit_hook.c
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/texture_upscale/set.c)      # makes files to read
@@ -86,6 +91,15 @@ if(XBOXRECOMP_NV2A_VK)
         add_test(NAME nv2a-vk-whole.${t} COMMAND nv2a-vk-draw-test ${t})
         set_tests_properties(nv2a-vk-whole.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit} ENVIRONMENT
             "RECOMP_NV2A_VK_SHRINK=0;RECOMP_NV2A_VK_SHADER_COMPILE=sync;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/whole.${t}.cache")
+    endforeach()
+    # The code for every card's quirks at once, on this one.
+    foreach(t test_stencil test_depth test_clear test_many test_part_clear test_two_sided
+              test_programs test_fixed_states test_depth_textures test_exact_depth_offset
+              test_scale test_reports test_depth_writers)
+        add_test(NAME nv2a-vk-quirks.${t} COMMAND nv2a-vk-draw-test ${t})
+        set_tests_properties(nv2a-vk-quirks.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
+            ENVIRONMENT
+            "RECOMP_NV2A_VK_QUIRKS=cull-at-bind,stencil-masks,depth-writers,part-clear,general-shaders,cut-passes;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/quirks.${t}.cache")
     endforeach()
     foreach(order pixels arrival)
         add_test(NAME nv2a-vk-prepare.${order} COMMAND nv2a-vk-draw-test prepare)

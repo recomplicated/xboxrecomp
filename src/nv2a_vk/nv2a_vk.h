@@ -117,6 +117,7 @@ int nv2a_vk_texture_upscale_can(void);
 #define NV2A_VK_SAMPLES 8
 void nv2a_vk_samples(int n);
 int nv2a_vk_samples_is(void);
+int nv2a_vk_samples_can(int n);                 /* the card has as many */
 void nv2a_vk_shade_samples(int on);
 int nv2a_vk_shade_samples_is(void);
 

@@ -260,6 +260,56 @@ static void test_blocks(void)
     CHECK(decode(&t, 0x28, 0, NULL) && s_info.format == NV2A_VK_BC3 && s_info.host_bytes == 64);
 }
 
+/* For a card without BC formats: texels, of the same guest bytes. */
+static void test_blocks_unpacked(void)
+{
+    /* Red and blue; texels 0 to 3 take each of the four, the rest the first. */
+    static const uint8_t four[8] = { 0x00, 0xF8, 0x1F, 0x00, 0xE4, 0, 0, 0 };
+    static const uint8_t three[8] = { 0x1F, 0x00, 0x00, 0xF8, 0xE4, 0, 0, 0 };
+    Nv2aBatchTexture t = texture(0x0C, 8, 4, 3, 0);
+    uint32_t i;
+
+    nv2a_vk_tex_card_has_bc(0);
+    memset(s_guest, 0, 256);
+    memcpy(s_guest, four, 8);
+    memcpy(s_guest + 8, three, 8);
+    memcpy(s_guest + 16, four, 8);              /* 4x2 */
+    memcpy(s_guest + 24, four, 8);              /* 2x1 */
+    CHECK(decode(&t, 0x28, 0, NULL));
+    CHECK(s_info.format == NV2A_VK_BGRA8 && s_info.guest_bytes == 32
+          && s_info.host_bytes == (32 + 8 + 2) * 4);
+    CHECK(s_out[0] == 0xFFFF0000u && s_out[1] == 0xFF0000FFu && s_out[2] == 0xFFAA0055u
+          && s_out[3] == 0xFF5500AAu && s_out[8] == 0xFFFF0000u);
+    CHECK(s_out[4] == 0xFF0000FFu && s_out[5] == 0xFFFF0000u && s_out[6] == 0xFF7F007Fu
+          && s_out[7] == 0 && s_out[31] == 0xFF0000FFu);
+    CHECK(s_out[32 + 1] == 0xFF0000FFu && s_out[32 + 7] == 0xFFFF0000u);
+    CHECK(s_out[40] == 0xFFFF0000u && s_out[41] == 0xFF0000FFu && s_out[42] == 0xCDCDCDCDu);
+
+    t = texture(0x0E, 4, 4, 1, 0);              /* DXT3: 4 bits of alpha */
+    memset(s_guest, 0, 16);
+    s_guest[0] = 0x84;
+    memcpy(s_guest + 8, four, 8);
+    CHECK(decode(&t, 0x28, 0, NULL) && s_info.guest_bytes == 16 && s_info.host_bytes == 64);
+    CHECK(s_out[0] == 0x44FF0000u && s_out[1] == 0x880000FFu && s_out[4] == 0x00FF0000u);
+
+    t.t.color = 0x0F;                           /* DXT5: between two alphas */
+    memset(s_guest, 0, 8);
+    s_guest[0] = 0xFF;
+    s_guest[2] = 1 | 2 << 3;                    /* the second, then 6/7 of the first */
+    CHECK(decode(&t, 0x28, 0, NULL));
+    CHECK(s_out[0] == 0x00FF0000u && s_out[1] == 0xDA0000FFu && s_out[4] == 0xFFFF0000u);
+
+    t = texture(0x0C, 4, 4, 1, 0);              /* four deep: a block for each */
+    for (i = 0; i < 4; i++) {
+        memset(s_guest + 8 * i, 0, 8);
+        s_guest[8 * i] = (uint8_t)(i + 1);
+    }
+    CHECK(decode(&t, 0x38u | 2u << 28, 0, NULL) && s_info.depth == 4);
+    for (i = 0; i < 4; i++)
+        CHECK(s_out[16 * i] == s_out[16 * i + 15] && (s_out[16 * i] & 0xFF) == ((i + 1) << 3));
+    nv2a_vk_tex_card_has_bc(1);
+}
+
 static void test_signed(void)
 {
     Nv2aBatchTexture t = texture(0x06, 1, 1, 1, 0);
@@ -410,6 +460,7 @@ int main(void)
     test_volume_blocks();
     test_bordered();
     test_blocks();
+    test_blocks_unpacked();
     test_signed();
     test_yuv();
     test_refused();

@@ -80,7 +80,7 @@ enum { TOPO_TRIANGLES, TOPO_LINES, TOPO_POINTS };
 #define KEY_EXACT  (1ull << 46)                 /* the shaders with the exact depth */
 #define KEYS_BLENDED (KEY_BLEND | 0x3Full << KEY_BLEND_SRC | 0x3Full << KEY_BLEND_DST \
                       | 7ull << KEY_BLEND_OP)
-/* Set at each draw: no pipeline has them. */
+/* Set at each draw, so that no pipeline has them, where the card can (has_blend_at_draw). */
 #define KEYS_AT_A_DRAW (KEYS_BLENDED | 0xFull << KEY_MASK)
 /* With the title's numbers for the blending. */
 uint64_t nv2a_vk_pipeline_key(uint32_t topo, uint32_t mask, int blend, uint32_t src,
@@ -129,6 +129,7 @@ typedef struct {
     int quick;                  /* the general ones are compiled without optimising */
     int shrinks;                /* a state's own are made smaller first (nv2a_vk_shrink.h) */
     int has_parts;              /* pipelines can be made of them */
+    int has_blend_at_draw;      /* else each way to blend is a pipeline of its own */
     int has_exact_depth;
     int counts_pixels;          /* _shaded() will be called */
     int log_slow;               /* those that take from 100 ms */

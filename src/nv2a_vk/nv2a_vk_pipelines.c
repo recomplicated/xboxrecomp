@@ -3,7 +3,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include <unistd.h>
+#include "platform/win32_compat.h"
+#endif
 
 #include "nv2a_backend_services.h"
 #include "nv2a_vk_pipeline_cache.h"
@@ -359,11 +364,19 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part)
     ms.sampleShadingEnable = (k & KEY_EACH) != 0;
     ms.minSampleShading = 1.0f;
     memset(&at, 0, sizeof at);
+    if (!s_card.has_blend_at_draw) {
+        at.colorWriteMask = (VkColorComponentFlags)(k >> KEY_MASK & 0xF);
+        at.blendEnable = (k & KEY_BLEND) != 0;
+        at.srcColorBlendFactor = at.srcAlphaBlendFactor = (VkBlendFactor)(k >> KEY_BLEND_SRC & 0x3F);
+        at.dstColorBlendFactor = at.dstAlphaBlendFactor = (VkBlendFactor)(k >> KEY_BLEND_DST & 0x3F);
+        at.colorBlendOp = at.alphaBlendOp = (VkBlendOp)(k >> KEY_BLEND_OP & 7);
+    }
     cb.attachmentCount = (k & KEY_NOTHING) == 0;
     cb.pAttachments = &at;
     cb.logicOpEnable = (k >> KEY_LOGIC) & 1;
     cb.logicOp = (VkLogicOp)((k >> (KEY_LOGIC + 1)) & 0xF);
-    dy.dynamicStateCount = sizeof dynamic / sizeof dynamic[0];
+    dy.dynamicStateCount = sizeof dynamic / sizeof dynamic[0]
+                         - (s_card.has_blend_at_draw ? 0 : 3);  /* the last three */
     dy.pDynamicStates = dynamic;
     rc.colorAttachmentCount = (k & KEY_NOTHING) == 0;
     rc.pColorAttachmentFormats = &s_card.formats[(k >> KEY_CLASS) & 7];
@@ -436,7 +449,8 @@ static VkPipeline shared_part(uint64_t k, int part)
         [PART_OUTPUT]   = KEY_ZETA | 7ull << KEY_CLASS | 0x1Full << KEY_LOGIC
                         | 3ull << KEY_SAMPLES | KEY_EACH | KEY_NOTHING,
     };
-    uint64_t of = (k & sees[part]) | 1;
+    uint64_t baked = part == PART_OUTPUT && !s_card.has_blend_at_draw ? KEYS_AT_A_DRAW : 0;
+    uint64_t of = (k & (sees[part] | baked)) | 1;
     uint32_t i;
     int mine;
 
@@ -545,10 +559,18 @@ static void cache_flush_at_exit(const char *why)
 /* All but so many of the logical processors, and one at least. */
 static uint32_t threads_but(uint32_t spared)
 {
+    uint32_t n;
+#if defined(_WIN32)
     SYSTEM_INFO si;
 
     GetSystemInfo(&si);
-    return si.dwNumberOfProcessors > spared ? si.dwNumberOfProcessors - spared : 1;
+    n = si.dwNumberOfProcessors;
+#else
+    long online = sysconf(_SC_NPROCESSORS_ONLN);
+
+    n = online > 0 ? (uint32_t)online : 1;
+#endif
+    return n > spared ? n - spared : 1;
 }
 
 /* While the title runs, as Dolphin's "Automatic". */
@@ -795,7 +817,8 @@ static Nv2aVkPipeline *find(uint64_t key, const uint32_t *words)
     uint32_t i, n, count = key & KEY_FIXED ? ALL_WORDS : OWN_WORDS;
     uint64_t hash;
 
-    key &= ~KEYS_AT_A_DRAW;
+    if (s_card.has_blend_at_draw)
+        key &= ~KEYS_AT_A_DRAW;
     hash = key * 0x9E3779B97F4A7C15ull;
     hash ^= hash >> 29;
     for (i = 0; words && i < count; i++) {
@@ -989,8 +1012,13 @@ void nv2a_vk_pipelines_shaded(Nv2aVkPipeline *const *instead, const uint64_t *pi
  * driver's cache the long part of all the others. */
 static void ahead(uint64_t k)
 {
-    Nv2aVkPipeline *p = find(k, NULL);
+    Nv2aVkPipeline *p;
 
+    /* Where they are compiled in: all channels, not blended. The other ways a title
+     * blends are not listed, and its first draw with one waits. */
+    if (!s_card.has_blend_at_draw)
+        k |= ((k >> KEY_CLASS & 7) == C_1555 ? 7ull : 0xFull) << KEY_MASK;
+    p = find(k, NULL);
     if (p && on_its_way(p))
         queue(p, GENERAL);
 }

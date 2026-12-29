@@ -1957,6 +1957,49 @@ static void test_stages(void)
     setup();
 }
 
+/* A draw that sets its depth after one that does not, by turns in front of what is there and
+ * behind: where the two get passes of their own, with a submission between them (the quirks'
+ * run), the second still has its depth test. */
+static void test_depth_writers(void)
+{
+    const uint32_t texel = 0xC8884828u;
+    unsigned i;
+
+    memcpy(s_mem + TEX_AT, &texel, 4);
+    bind_stage(0, TEX_AT, 0x0620, 0);
+    program_begin();
+    pass_attribute(0, 0, 0);
+    pass_attribute(3, 3, 0);
+    pass_attribute(9, 9, 0);
+    pass_attribute(10, 10, 0);
+    pass_attribute(11, 11, 1);
+    method(0x1D90, 0xFF204060u);
+    method(0x1D8C, 0x80000000u);
+    method(0x1D94, 0xF3);
+    method(0x030C, 1);
+    method(0x035C, 1);
+    method(0x0354, 0x201);
+    current(11, 0, 7.082f, 0, 1);
+    for (i = 0; i < 4; i++) {
+        method(0x1E70, 0);
+        pass(4);
+        diffuse(0xFF000000u);
+        quad(40, 0, 48, 8, 0, 1, 1);
+        method(0x1E70, 1 | 17 << 5 | 10 << 10);
+        pass(4);
+        current(10, i & 1 ? 3.2e7f : 1.6e7f, 0, 0, 1);
+        diffuse(0xFFFF0000u);
+        quad(10.0f * i, 0, 10.0f * i + 8, 8, 0, 1, 1);
+    }
+    flip();
+    for (i = 0; i < 4; i++)
+        CHECK(pixel(10 * i + 2, 2) == (i & 1 ? 0xFF204060u : 0xFFFF0000u));
+    CHECK(pixel(42, 2) == 0xFF000000u);
+    method(0x030C, 0);
+    method(0x035C, 0);
+    setup();
+}
+
 static void test_programs(void)
 {
     unsigned round, i, bad = 0, done = 0;
@@ -5665,6 +5708,8 @@ static void test_many(void)
             nv2a_vk_scale((int)s);
             nv2a_vk_samples((int)n);
             CHECK(nv2a_vk_samples_is() == (int)n);
+            if (!nv2a_vk_samples_can((int)n))
+                continue;                        /* a Mali-G68 has no 2 */
             flip();
             test_equal_depths();
             if (s == 1) {
@@ -6007,6 +6052,7 @@ static void test_all(void)
     RUN(test_color_sum);
     RUN(test_two_sided);
     RUN(test_stages);
+    RUN(test_depth_writers);
     RUN(test_depth_textures);
     RUN(test_depth_kinds);
     RUN(test_blits);
@@ -8422,6 +8468,7 @@ int main(int argc, char **argv)
             { "test_report_quiet", "RECOMP_NV2A_SUBMIT_AGE_US", NULL },
             { "test_rhythm_age", "RECOMP_NV2A_SUBMIT_AGE_US", "50" },
             { "test_rhythm_draws", "RECOMP_NV2A_SUBMIT_DRAWS", "4" },
+            { "test_depth_writers", "RECOMP_NV2A_SUBMIT_DRAWS", "1" },
         };
         unsigned i, j;
 
