@@ -5422,6 +5422,9 @@ static VkCompareOp turned(VkCompareOp op)
 static void batch_state(const Nv2aRawBatch *b)
 {
     const Nv2aRenderState *r = b->state;
+    const int ztest = zeta_used() && r->depth_test_enable;
+    /* Without the test nothing should be compared, but Arm's r38p1 does: let all pass. */
+    const VkCompareOp zop = ztest ? compare_op(r->depth_func) : VK_COMPARE_OP_ALWAYS;
     uint32_t i;
     float c[4];
 
@@ -5437,14 +5440,14 @@ static void batch_state(const Nv2aRawBatch *b)
     dyn_u32(DS_FRONT, &g.dyn.front, r->front_face == 0x900 ? VK_FRONT_FACE_CLOCKWISE
                                                            : VK_FRONT_FACE_COUNTER_CLOCKWISE);
     /* GL's depth write needs the depth test on; so does Vulkan's. */
-    dyn_u32(DS_ZTEST, &g.dyn.ztest, zeta_used() && r->depth_test_enable);
-    dyn_u32(DS_ZWRITE, &g.dyn.zwrite, zeta_used() && r->depth_test_enable && r->depth_write);
+    dyn_u32(DS_ZTEST, &g.dyn.ztest, ztest);
+    dyn_u32(DS_ZWRITE, &g.dyn.zwrite, ztest && r->depth_write);
     if (zeta_used() && zeta_used()->reciprocal) {
-        dyn_u32(DS_ZOP, &g.dyn.zop, turned(compare_op(r->depth_func)));
+        dyn_u32(DS_ZOP, &g.dyn.zop, turned(zop));
         /* The units are the vertex shader's: no constant of the host's. */
         dyn_bias(0.0f, 0.0f, -as_float(b->regs[0x0384 / 4]) * (float)g.scale);
     } else {
-        dyn_u32(DS_ZOP, &g.dyn.zop, compare_op(r->depth_func));
+        dyn_u32(DS_ZOP, &g.dyn.zop, zop);
         /* SET_POLYGON_OFFSET_*. A unit is one step of the title's depth buffer,
          * about the host's smallest at 24 bits. */
         dyn_bias(as_float(b->regs[0x0388 / 4])
