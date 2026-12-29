@@ -297,6 +297,9 @@ typedef struct w32_object {
     /* event */
     int             signaled;
     int             manual_reset;
+    int             waiters;        /* threads blocked on it */
+    int             released;       /* auto-reset: how many of them may go, not yet gone */
+    uint32_t        releases;       /* manual-reset: signals so far; a waiter blocked at one goes */
 
     /* semaphore */
     long            sem_count;
@@ -776,11 +779,16 @@ static DWORD wait_single(w32_object *o, DWORD ms)
 
     pthread_mutex_lock(&o->lock);
     DWORD result = WAIT_OBJECT_0;
+    const uint32_t releases = o->releases;
+    int blocked = 0, let_go = 0;
 
     for (;;) {
         int ready = 0;
         switch (o->kind) {
-        case K_EVENT:  ready = o->signaled; break;
+        case K_EVENT:
+            let_go = blocked && (o->manual_reset ? o->releases != releases : o->released > 0);
+            ready = let_go || o->signaled;
+            break;
         case K_THREAD: ready = o->exited;   break;
         case K_SEM:    ready = (o->sem_count > 0); break;
         case K_MUTEX:
@@ -801,16 +809,21 @@ static DWORD wait_single(w32_object *o, DWORD ms)
             until = o->waitable_due_time;
             bounded = 1;
         }
+        if (!blocked) { blocked = 1; o->waiters++; }
         int rc = bounded ? pthread_cond_timedwait(&o->cond, &o->lock, &until)
                          : pthread_cond_wait(&o->cond, &o->lock);
-        if (rc == ETIMEDOUT && timed && !timespec_before(&until, &ts)) {
+        if (rc == ETIMEDOUT && timed && !timespec_before(&until, &ts)
+            && !(o->kind == K_EVENT && (o->manual_reset ? o->releases != releases : o->released > 0))) {
             result = WAIT_TIMEOUT; break;
         }
     }
+    if (blocked) o->waiters--;
 
     if (result == WAIT_OBJECT_0) {
         switch (o->kind) {
-        case K_EVENT: if (!o->manual_reset) o->signaled = 0; break;
+        case K_EVENT:
+            if (!o->manual_reset) { if (let_go) o->released--; else o->signaled = 0; }
+            break;
         case K_WAITABLE_TIMER:
             if (!o->waitable_manual_reset && o->waitable_period_ms > 0) {
                 /* Periodic synchronization timer: the next expiry is one
@@ -939,13 +952,28 @@ HANDLE CreateEventW(LPSECURITY_ATTRIBUTES sa, BOOL manualReset, BOOL initialStat
     return CreateEventA(sa, manualReset, initialState, NULL);
 }
 
+/* A signal lets go of the threads blocked at that moment (one of them, for an
+ * auto-reset event), as Win32's does: a reset or another thread's wait before
+ * they have run does not hold them back. Under o->lock. 0: none was blocked. */
+static int event_release(w32_object *o)
+{
+    if (o->manual_reset)
+        o->releases++;
+    else if (o->waiters > o->released)
+        o->released++;
+    else
+        return 0;
+    pthread_cond_broadcast(&o->cond);
+    return 1;
+}
+
 BOOL SetEvent(HANDLE h)
 {
     w32_object *o = obj_from_handle(h);
     if (!o || o->kind != K_EVENT) return FALSE;
     pthread_mutex_lock(&o->lock);
-    o->signaled = 1;
-    pthread_cond_broadcast(&o->cond);
+    if (!event_release(o) || o->manual_reset)
+        o->signaled = 1;
     pthread_mutex_unlock(&o->lock);
     return TRUE;
 }
@@ -965,8 +993,7 @@ BOOL PulseEvent(HANDLE h)
     w32_object *o = obj_from_handle(h);
     if (!o || o->kind != K_EVENT) return FALSE;
     pthread_mutex_lock(&o->lock);
-    o->signaled = 1;
-    pthread_cond_broadcast(&o->cond);
+    event_release(o);
     o->signaled = 0;
     pthread_mutex_unlock(&o->lock);
     return TRUE;
