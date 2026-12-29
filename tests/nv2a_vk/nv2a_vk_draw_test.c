@@ -142,6 +142,7 @@ void xbox_InputSetOverlay(int on) { s_input_overlay = on; }
 void xbox_InputKeysClear(void) { s_keys_cleared++; }
 /* The menu's pad: the buttons held, in bAnalogButtons' order, then the D-pad's. */
 static volatile unsigned s_pad, s_pad_shut;
+#if defined(XBOXRECOMP_IMGUI)
 int xbox_InputMenuPad(XBOX_GAMEPAD *out, int shut)
 {
     int i;
@@ -155,6 +156,7 @@ int xbox_InputMenuPad(XBOX_GAMEPAD *out, int shut)
     out->wButtons = (WORD)(s_pad >> 8);
     return 1;
 }
+#endif
 static int (*s_pad_menu)(void);
 void xbox_PadHoldHandler(int (*menu)(void)) { s_pad_menu = menu; }
 static volatile int s_pad_used;
@@ -4844,6 +4846,19 @@ static int memory_init(void)
     s_base = (uint8_t *)mmap(NULL, 0x100000000ull, PROT_READ | PROT_WRITE,
                              MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     s_mem = s_base + 0x80000000u;
+#if defined(__linux__)                          /* Android too: the window's other addresses */
+    {
+        int fd = memfd_create("window", 0), both = PROT_READ | PROT_WRITE;
+
+        if (s_base == (uint8_t *)MAP_FAILED || fd < 0 || ftruncate(fd, WINDOW_BYTES) != 0
+            || mmap(s_mem, WINDOW_BYTES, both, MAP_SHARED | MAP_FIXED, fd, 0) == MAP_FAILED)
+            return 0;
+        s_tiled = mmap(s_base + 0xF0000000u, WINDOW_BYTES, both, MAP_SHARED | MAP_FIXED, fd, 0);
+        s_spare = mmap(NULL, WINDOW_BYTES, both, MAP_SHARED, fd, 0);
+        close(fd);
+        return s_tiled != MAP_FAILED && s_spare != MAP_FAILED;
+    }
+#endif
     return s_base != (uint8_t *)MAP_FAILED;
 #endif
 }

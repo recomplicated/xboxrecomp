@@ -180,6 +180,10 @@ int xbox_DisplayIsWide(void) { return 0; }
 void xbox_SetVideoWidescreen(int on) { (void)on; }
 int xbox_FramebufferWindowFullscreen(int on) { (void)on; return 0; }
 void *xbox_FramebufferWindowHandle(void) { return NULL; }
+#if defined(__ANDROID__)
+struct ANativeWindow *xbox_AndroidWindowAcquire(void) { return NULL; }
+int xbox_AndroidWindowIs(struct ANativeWindow *w) { (void)w; return 0; }
+#endif
 void xbox_FramebufferWindowSetExternal(int on) { (void)on; }
 void xbox_FramebufferWindowOnKey(int (*fn)(unsigned key)) { (void)fn; }
 void xbox_FramebufferWindowOnOpen(void (*fn)(void *hwnd)) { (void)fn; }

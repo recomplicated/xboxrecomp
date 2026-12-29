@@ -51,7 +51,12 @@ if(XBOXRECOMP_NV2A_VK)
     target_include_directories(nv2a-vk-draw-test PRIVATE ${K} ${K}/..)
     target_compile_definitions(nv2a-vk-draw-test PRIVATE NV2A_PERF_NO_SAMPLER)
     if(NOT WIN32)
-        target_link_libraries(nv2a-vk-draw-test PRIVATE m pthread dl)
+        target_sources(nv2a-vk-draw-test PRIVATE ${K}/../platform/win32_compat.c)
+        target_compile_definitions(nv2a-vk-draw-test PRIVATE _GNU_SOURCE)
+        target_link_libraries(nv2a-vk-draw-test PRIVATE m dl)
+        if(NOT ANDROID)                 # its libc has the threads
+            target_link_libraries(nv2a-vk-draw-test PRIVATE pthread)
+        endif()
     endif()
     # Each test on its own, from a fresh start, so they run side by side and
     # none depends on what another left: once as it is, once with every
