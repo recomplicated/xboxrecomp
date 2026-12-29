@@ -4399,7 +4399,7 @@ static int texture_for(const Nv2aBatchTexture *b, uint32_t format_word, Sampled 
 /* Textures not used for a while, once a frame. */
 static void textures_trim(void)
 {
-    uint32_t i;
+    uint32_t i, k;
 
     for (i = 0; i < TEX_BUCKETS; i++) {
         Texture **p = &s_tex[i];
@@ -4408,6 +4408,9 @@ static void textures_trim(void)
             if (t->last_use + 120 < g.frame) {
                 *p = t->next;
                 texture_release(t);
+                for (k = 0; k < GATHERED; k++)
+                    if (s_gathered[k].t == t)
+                        s_gathered[k].t = NULL;
                 free(t);
             } else {
                 p = &t->next;
