@@ -10,6 +10,8 @@
 #include <string.h>
 #if defined(_M_X64) || defined(__SSE2__)
 #include <emmintrin.h>
+#elif defined(__aarch64__)
+#include <arm_neon.h>
 #endif
 #include "nv2a_vk_tex.h"
 #include "nv2a_backend_services.h"
@@ -588,6 +590,19 @@ static Lane lane_mix(Lane l, const uint8_t *b, Lane k)
     __m128i m = _mm_mul_epu32(x, k);
 
     return _mm_xor_si128(_mm_add_epi64(m, _mm_shuffle_epi32(x, 0xB1)), _mm_srli_epi64(m, 29));
+}
+#elif defined(__aarch64__)
+typedef uint64x2_t Lane;
+#define LANE_SET(hi, lo)  vcombine_u64(vcreate_u64(lo), vcreate_u64(hi))
+#define LANE_GET(v, l)    vst1q_u64(v, l)
+
+static Lane lane_mix(Lane l, const uint8_t *b, Lane k)
+{
+    uint64x2_t x = veorq_u64(l, vreinterpretq_u64_u8(vld1q_u8(b)));
+    uint64x2_t m = vmull_u32(vmovn_u64(x), vmovn_u64(k));
+
+    return veorq_u64(vaddq_u64(m, vreinterpretq_u64_u32(vrev64q_u32(vreinterpretq_u32_u64(x)))),
+                     vshrq_n_u64(m, 29));
 }
 #else
 typedef struct { uint64_t v[2]; } Lane;
