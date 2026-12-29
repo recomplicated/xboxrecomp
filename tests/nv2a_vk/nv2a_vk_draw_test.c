@@ -2891,6 +2891,12 @@ static void paint_rainbow(uint32_t at, uint32_t pitch, uint32_t format)
 }
 
 /* Drawn in one layout, used in the other. */
+static int fewer_passes(void)
+{
+    const char *e = getenv("RECOMP_NV2A_VK_TILES");
+    return e && *e == '1';
+}
+
 static void test_drawn_layouts(void)
 {
     const uint32_t swizzled = 0x0228u | 5u << 16 | 4u << 24;
@@ -2943,7 +2949,7 @@ static void test_drawn_layouts(void)
     rect(0, 0, 4, 4, 0x40ABCDEFu);
     main_surface();
     flip();
-    CHECK(rearranged() == 2);
+    CHECK(rearranged() == (fewer_passes() ? 0 : 2));     /* the clear is of the swizzled one */
     CHECK(waited_for(1));
     for (wrong = y = 0; y < 16; y++)
         for (x = 0; x < 32; x++) {
@@ -2969,6 +2975,94 @@ static void test_drawn_layouts(void)
         CHECK(st.surface_uploads == s_mark.surface_uploads && waited_for(1));
         CHECK(word(C_AT) == 0x80FEDCBAu && word(C_AT + 4 * 511) == 0x601F0F55u);
     }
+}
+
+/* A clear of all of a surface, which waits for what is drawn next where the card draws in
+ * tiles (RECOMP_NV2A_VK_TILES): drawn over, sampled, cleared again, left as it is; and
+ * draws with and without depths in one another's passes. */
+static void test_whole_clears(void)
+{
+    const uint32_t swizzled = 0x0228u | 5u << 16 | 4u << 24, c = 0xFF405060u;
+    uint32_t x, y, mx, my, wrong = 0, i;
+
+    xbox_swizzle_masks(32, 16, &mx, &my);
+
+    /* Cleared as rows, then drawn into as swizzled: as D3D clears a cube's face. */
+    for (i = 0; i < 2; i++) {
+        mark();
+        paint_rainbow(C_AT, 128, swizzled);
+        surface(C_AT, 32, 16, 128, 0x0128);
+        clear(c + i);
+        surface(C_AT, 32, 16, 128, swizzled);
+        rect(0, 0, 4, 4, 0xFFABCDEFu);
+        main_surface();
+        flip();
+        for (y = 0; y < 16; y++)
+            for (x = 0; x < 32; x++)
+                wrong += word(C_AT + 4 * (swizzle_deposit(x, mx) | swizzle_deposit(y, my)))
+                      != (x < 4 && y < 4 ? 0xFFABCDEFu : c + i);
+        CHECK(wrong == 0);
+        CHECK(!fewer_passes() || rearranged() == 0);
+    }
+
+    /* Half of it as rows: the other half stays. */
+    paint_rainbow(C_AT, 128, 0x0128);
+    surface(C_AT, 32, 8, 128, 0x0128);
+    clear(c);
+    main_surface();
+    flip();
+    CHECK(word(C_AT) == c && word(C_AT + 128 * 7 + 124) == c);
+    CHECK(word(C_AT + 128 * 8) == rainbow(0, 8) && word(C_AT + 128 * 15 + 124) == rainbow(31, 15));
+
+    /* Nothing drawn after it: sampled, and in guest memory. */
+    surface(A_AT, 32, 16, 128, 0x0128);
+    clear(0xFF112233u);
+    surface(B_AT, 32, 16, 128, 0x0128);
+    clear(0xFF778899u);
+    show();
+    clear(0xFF000000u);
+    bind_linear(A_AT, 0x12, 32, 16, 128);
+    quad(0, 0, 32, 16, 0, 32, 16);
+    flip();
+    CHECK(pixel(3, 3) == 0xFF112233u && pixel(40, 3) == 0xFF000000u);
+    CHECK(word(A_AT) == 0xFF112233u && word(B_AT + 128 * 15 + 124) == 0xFF778899u);
+    pass(4);
+    method(0x1B0C, 0x0003FFC0u);
+
+    /* The colours, then the depths; the depths again halfway. */
+    method(0x1D90, 0xFF010203u);
+    method(0x1D94, 0xF0);
+    method(0x1D8C, 0x80000000u);
+    method(0x1D94, 0x03);
+    method(0x0354, 0x201);                       /* less */
+    method(0x035C, 1);
+    method(0x030C, 1);
+    diffuse(0xFFFF0000u);
+    quad(0, 0, 8, 8, 9000000.0f, 1, 1);          /* behind the clear's */
+    diffuse(0xFF00FF00u);
+    quad(8, 0, 16, 8, 8000000.0f, 1, 1);         /* in front */
+    method(0x1D8C, 0xFFFFFF00u);
+    method(0x1D94, 0x03);
+    diffuse(0xFF0000FFu);
+    quad(12, 0, 20, 8, 9000000.0f, 1, 1);        /* in front now */
+
+    /* Without depths elsewhere, back here without, then with them. */
+    method(0x030C, 0);
+    surface(A_AT, 32, 16, 128, 0x0128);
+    rect(0, 0, 4, 4, 0xFF445566u);
+    main_surface();
+    rect(24, 0, 28, 8, 0xFFFFFF00u);
+    method(0x030C, 1);
+    diffuse(0xFFFFFFFFu);
+    quad(16, 4, 32, 8, 10000000.0f, 1, 1);       /* behind the blue one */
+    method(0x030C, 0);
+    method(0x035C, 0);
+    method(0x0354, 0x207);
+    flip();
+    CHECK(pixel(2, 2) == 0xFF010203u && pixel(9, 2) == 0xFF00FF00u && pixel(13, 2) == 0xFF0000FFu);
+    CHECK(pixel(17, 6) == 0xFF0000FFu && pixel(22, 6) == 0xFFFFFFFFu);
+    CHECK(pixel(25, 2) == 0xFFFFFF00u && pixel(25, 6) == 0xFFFFFFFFu);
+    CHECK(word(A_AT) == 0xFF445566u && word(A_AT + 20) == 0xFF112233u);
 }
 
 /* Swizzled surfaces inside one another, as mip levels drawn one by one: their
@@ -6049,6 +6143,7 @@ static void test_all(void)
     RUN(test_texture);
     RUN(test_cpu_writes);
     RUN(test_drawn);
+    RUN(test_whole_clears);
     RUN(test_anisotropy);
     RUN(test_lines_and_points);
     RUN(test_sizes);

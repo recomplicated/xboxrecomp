@@ -98,6 +98,7 @@ typedef struct Surface {
     uint32_t copy_of, copy_version;     /* the picture it was rearranged from */
     uint64_t last_use;
     uint64_t checked;           /* the frame guest memory was last compared */
+    uint64_t deep;              /* the last in which a pass begun without depths needed them */
 } Surface;
 
 typedef struct {
@@ -248,6 +249,10 @@ static struct {
     int many;                           /* the batch is drawn with them */
     int bound_many;                     /* and what rendering is open on is so */
     uint32_t quirks;                    /* the card's (nv2a_vk_quirks.h) */
+    int tiles;                          /* the card draws in tiles: a pass's start and end
+                                         * cost it more than a draw (RECOMP_NV2A_VK_TILES) */
+    int bare, bound_bare;               /* what is drawn needs no depth buffer: none in the
+                                         * pass; and what rendering is open on is so */
     Nv2aVkCopyback copyback;            /* as asked for */
     Nv2aVkCopyback mode;                /* as it is done */
     uint8_t *window;                    /* the window's unguarded view, or NULL */
@@ -908,11 +913,27 @@ static void begin_recording(void)
     }
 }
 
+/* With g.tiles, the clear of a whole surface, its depths or both waits for the next pass and
+ * is how that starts, instead of its old pixels. Whatever else needs the images makes it a
+ * pass (clear_now). */
+typedef struct {
+    Surface *surf;              /* NULL: none waits */
+    int     colors;             /* it is cleared; else only drawn with zeta */
+    Zeta    *zeta;              /* cleared with it, whole, or NULL */
+    VkImageAspectFlags aspects; /* of zeta */
+    VkClearValue color, depth;
+} WaitingClear;
+static WaitingClear s_waiting;
+static void clear_now(void);
+
 #define end_rendering() end_rendering_at(__LINE__)
 static void end_rendering_at(int line)
 {
-    if (!g.rendering)
+    if (!g.rendering) {
+        if (s_waiting.surf)
+            clear_now();
         return;
+    }
     count_end();
     vkCmdEndRendering(g.cmd);
     if (s_passes.now && s_passes.n)
@@ -921,6 +942,8 @@ static void end_rendering_at(int line)
     g.rendering = 0;
     g.bound_surf = NULL;
     g.bound_zeta = NULL;
+    if (s_waiting.surf)
+        clear_now();
 }
 
 /* The recorded commands, to the GPU. The frame's last carry its fence, which
@@ -1455,6 +1478,8 @@ static void surface_one(Surface *s)
 
 static void surface_layout(Surface *s, VkImageLayout want)
 {
+    if (s == s_waiting.surf)
+        end_rendering();
     if (want == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
         surface_one(s);
     else
@@ -2585,6 +2610,39 @@ static int surface_place(Surface *s, Surface **list, uint32_t n, int draw)
     return 1;
 }
 
+static VkRect2D s_clearing;     /* with g.tiles: what the clear that binds its target covers */
+
+/* All of s is about to be cleared: no pixels are placed in it. The owners inside it (`list`)
+ * are s's now, as in surface_place(). Not with bytes between its rows, which it leaves. */
+static int surface_replaced(Surface *s, Surface **list, uint32_t n)
+{
+    uint32_t i;
+
+    if (s_clearing.extent.width < s->w || s_clearing.extent.height < s->h
+        || s_clearing.offset.x || s_clearing.offset.y || g.textures_via_ram
+        || (!s->swizzled && s->pitch != s->w * s->bpp))
+        return 0;
+    s->newest = IN_ONE;
+    s->copy_of = 0;
+    memcpy(s->shadow, guest(s->va), s->bytes);
+    s->valid = 1;
+    s->seen = 0;
+    s->checked = g.frame;
+    for (i = 0; i < n; i++) {
+        Surface *k = list[i];
+
+        if (k == s_waiting.surf)
+            end_rendering();            /* its depths may stay */
+        if (k->va >= s->va && (uint64_t)k->va + k->bytes <= (uint64_t)s->va + s->bytes) {
+            k->dirty = k->valid = 0;
+            surface_guard(k, GUEST_OPEN);
+        } else {
+            surface_drawn(s);           /* newer than its pixels, if copied back after them */
+        }
+    }
+    return 1;
+}
+
 /* Its newest pixels on the card, wherever they are now. `draw`: it is about to
  * be drawn into. */
 static void surface_current(Surface *s, int draw)
@@ -2602,6 +2660,8 @@ static void surface_current(Surface *s, int draw)
         title_owns(s->va, s->bytes, s);
         n = owners(s->va, s->bytes, s, list);
     }
+    if (draw && surface_replaced(s, list, n))
+        return;
     if (n) {
         if (surface_place(s, list, n, draw))
             return;
@@ -2954,7 +3014,7 @@ static int zeta_one(Zeta *z)
 /* What the batch is drawn with: the title's, if it has as many samples. */
 static Zeta *zeta_used(void)
 {
-    return g.zeta && (g.zeta->samples > 1) == (g.many != 0) ? g.zeta : NULL;
+    return g.zeta && !g.bare && (g.zeta->samples > 1) == (g.many != 0) ? g.zeta : NULL;
 }
 
 /* ---- textures ----------------------------------------------------------- */
@@ -3553,6 +3613,64 @@ static void part_from_surface(Texture *t, const Level *l, Surface *s, uint32_t x
     s_stats.card_copies++;
 }
 
+/* The parts of textures that were copied from surfaces, as a cube's faces are. With g.tiles
+ * what was drawn into those is copied again before the next pass, not in the middle of it at
+ * the first draw that samples them. That draw still looks whether they are as they should be. */
+#define GATHERED 64u
+static struct {
+    Texture *t;
+    VkImage image;              /* t is still that texture */
+    Level level;
+    uint32_t part;
+} s_gathered[GATHERED];
+static uint32_t s_gathered_next;
+
+static void gather_later(Texture *t, const Level *l, uint32_t part)
+{
+    uint32_t i;
+
+    if (!g.tiles || t->info.faces * t->info.levels == 1)
+        return;
+    for (i = 0; i < GATHERED; i++)
+        if (s_gathered[i].image == t->img.image && s_gathered[i].t == t
+            && s_gathered[i].part == part)
+            return;
+    i = s_gathered_next++ % GATHERED;
+    s_gathered[i].t = t;
+    s_gathered[i].image = t->img.image;
+    s_gathered[i].level = *l;
+    s_gathered[i].part = part;
+}
+
+/* Before a pass on g.surf. */
+static void gather(void)
+{
+    Surface *list[MAX_SURFACES];
+    uint32_t i, j, n;
+
+    for (i = 0; i < GATHERED; i++) {
+        Texture *t = s_gathered[i].t;
+        Surface *s = NULL;
+        Part *part;
+
+        if (!t || t->img.image != s_gathered[i].image || !t->parts || g.frame - t->last_use > 1)
+            continue;
+        part = &t->parts[s_gathered[i].part];
+        for (j = 0; j < MAX_SURFACES; j++)
+            if (s_surfaces[j].used && s_surfaces[j].serial == part->serial)
+                s = &s_surfaces[j];
+        if (!s || !s->valid || s->version == part->version || s == g.surf
+            || s == s_waiting.surf)
+            continue;
+        n = owners(s->va, s->bytes, s, list);
+        if (n && list[n - 1]->drawn > s->drawn)
+            continue;
+        part_from_surface(t, &s_gathered[i].level, s, part->x, part->y);
+        part->version = s->version;
+        barrier_parts(t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+}
+
 /* The part guest memory's texels, as they are. 0: no room. */
 static int part_from_memory(Texture *t, const Nv2aVkTexNative *n, const Level *l)
 {
@@ -3872,6 +3990,7 @@ static int part_update(const PlaceAsk *a, Texture *t, uint32_t face, uint32_t le
             && part->x == src->x && part->y == src->y)
             return UPDATE_SAME;
         part_from_surface(t, &l, s, src->x, src->y);
+        gather_later(t, &l, p);
         part->serial = s->serial;
         part->version = s->version;
         part->x = src->x;
@@ -4426,22 +4545,99 @@ static int samples_can(uint32_t n)
 
 /* ---- drawing ------------------------------------------------------------ */
 
+/* Rendering that follows rendering on the same images. */
+static void pass_barrier(void)
+{
+    VkMemoryBarrier2 mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+    VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+
+    mb.srcStageMask = mb.dstStageMask = PIXELS;
+    mb.srcAccessMask = ANY_WRITE;
+    mb.dstAccessMask = ANY_ACCESS;
+    di.memoryBarrierCount = 1;
+    di.pMemoryBarriers = &mb;
+    vkCmdPipelineBarrier2(g.cmd, &di);
+}
+
+static VkAttachmentLoadOp zeta_load(const WaitingClear *c, VkImageAspectFlags aspect)
+{
+    return c->zeta && c->aspects & aspect ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                                          : VK_ATTACHMENT_LOAD_OP_LOAD;
+}
+
+/* The pass a waiting clear is, where nothing is drawn after it. */
+static void clear_now(void)
+{
+    WaitingClear c = s_waiting;
+    VkRenderingAttachmentInfo ca = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    VkRenderingAttachmentInfo za = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO }, sa;
+    VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+
+    s_waiting.surf = NULL;
+    begin_recording();
+    surface_layout(c.surf, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    pass_barrier();
+    ca.imageView = c.surf->img.view;
+    ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    ca.loadOp = c.colors ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    ca.clearValue = c.color;
+    ri.renderArea.extent.width = c.surf->w * g.scale;
+    ri.renderArea.extent.height = c.surf->h * g.scale;
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &ca;
+    if (c.zeta) {
+        za.imageView = c.zeta->img.view;
+        za.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        za.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        za.clearValue = c.depth;
+        sa = za;
+        za.loadOp = zeta_load(&c, VK_IMAGE_ASPECT_DEPTH_BIT);
+        sa.loadOp = zeta_load(&c, VK_IMAGE_ASPECT_STENCIL_BIT);
+        ri.pDepthAttachment = &za;
+        ri.pStencilAttachment = &sa;
+    }
+    pass_mark("clear", ri.renderArea.extent.width, ri.renderArea.extent.height, c.surf->va,
+              c.zeta ? c.zeta->va : 0);
+    vkCmdBeginRendering(g.cmd, &ri);
+    vkCmdEndRendering(g.cmd);
+    pass_mark("between", 0, 0, 0, 0);
+}
+
+/* Rendering is open on the current surfaces. */
+static int rendering_here(void)
+{
+    return g.rendering && g.bound_surf == g.surf && g.bound_zeta == g.zeta
+        && g.bound_many == g.many && g.bound_bare == g.bare;
+}
+
 /* Open rendering on the current surfaces, if it is not. */
 static void begin_rendering(void)
 {
     VkRenderingAttachmentInfo ca = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-    VkRenderingAttachmentInfo za = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    VkRenderingAttachmentInfo za = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO }, sa;
     VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
-    VkMemoryBarrier2 mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
-    VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+    WaitingClear c;
+    Surface *was;
     VkViewport vp;
     VkDeviceSize zero = 0;
 
     begin_recording();
-    if (g.rendering && g.bound_surf == g.surf && g.bound_zeta == g.zeta
-        && g.bound_many == g.many)
+    if (rendering_here() && !s_waiting.surf)
         return;
+    memset(&c, 0, sizeof c);
+    if (s_waiting.surf == g.surf && !g.many
+        && (!s_waiting.zeta || s_waiting.zeta == zeta_used())) {
+        c = s_waiting;
+        s_waiting.surf = NULL;
+    }
+    was = g.rendering && g.tiles && !g.bound_many ? g.bound_surf : NULL;
     end_rendering();
+    if (was && was != g.surf && was != &s_nothing) {    /* read next as a rule: not mid-pass */
+        surface_layout(was, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        gather();
+    }
     if (quirk(QUIRK_CUT_PASSES) && !g.rhythm_capped) {
         rhythm();
         begin_recording();
@@ -4457,16 +4653,11 @@ static void begin_rendering(void)
     } else {
         surface_layout(g.surf, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     }
-    /* Rendering that follows rendering on the same images. */
-    mb.srcStageMask = mb.dstStageMask = PIXELS;
-    mb.srcAccessMask = ANY_WRITE;
-    mb.dstAccessMask = ANY_ACCESS;
-    di.memoryBarrierCount = 1;
-    di.pMemoryBarriers = &mb;
-    vkCmdPipelineBarrier2(g.cmd, &di);
+    pass_barrier();
     ca.imageView = g.many ? g.surf->many.view : g.surf->img.view;
     ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    ca.loadOp = c.colors ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+    ca.clearValue = c.color;
     ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     ri.renderArea.extent.width = g.surf->w * g.scale;
     ri.renderArea.extent.height = g.surf->h * g.scale;
@@ -4476,9 +4667,13 @@ static void begin_rendering(void)
     if (zeta_used()) {
         za.imageView = g.zeta->img.view;
         za.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        za.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         za.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        ri.pDepthAttachment = ri.pStencilAttachment = &za;
+        za.clearValue = c.depth;
+        sa = za;
+        za.loadOp = zeta_load(&c, VK_IMAGE_ASPECT_DEPTH_BIT);
+        sa.loadOp = zeta_load(&c, VK_IMAGE_ASPECT_STENCIL_BIT);
+        ri.pDepthAttachment = &za;
+        ri.pStencilAttachment = &sa;
     }
     pass_mark("draw", ri.renderArea.extent.width, ri.renderArea.extent.height, g.surf->va,
               zeta_used() ? g.zeta->va : 0);
@@ -4487,6 +4682,7 @@ static void begin_rendering(void)
     g.bound_surf = g.surf;
     g.bound_zeta = g.zeta;
     g.bound_many = g.many;
+    g.bound_bare = g.bare;
     g.bound_pipe = VK_NULL_HANDLE;
     memset(&vp, 0, sizeof vp);
     vp.width = (float)(g.surf->w * g.scale);
@@ -4580,7 +4776,7 @@ static int bind_target(const Nv2aTarget *t)
         g.surf = NULL;
         return 0;
     }
-    g.many = 0;
+    g.many = g.bare = 0;
     return 1;
 }
 
@@ -4624,6 +4820,26 @@ static int in_depth(const Nv2aRenderState *r)
 {
     return r->stencil_enable
         || (r->depth_test_enable && (r->depth_write || r->depth_func != 0x207));
+}
+
+/* After choose_many(), with g.tiles: whether to draw in a pass without the depth buffer,
+ * which is as much to read and write as the picture. Not where the pass has it, or a pass of
+ * this surface came to need it lately. */
+static void choose_bare(int in_depth)
+{
+    int open = g.rendering && g.bound_surf == g.surf && g.bound_zeta == g.zeta
+            && g.bound_many == g.many;
+
+    if (!g.tiles || !g.zeta || g.surf == &s_nothing)
+        return;
+    if (in_depth) {
+        if (open && g.bound_bare)
+            g.surf->deep = g.frame;
+        return;
+    }
+    g.bare = open ? g.bound_bare
+           : !g.many && s_waiting.zeta != g.zeta
+             && !(g.surf->deep && g.frame - g.surf->deep < 60);
 }
 
 /* SET_SURFACE_FORMAT and SET_CONTROL0's Z_FORMAT: the title's depths are in its
@@ -6245,6 +6461,7 @@ static int draw(const Nv2aRawBatch *b)
     if (!bind_target(b->target))
         return refused();
     choose_many(in_depth(r), 0);
+    choose_bare(in_depth(r));
     if (!scratch(n))
         return 0;
     part = nv2a_perf_part(NV2A_PERF_VERTICES);
@@ -6320,6 +6537,47 @@ static int clear_locks_up(const VkRect2D *rect, int zeta)
             || (zeta && zeta_used() && (w != g.zeta->w || h != g.zeta->h)));
 }
 
+/* D3D clears a swizzled surface as rows of a pitch. All of it is the same in either layout: it
+ * is cleared as the surface that has its pixels (`to`: `t` as that), not copied there and
+ * back. */
+static int clear_as_drawn(const Nv2aTarget *t, const VkRect2D *r, Nv2aTarget *to)
+{
+    uint32_t i, w = t->bytes_per_pixel ? t->color_pitch / t->bytes_per_pixel : 0;
+    const Surface *s = NULL;
+
+    if (!t->color_va || ((t->format >> 8) & 0xF) == 2 || r->offset.x || r->offset.y)
+        return 0;
+    for (i = 0; i < MAX_SURFACES; i++) {
+        const Surface *k = &s_surfaces[i];
+
+        if (k->used && k->valid && k->va == t->color_va && (!s || k->drawn > s->drawn))
+            s = k;
+    }
+    if (!s || !s->swizzled || s->cls != class_of(t->format & 0xF) || s->w != w
+        || t->clip_y + t->clip_h != s->h || r->extent.width < s->w || r->extent.height < s->h)
+        return 0;       /* a rectangle ends with the surface, as in clear() */
+    *to = *t;
+    to->format = (t->format & 0xF0F0F0FFu) | 0x200u | log2_of(s->w) << 16 | log2_of(s->h) << 24;
+    return 1;
+}
+
+/* What a clear covers of the title's surface, not bounded by our record of it. */
+static VkRect2D clear_rect(const Nv2aTarget *t, const Nv2aRawClear *c)
+{
+    VkRect2D r = { { (int32_t)t->clip_x, (int32_t)t->clip_y }, { t->clip_w, t->clip_h } };
+
+    if (c->rect_set) {
+        uint32_t x0 = (c->rect_h & 0xFFFF) * t->aa_sx, x1 = ((c->rect_h >> 16) + 1) * t->aa_sx;
+        uint32_t y0 = (c->rect_v & 0xFFFF) * t->aa_sy, y1 = ((c->rect_v >> 16) + 1) * t->aa_sy;
+
+        r.offset.x = (int32_t)x0;
+        r.offset.y = (int32_t)y0;
+        r.extent.width = x1 > x0 ? x1 - x0 : 0;
+        r.extent.height = y1 > y0 ? y1 - y0 : 0;
+    }
+    return r;
+}
+
 /* A clear drawn as a rectangle, after choose_many(): the colour's channels in `mask` (red is
  * 1), and what `aspect` names of the depths. 0: it could not be. */
 static int clear_drawn(const Nv2aTarget *t, const VkRect2D *rect, uint32_t mask, const float *color,
@@ -6388,6 +6646,32 @@ static int clear_drawn(const Nv2aTarget *t, const VkRect2D *rect, uint32_t mask,
     return drawn;
 }
 
+/* The clear of all of g.surf, g.zeta or both waits (WaitingClear), with one that does. */
+static void clear_later(const VkClearAttachment *at, uint32_t n)
+{
+    int depths = at[n - 1].aspectMask != COLOR_BIT;
+    const VkClearDepthStencilValue *v = &at[n - 1].clearValue.depthStencil;
+
+    if (s_waiting.surf && (s_waiting.surf != g.surf
+                           || (depths && s_waiting.zeta && s_waiting.zeta != g.zeta)))
+        end_rendering();
+    if (!s_waiting.surf)
+        memset(&s_waiting, 0, sizeof s_waiting);
+    s_waiting.surf = g.surf;
+    if (at[0].aspectMask == COLOR_BIT) {
+        s_waiting.colors = 1;
+        s_waiting.color = at[0].clearValue;
+    }
+    if (!depths)
+        return;
+    s_waiting.zeta = g.zeta;
+    s_waiting.aspects |= at[n - 1].aspectMask;
+    if (at[n - 1].aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT)
+        s_waiting.depth.depthStencil.depth = v->depth;
+    if (at[n - 1].aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT)
+        s_waiting.depth.depthStencil.stencil = v->stencil;
+}
+
 static int clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aRawClear *c)
 {
     VkClearAttachment at[2];
@@ -6395,9 +6679,19 @@ static int clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aRawCl
     Nv2aVkDepth depth = depth_of(t, c->regs);
     uint32_t n = 0, color = c->flags & 0xF0, v;
     float f[4];
+    Nv2aTarget as_drawn;
+    int bound, whole;
 
     (void)rs;
-    if (!bind_target(t))
+    cr.rect = clear_rect(t, c);
+    if (g.tiles && clear_as_drawn(t, &cr.rect, &as_drawn))
+        t = &as_drawn;
+    memset(&s_clearing, 0, sizeof s_clearing);
+    if (g.tiles && color == 0xF0)
+        s_clearing = cr.rect;
+    bound = bind_target(t);
+    memset(&s_clearing, 0, sizeof s_clearing);
+    if (!bound)
         return refused();
     if (g.surf == &s_nothing)
         color = 0;
@@ -6455,7 +6749,13 @@ static int clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aRawCl
     choose_many(g.zeta && (c->flags & 3),
                 color == 0xF0 && cr.rect.extent.width == g.surf->w
                 && cr.rect.extent.height == g.surf->h);
-    if (n && !(clear_locks_up(&cr.rect, (c->flags & 3) != 0)
+    whole = g.tiles && n && !g.many && g.surf != &s_nothing
+         && cr.rect.extent.width == g.surf->w && cr.rect.extent.height == g.surf->h
+         && (at[n - 1].aspectMask == COLOR_BIT
+             || (zeta_used() && g.zeta->w == g.surf->w && g.zeta->h == g.surf->h));
+    if (whole && !(rendering_here() && !s_waiting.surf)) {
+        clear_later(at, n);
+    } else if (n && !(clear_locks_up(&cr.rect, (c->flags & 3) != 0)
                && clear_drawn(t, &cr.rect, color == 0xF0 ? 0xFu : 0, f,
                               g.zeta && (c->flags & 3) ? at[n - 1].aspectMask : 0,
                               &at[n - 1].clearValue.depthStencil))) {
@@ -8053,6 +8353,8 @@ static const char *start(void)
         nv2a_vk_shader_compile(NV2A_VK_COMPILE_SYNC);
     e = getenv("RECOMP_NV2A_VK_OWN_PROGRAMS");
     s_own_programs = e && *e ? strcmp(e, "0") != 0 : quirk(QUIRK_GENERAL_SHADERS);
+    e = getenv("RECOMP_NV2A_VK_TILES");
+    g.tiles = e && *e ? strcmp(e, "0") != 0 : quirk(QUIRK_TILES);
     e = getenv("RECOMP_NV2A_VK_SHADER_COMPILE");
     if (e)
         nv2a_vk_shader_compile_named(e);

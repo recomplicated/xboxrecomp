@@ -100,14 +100,25 @@ if(XBOXRECOMP_NV2A_VK)
             SKIP_RETURN_CODE 77 TIMEOUT ${limit} ENVIRONMENT
             "RECOMP_NV2A_VK_OWN_PROGRAMS=1;RECOMP_NV2A_VK_SHADER_COMPILE=sync;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/own-programs.${t}.cache")
     endforeach()
-    # The code for every card's quirks at once, on this one.
+    # Fewer passes, as on a GPU that draws in tiles: whatever clears, samples or copies what
+    # was drawn.
+    set(tiles ${runs})
+    list(FILTER tiles INCLUDE REGEX
+        "test_(whole_clears|clear|depth|float_depth|stencil|sizes|drawn.*|blit.*|late.*|touch.*|many|part_clear|w_buffer|title_over_depth|equal_depths|reports?|report_quiet|scale|present|refused|exact_depth_offset)$")
+    foreach(t IN LISTS tiles)
+        add_test(NAME nv2a-vk-tiles.${t} COMMAND nv2a-vk-draw-test ${t})
+        set_tests_properties(nv2a-vk-tiles.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
+            ENVIRONMENT
+            "RECOMP_NV2A_VK_TILES=1;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/tiles.${t}.cache")
+    endforeach()
+    # The code for every card's quirks at once, on this one. The tests ask TILES what to expect.
     foreach(t test_stencil test_depth test_clear test_many test_part_clear test_two_sided
               test_programs test_fixed_states test_depth_textures test_exact_depth_offset
               test_scale test_reports test_depth_writers)
         add_test(NAME nv2a-vk-quirks.${t} COMMAND nv2a-vk-draw-test ${t})
         set_tests_properties(nv2a-vk-quirks.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
             ENVIRONMENT
-            "RECOMP_NV2A_VK_QUIRKS=cull-at-bind,stencil-masks,depth-writers,part-clear,general-shaders,cut-passes;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/quirks.${t}.cache")
+            "RECOMP_NV2A_VK_QUIRKS=cull-at-bind,stencil-masks,depth-writers,part-clear,general-shaders,tiles,cut-passes;RECOMP_NV2A_VK_TILES=1;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/quirks.${t}.cache")
     endforeach()
     foreach(order pixels arrival)
         add_test(NAME nv2a-vk-prepare.${order} COMMAND nv2a-vk-draw-test prepare)

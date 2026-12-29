@@ -28,6 +28,8 @@ static const struct { uint32_t quirk; const char *name; } s_names[] = {
      * draw with (a frame on an Adreno 740: 100 ms, about 10 without). Each pipeline is
      * compiled for its state before its first draw, each vertex program as its own shader. */
     { QUIRK_GENERAL_SHADERS, "general-shaders" },
+    /* It draws in tiles: passes are dear (RECOMP_NV2A_VK_TILES). */
+    { QUIRK_TILES, "tiles" },
     /* A pass cut in two by a submit is drawn from memory again: submits come between
      * passes. It gained nothing on an Adreno 740. */
     { QUIRK_CUT_PASSES, "cut-passes" },
@@ -37,10 +39,10 @@ static const struct { uint32_t quirk; const char *name; } s_names[] = {
 static const struct { uint32_t vendor, driver, quirks; } s_cards[] = {
     /* Mali-G68, r38p1. */
     { ARM, VK_DRIVER_ID_ARM_PROPRIETARY, QUIRK_STENCIL_MASKS | QUIRK_DEPTH_WRITERS },
-    { ARM, ANY, QUIRK_GENERAL_SHADERS | QUIRK_CUT_PASSES },
+    { ARM, ANY, QUIRK_GENERAL_SHADERS | QUIRK_TILES | QUIRK_CUT_PASSES },
     /* Adreno 740, driver 676.53. */
     { QUALCOMM, VK_DRIVER_ID_QUALCOMM_PROPRIETARY, QUIRK_CULL_AT_BIND },
-    { QUALCOMM, ANY, QUIRK_GENERAL_SHADERS },
+    { QUALCOMM, ANY, QUIRK_GENERAL_SHADERS | QUIRK_TILES },
     { NVIDIA, ANY, QUIRK_PART_CLEAR },
 };
 

@@ -25,14 +25,14 @@ int main(void)
     check("AMD", amd, VK_DRIVER_ID_AMD_PROPRIETARY, NULL, "none", "");
     check("NVIDIA", nvidia, VK_DRIVER_ID_NVIDIA_PROPRIETARY, NULL, "part-clear", "");
     check("Arm", arm, VK_DRIVER_ID_ARM_PROPRIETARY, NULL,
-          "stencil-masks, depth-writers, general-shaders, cut-passes", "");
+          "stencil-masks, depth-writers, general-shaders, tiles, cut-passes", "");
     check("Qualcomm", qualcomm, VK_DRIVER_ID_QUALCOMM_PROPRIETARY, NULL,
-          "cull-at-bind, general-shaders", "");
-    check("Turnip", qualcomm, VK_DRIVER_ID_MESA_TURNIP, NULL, "general-shaders", "");
-    check("on", amd, 0, "cut-passes,cull-at-bind", "cull-at-bind, cut-passes", "");
+          "cull-at-bind, general-shaders, tiles", "");
+    check("Turnip", qualcomm, VK_DRIVER_ID_MESA_TURNIP, NULL, "general-shaders, tiles", "");
+    check("on", amd, 0, "tiles,cull-at-bind", "cull-at-bind, tiles", "");
     check("off", nvidia, 0, "-part-clear", "none", "");
-    check("the last one counts", amd, 0, "cut-passes,-cut-passes", "none", "");
-    check("unknown", amd, 0, "cut,cut-passes", "cut-passes", "cut");
+    check("the last one counts", amd, 0, "tiles,-tiles", "none", "");
+    check("unknown", amd, 0, "tile,tiles", "tiles", "tile");
     check("empty", amd, 0, "", "none", "");
     if (!s_failed)
         printf("quirks: ok\n");

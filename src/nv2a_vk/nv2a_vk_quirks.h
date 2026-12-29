@@ -17,7 +17,8 @@
 #define QUIRK_PART_CLEAR        (1u << 3)
 /* What is slow. */
 #define QUIRK_GENERAL_SHADERS   (1u << 4)
-#define QUIRK_CUT_PASSES        (1u << 5)
+#define QUIRK_TILES             (1u << 5)
+#define QUIRK_CUT_PASSES        (1u << 6)
 
 /* Those of a card, by its vendorID and VkDriverId, then as `asked` changes them:
  * RECOMP_NV2A_VK_QUIRKS, names with commas between, `-name` for off, or NULL. A name not

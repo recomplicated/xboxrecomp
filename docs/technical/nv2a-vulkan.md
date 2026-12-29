@@ -109,6 +109,24 @@ limiting the end result:
 
 Windows first. Other hosts are untested until someone can run them.
 
+## Passes
+
+A GPU that draws in tiles, as a tablet's does, reads a pass's images into its tiles at the
+start and writes them out at the end. There (`RECOMP_NV2A_VK_TILES`) the renderer has fewer
+passes, and they read less:
+
+- The clear of a whole surface or its depths waits for the next pass and is how that starts.
+  Old pixels it covers are not brought up to date first. D3D clears a swizzled surface as
+  rows of a pitch: it is cleared as the surface that has its pixels.
+- What was drawn is made ready to be sampled when drawing moves on to another surface, and
+  copied into the cube map it is a face of, not at the draw that samples it.
+- A pass has the depth buffer once a draw needs it. A surface whose pass had to be begun again
+  for that has it from the start for the next 60 frames.
+
+A Burnout Revenge race on a Mali-G68 went from 34 passes and copies a frame to 15, with the
+same bytes. Replayed, a frame took 17.5 ms before and 15.9 after at 1x, 33.6 and 27.0 - 30.8 at
+3x; the GPU's cycles went down by 13% at 1x and 19% at 2x (2026-12-23).
+
 ## Quirks
 
 What a card's driver gets wrong, or is too slow at, has a name in `nv2a_vk_quirks.c`, with
