@@ -29,6 +29,9 @@ typedef enum {
     NV2A_PERF_BACK,             /* copying pictures to guest memory, and waiting for
                                  * the GPU to have drawn them */
     NV2A_PERF_TRAP,             /* a software method waits for the title's interrupt */
+    NV2A_PERF_CHECKS,           /* looking whether the title wrote to guest memory */
+    NV2A_PERF_UPLOADS,          /* what it wrote put on the card again */
+    NV2A_PERF_SUBMIT,           /* handing the GPU its work */
     NV2A_PERF_PHASES
 } Nv2aPerfPhase;
 
@@ -56,6 +59,13 @@ static inline int nv2a_perf_phase(int phase)
         nv2a_perf_phase_is = phase;
     }
     return was;
+}
+
+/* For a part of the work told apart from the rest of it; no change in another phase,
+ * whose cost it is. */
+static inline int nv2a_perf_phase_of_work(int phase)
+{
+    return nv2a_perf_phase(nv2a_perf_phase_is == NV2A_PERF_WORK ? phase : nv2a_perf_phase_is);
 }
 
 static inline int nv2a_perf_part(int part)

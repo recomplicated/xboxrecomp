@@ -954,6 +954,7 @@ static void submit_commands(int last)
     uint64_t number = g.submits + 1;
     VkResult r;
     double from;
+    int phase;
 
     if (g.recording) {
         end_rendering();
@@ -971,6 +972,7 @@ static void submit_commands(int last)
     si.pSignalSemaphores = &g.timeline;
     ti.signalSemaphoreValueCount = 1;
     ti.pSignalSemaphoreValues = &number;
+    phase = nv2a_perf_phase_of_work(NV2A_PERF_SUBMIT);
     from = slow_begin();
     nv2a_vk_present_lock(0);
     slow_end(NV2A_VK_SLOW_LOCK, from);
@@ -978,6 +980,7 @@ static void submit_commands(int last)
     r = vkQueueSubmit(g.queue, 1, &si, last ? g.f->fence : VK_NULL_HANDLE);
     slow_end(NV2A_VK_SLOW_SUBMIT, from);
     nv2a_vk_present_unlock(0);
+    nv2a_perf_phase(phase);
     if (r != VK_SUCCESS) {
         say_once(1, "the device is lost", (uint32_t)r);
         g.lost = 1;
@@ -1182,13 +1185,33 @@ static uint64_t zeta_bytes(const Zeta *z)
     return (uint64_t)(z->pitch ? z->pitch : z->w * z->format.bytes) * z->h;
 }
 
+/* Of guest memory, to see later whether the title wrote to it. */
+static uint64_t memory_hash(uint32_t va, uint32_t bytes)
+{
+    int phase = nv2a_perf_phase_of_work(NV2A_PERF_CHECKS);
+    uint64_t h = nv2a_vk_hash(guest(va), bytes);
+
+    nv2a_perf_phase(phase);
+    return h;
+}
+
+/* Whether a surface's guest memory is as it was at the last copy either way. */
+static int memory_same(const Surface *s)
+{
+    int phase = nv2a_perf_phase_of_work(NV2A_PERF_CHECKS);
+    int same = memcmp(guest(s->va), s->shadow, s->bytes) == 0;
+
+    nv2a_perf_phase(phase);
+    return same;
+}
+
 /* A hash of the guest memory under a depth buffer, 0 if it has none. Depths
  * never go to guest memory, so a change there is the title's own. */
 static uint64_t zeta_memory(const Zeta *z)
 {
     uint64_t bytes = zeta_bytes(z);
 
-    return guest_span_ok(z->va, bytes) ? nv2a_vk_hash(guest(z->va), (uint32_t)bytes) | 1 : 0;
+    return guest_span_ok(z->va, bytes) ? memory_hash(z->va, (uint32_t)bytes) | 1 : 0;
 }
 
 /* And that may be written: not the title's image, nor a stack. */
@@ -1413,7 +1436,7 @@ static int unchanged(Surface *s)
     if (s->guard != GUEST_OPEN && s->seen)
         return 1;
     surface_watch(s);
-    if (memcmp(guest(s->va), s->shadow, s->bytes) != 0)
+    if (!memory_same(s))
         return 0;
     s->seen = s->guard != GUEST_OPEN;
     return 1;
@@ -1692,7 +1715,7 @@ static void surface_store(Surface *s, const uint8_t *px)
     uint8_t *mem = guest(s->va);
     uint32_t offs[4096], x, y, kept = 0, n;
     int untouched = (s->guard != GUEST_OPEN && s->seen)
-                 || memcmp(mem, s->shadow, s->bytes) == 0;
+                 || memory_same(s);
     Zeta *ours[MAX_ZETAS];
     uint32_t mine = 0;
 
@@ -2445,13 +2468,17 @@ static int rearrange(Surface *to, Surface *from)
 /* Guest memory's changes onto the card. */
 static void surface_refresh(Surface *s)
 {
+    int phase;
+
     s->checked = g.frame;
     if (unchanged(s))
         return;
+    phase = nv2a_perf_phase_of_work(NV2A_PERF_UPLOADS);
     if (s->dirty && !(g.mode == NV2A_VK_COPYBACK_NEVER && mostly_rewritten(s)))
         surface_patch(s);
     else
         surface_upload(s);
+    nv2a_perf_phase(phase);
 }
 
 /* With guest memory stale for long, a range the title wrote to and then uses as
@@ -3471,11 +3498,11 @@ static void larger_step(void)
 
 static uint64_t texture_hash(const Texture *t)
 {
-    uint64_t h = nv2a_vk_hash(guest(t->offset), t->info.guest_bytes);
+    uint64_t h = memory_hash(t->offset, t->info.guest_bytes);
 
     s_stats.hashed_bytes += t->info.guest_bytes;
     if (t->palette)
-        h ^= nv2a_vk_hash(guest(t->palette), 1024) * 3;
+        h ^= memory_hash(t->palette, 1024) * 3;
     return h;
 }
 
@@ -3990,7 +4017,7 @@ static int part_update(const PlaceAsk *a, Texture *t, uint32_t face, uint32_t le
     from = owners_hash(list, count);
     if (a->kind == PLACE_AS_IS
         && (look || part->serial || part->from != from || !part->known)) {
-        hash = nv2a_vk_hash(guest(l.va), l.bytes);
+        hash = memory_hash(l.va, l.bytes);
         s_stats.hashed_bytes += l.bytes;
         if (part->known && !part->serial && part->from == from && part->hash == hash)
             return UPDATE_SAME;
@@ -4346,8 +4373,8 @@ static int texture_for(const Nv2aBatchTexture *b, uint32_t format_word, Sampled 
         t->written = s_textures_written;
         h = texture_hash(t);
         if (!t->img.image || h != t->hash) {
-            int phase = nv2a_perf_phase(t->img.image ? nv2a_perf_phase_is
-                                                     : NV2A_PERF_NEW_TEXTURES);
+            int phase = t->img.image ? nv2a_perf_phase_of_work(NV2A_PERF_UPLOADS)
+                                     : nv2a_perf_phase(NV2A_PERF_NEW_TEXTURES);
 
             texture_release(t);
             t->hash = h;

@@ -75,6 +75,13 @@ static void test_phases(void)
     nv2a_perf_phase(was);
     in_phase(NV2A_PERF_PIPELINES, 0.75);
     in_phase(NV2A_PERF_NEW_TEXTURES, 0.5);
+    was = nv2a_perf_phase(NV2A_PERF_BACK);
+    CHECK(nv2a_perf_phase_of_work(NV2A_PERF_CHECKS) == NV2A_PERF_BACK
+          && nv2a_perf_phase_is == NV2A_PERF_BACK);     /* the copy's cost */
+    nv2a_perf_phase(NV2A_PERF_WORK);
+    CHECK(nv2a_perf_phase_of_work(NV2A_PERF_CHECKS) == NV2A_PERF_WORK
+          && nv2a_perf_phase_is == NV2A_PERF_CHECKS);
+    nv2a_perf_phase(was);
     pass(1.0);
     nv2a_perf_frame();                  /* within a phase, which goes on */
     s = stats(1000);

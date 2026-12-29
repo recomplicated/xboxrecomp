@@ -1144,7 +1144,7 @@ static void test_perf(void)
     for (k = 0; k < NV2A_PERF_PHASES; k++)
         sum += s.phase[k];
     CHECK(sum > s.avg * 0.999 && sum < s.avg * 1.001);
-    CHECK(s.phase[NV2A_PERF_WORK] > 0.0);
+    CHECK(s.phase[NV2A_PERF_WORK] > 0.0 && s.phase[NV2A_PERF_SUBMIT] > 0.0);
     CHECK(s.phase[NV2A_PERF_HOLD] == 0.0 && s.phase[NV2A_PERF_TITLE] == 0.0);
     if (!s_touch) {
         CHECK(s.phase[NV2A_PERF_PIPELINES] > 0.0 && s.phase[NV2A_PERF_NEW_TEXTURES] > 0.0);
@@ -6630,6 +6630,9 @@ static unsigned tallest(uint32_t color, unsigned *columns, uint32_t y0, uint32_t
     return best;
 }
 
+#define ORANGE_BAR 0xD95926u
+#define AQUA_BAR   0x199E70u
+
 /* The rows a graph's line reaches here, the highest and the lowest. */
 enum { AQUA, BLUE, ORANGE };
 static void line_rows(int color, uint32_t x0, uint32_t x1, uint32_t y0, uint32_t y1,
@@ -6767,7 +6770,7 @@ static void test_panel_graphs(void)
     CHECK(n > 20 && n < 100 && count_of(orange) == n && count_of(green) == 0);
 
     /* Everything, on the scale of two frames: the renderer's 8.6 ms and the GPU's 5
-     * as lines, no frame late, and the spare time under it. */
+     * as lines, no frame late, and the stalls under it. */
     nv2a_vk_panel_set(NV2A_VK_PANEL_FULL);
     for (i = 0; i < 400; i++)
         frame(3, 4, 8, 1.6667, 0, 5);
@@ -6780,9 +6783,22 @@ static void test_panel_graphs(void)
     line_rows(ORANGE, x1 - 250, x1 - 60, y0 + 134, y0 + 204, &top, &low);
     CHECK(low >= top && low - top <= 2);
     CHECK((top + low) / 2 - blue_at >= 4 && (top + low) / 2 - blue_at <= 7);    /* 63 * 3 / 33.33 */
-    CHECK(tallest(yellow, &columns, y0 + 240, y0 + 312) == 0);
-    CHECK(tallest(green, &columns, y0 + 240, y0 + 312) == 0);
+    CHECK(tallest(yellow, &columns, y0 + 259, y0 + 331) == 0);
+    CHECK(tallest(green, &columns, y0 + 259, y0 + 331) == 0);
     CHECK(y1 - y0 > 420 && y1 < GH);
+    n = tallest(ORANGE_BAR, &columns, y1 - 113, y1 - 45);
+    CHECK(n >= 12 && n <= 13 && columns > 300);     /* the wait: 63 * 1.6667 / 8.3333 */
+    for (i = 0; i < 100; i++) {                     /* work is no stall */
+        in_phase(NV2A_PERF_CHECKS, 1);
+        frame(3, 4, 7, 1.6667, 0, 5);
+    }
+    panel_settled();
+    n = tallest(ORANGE_BAR, &columns, y1 - 113, y1 - 45);
+    CHECK(n >= 12 && n <= 13);
+    CHECK(tallest(AQUA_BAR, &columns, y1 - 113, y1 - 45) == 0);
+    for (i = 0; i < 300; i++)
+        frame(3, 4, 8, 1.6667, 0, 5);
+    panel_settled();
 
     /* One frame that made things, and one that copied: a bar each, as high as it was
      * late, both in the colour of loading, and the renderer over the line. */
@@ -6792,8 +6808,10 @@ static void test_panel_graphs(void)
         frame(3, 4, 8, 1.6667, i == 20 ? 4 : 0, 5);
     }
     panel_settled();
-    n = tallest(yellow, &columns, y0 + 240, y0 + 312);
+    n = tallest(yellow, &columns, y0 + 259, y0 + 331);
     CHECK(n >= 29 && n <= 31 && columns == 3);  /* 63 * 16 / 33.33 */
+    n = tallest(green, &columns, y1 - 113, y1 - 45);
+    CHECK(n >= 62 && n <= 64);                  /* the copy, higher than the scale */
     line_rows(BLUE, x1 - 250, x1 - 60, y0 + 134, y0 + 204, &top, &low);
     CHECK(blue_at - top >= 29 && blue_at - top <= 32);  /* 63 * 16 / 33.33, no higher */
 

@@ -977,11 +977,12 @@ start of a frame.
 | In the `[PERF]` line | Is |
 |---|---|
 | work | that thread busy, split into commands, draws, vertices and textures |
+| beside it | memory checks: comparing or hashing guest memory, to see whether the title wrote to a surface, a texture or a depth buffer; uploads: what it wrote put on the card again; submits: handing the GPU its work. Up to 2026-12-29 they were counted in the work |
 | once only | pipelines and textures made: not for every frame to do |
 | waits | for the title to send more, for the held flip, for the GPU, copying back (with the wait for the GPU to have drawn what is copied, not counted again under the GPU), for the title's interrupt to answer a software method |
 | gpu | the card busy, by its own clock, not a part of the above; and how much of it went to the window: scaling, edge smoothing, the panel and the menu |
 
-Work, once only and waits add up to the frame, to the clock's precision: they
+Work, what is beside it, once only and waits add up to the frame, to the clock's precision: they
 are timed, each without what happens inside it. The split of the work is not
 timed, since it changes thousands of times a frame: the code stores where it is
 and a thread looks every half millisecond.
@@ -1020,12 +1021,12 @@ picture.
 | | |
 |---|---|
 | FRAME TIME | a line, the time between pictures handed to the window: level when the pace is even, a peak for a late one, a dip for one too many. |
-| CPU / GPU TIME | the render thread (work, once only, copying back) and the GPU, the window's part too. They work at the same time: the one over the line is what makes the frame late. The numbers are the average of two seconds |
+| CPU / GPU TIME | the render thread (work and what is beside it, once only, copying back) and the GPU, the window's part too. They work at the same time: the one over the line is what makes the frame late. The numbers are the average of two seconds, and below them what the render thread's went to; what is missing from its total is under STALLS. The GPU's clock may be low when it has little to do (phones and tablets): its time then says little of what it could do |
 | LATE FRAMES | a bar for each late frame, as high as it was late, in the colour of [what was to blame](#which-step-made-a-frame-late); how many of each, and the last one in words |
-| SPARE TIME | how long before its vblank a frame was ready. A line that sinks over minutes is a load that grows; one that drops at once, something that got in the way. At the bottom the vblank was missed |
+| STALLS | one side had to stop for the other, or for something made in the middle of a frame: copying back, waiting for the GPU, shader compiles, new textures. Empty is good. It has the frames that were on time all the same, too. A bar a frame, one stall on the other, up to half the target; the numbers are the most in a frame shown |
 
 They share their time, a frame to a pixel (5.6 s at 60 fps): under a peak of the
-first is its cause. The last two are four frames behind, a gap at the right: the
+first is its cause. The late frames are four frames behind, a gap at the right: the
 card's time and the window's come later. A picture sent again or never shown moves the
 first by a pixel against the others.
 

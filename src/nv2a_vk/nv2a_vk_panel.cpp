@@ -7,8 +7,8 @@
 //   CPU / GPU time  the render thread and the GPU, which work at the same time:
 //                   whichever is over the line keeps the frame from being on time
 //   late frames     (nv2a_late.h) how late, in the colour of what was to blame
-//   spare time      how long before its vblank a frame was ready: at the bottom it
-//                   missed it
+//   stalls          one of the two had to stop for the other, or for something made in
+//                   the middle of a frame: empty is good
 #include "nv2a_vk_panel.h"
 #include "nv2a_vk_font.h"
 #include "nv2a_vk_menu.h"
@@ -77,13 +77,15 @@ void set_mode(int mode)
 
 float cpu(const Nv2aPerfFrame &f)
 {
-    return f.phase[NV2A_PERF_WORK] + f.phase[NV2A_PERF_PIPELINES]
+    return f.phase[NV2A_PERF_WORK] + f.phase[NV2A_PERF_CHECKS] + f.phase[NV2A_PERF_UPLOADS]
+         + f.phase[NV2A_PERF_SUBMIT] + f.phase[NV2A_PERF_PIPELINES]
          + f.phase[NV2A_PERF_NEW_TEXTURES] + f.phase[NV2A_PERF_BACK];
 }
 
 double cpu(const Nv2aPerfStats &s)
 {
-    return s.phase[NV2A_PERF_WORK] + s.phase[NV2A_PERF_PIPELINES]
+    return s.phase[NV2A_PERF_WORK] + s.phase[NV2A_PERF_CHECKS] + s.phase[NV2A_PERF_UPLOADS]
+         + s.phase[NV2A_PERF_SUBMIT] + s.phase[NV2A_PERF_PIPELINES]
          + s.phase[NV2A_PERF_NEW_TEXTURES] + s.phase[NV2A_PERF_BACK];
 }
 
@@ -148,6 +150,20 @@ const char *limit()
     if (p[NV2A_PERF_TITLE] > s_now.avg * 0.1)  return "game";
     return "render thread";
 }
+
+struct Stall {
+    const char *name;
+    ImU32 color;
+    int phase;
+};
+
+const Stall kStalls[] = {
+    { "copy back", kGreen, NV2A_PERF_BACK },
+    { "GPU wait", kOrange, NV2A_PERF_GPU },
+    { "shaders", kYellow, NV2A_PERF_PIPELINES },
+    { "new textures", kMagenta, NV2A_PERF_NEW_TEXTURES },
+};
+const int kStallCount = int(sizeof kStalls / sizeof kStalls[0]);
 
 struct Series {
     const char *name;
@@ -239,6 +255,33 @@ struct Panel {
         }
     }
 
+    // Each frame's stalls, one on the other, up to `top` ms high; the most of each in
+    // a frame shown goes into `most`.
+    void stalls(const Nv2aPerfFrame *f, uint32_t n, double top, float y0, float h,
+                Series *most) const
+    {
+        uint32_t wide = uint32_t(w), count = n < wide ? n : wide;
+        float left = std::round(x) + float(wide - count);
+
+        for (uint32_t i = 0; i < count; i++) {
+            float sum = 0.0f, y1 = y0 + h, at = left + float(i);
+
+            for (int k = 0; k < kStallCount; k++) {
+                float ms = f[n - count + i].phase[kStalls[k].phase], y2;
+
+                most[k].ms = ms > most[k].ms ? ms : most[k].ms;
+                sum += ms;
+                y2 = std::round(y0 + h - (sum < top ? sum / float(top) : 1.0f) * h);
+                // Three pixels wide, or its colour could not be told.
+                if (y2 < y1)
+                    dl->AddRectFilled(ImVec2(at - (i ? 1.0f : 0.0f), y2),
+                                      ImVec2(at + (i + 1 < count ? 2.0f : 1.0f), y1),
+                                      kStalls[k].color);
+                y1 = y2;
+            }
+        }
+    }
+
     // Frames that were late, as high as they were late, up to `top` ms; below it how
     // many of each kind there are, and the last one in words.
     void late(double top)
@@ -303,7 +346,7 @@ struct Panel {
 
 void graphs(Panel &p, int mode)
 {
-    static float renderer[NV2A_PERF_KEPT], gpu[NV2A_PERF_KEPT], spare[NV2A_PERF_KEPT];
+    static float renderer[NV2A_PERF_KEPT], gpu[NV2A_PERF_KEPT];
     const Nv2aPerfStats &s = s_now;
     const Nv2aPerfPace at = pace();
     const Nv2aPerfPace &sent = s_sent_now;
@@ -313,7 +356,7 @@ void graphs(Panel &p, int mode)
     const Series slow[2] = { { "render thread", kBlue, cpu(s) }, { "GPU", kOrange, s.gpu } };
     char t[96];
     float y0;
-    uint32_t n;
+    Series most[kStallCount];
 
     snprintf(t, sizeof t, "%.1f fps  %.2f ms", 1000.0 / at.avg, at.avg);
     p.text(p.x, kInk, t);
@@ -351,21 +394,21 @@ void graphs(Panel &p, int mode)
     p.top_ms(top, y0);
     p.y += h + p.em * 0.35f;
     p.key(slow, 2);
+    snprintf(t, sizeof t, "drawing %.1f, memory checks %.1f, submits %.1f, uploads %.1f",
+             s.phase[NV2A_PERF_WORK], s.phase[NV2A_PERF_CHECKS], s.phase[NV2A_PERF_SUBMIT],
+             s.phase[NV2A_PERF_UPLOADS]);
+    p.text(p.x, kDim, t);
+    p.y += p.em * 1.35f;
 
     p.late(top);
 
-    n = s_ln < NV2A_PERF_KEPT - kLateBehind ? s_ln : NV2A_PERF_KEPT - kLateBehind;
-    for (uint32_t i = 0; i < n; i++) {
-        float ready = s_l[s_ln - n + i].spare;
-
-        spare[i] = ready == NV2A_LATE_UNKNOWN ? -1.0f : ready < 0.0f ? 0.0f : ready;
-    }
-    for (uint32_t i = 0; i < kLateBehind; i++)
-        spare[n + i] = -1.0f;
-    y0 = p.ground("SPARE TIME", "ready before the vblank", h);
-    p.curve(spare, n + kLateBehind, kGreen, at.target, y0, h);
-    p.top_ms(at.target, y0);
-    p.y += h + p.em * 0.7f;
+    for (int k = 0; k < kStallCount; k++)
+        most[k] = { kStalls[k].name, kStalls[k].color, 0.0 };
+    y0 = p.ground("STALLS", "most in a frame", h);
+    p.stalls(s_f, s_n, at.target / 2.0, y0, h, most);
+    p.top_ms(at.target / 2.0, y0);
+    p.y += h + p.em * 0.35f;
+    p.key(most, kStallCount);
 }
 
 void panel(float w, int mode)

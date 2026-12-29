@@ -502,7 +502,8 @@ void nv2a_late_beat(void)
     f->gpu = f->window = f->acquire = -1.0f;
     f->step[NV2A_LATE_GAME_RUN] = p.phase[NV2A_PERF_TITLE];
     f->step[NV2A_LATE_GAME_IRQ] = p.phase[NV2A_PERF_TRAP];
-    f->step[NV2A_LATE_RENDER] = p.phase[NV2A_PERF_WORK];
+    f->step[NV2A_LATE_RENDER] = p.phase[NV2A_PERF_WORK] + p.phase[NV2A_PERF_CHECKS]
+                              + p.phase[NV2A_PERF_UPLOADS] + p.phase[NV2A_PERF_SUBMIT];
     f->step[NV2A_LATE_SHADERS] = p.phase[NV2A_PERF_PIPELINES];
     f->step[NV2A_LATE_TEXTURES] = p.phase[NV2A_PERF_NEW_TEXTURES];
     f->step[NV2A_LATE_BACK] = p.phase[NV2A_PERF_BACK];
@@ -729,7 +730,8 @@ static const char *phase_name(int phase, int part)
 {
     static const char *const names[NV2A_PERF_PHASES] = {
         "no work", "waits for the flip", "", "shader compile", "texture load",
-        "waits for the GPU", "GPU readback", "waits for the game's interrupt" };
+        "waits for the GPU", "GPU readback", "waits for the game's interrupt",
+        "memory checks", "uploads", "submits" };
     static const char *const parts[NV2A_PERF_PARTS] = { "commands", "draws", "vertices",
                                                         "textures" };
 
