@@ -543,6 +543,23 @@ static void test_cull(void)
     CHECK(pixel(1, 1) == 0xFFFFFFFFu && pixel(11, 1) == 0xFF000000u);
     CHECK(pixel(21, 1) == 0xFF000000u && pixel(31, 1) == 0xFFFFFFFFu);
     CHECK(pixel(41, 1) == 0xFFFFFFFFu && pixel(51, 1) == 0xFF000000u);
+
+    clear(0xFF000000u);                          /* still so as the offset goes on and off */
+    method(0x0308, 1);
+    method(0x039C, 0x405);
+    method(0x03A0, 0x900);
+    triangle(1, 0);
+    method(0x0338, 1);
+    triangle(0, 10);
+    triangle(1, 20);
+    method(0x0338, 0);
+    triangle(0, 30);
+    triangle(1, 40);
+    method(0x0308, 0);
+    flip();
+    CHECK(pixel(1, 1) == 0xFFFFFFFFu && pixel(11, 1) == 0xFF000000u);
+    CHECK(pixel(21, 1) == 0xFFFFFFFFu && pixel(31, 1) == 0xFF000000u);
+    CHECK(pixel(41, 1) == 0xFFFFFFFFu);
 }
 
 static void test_blend(void)

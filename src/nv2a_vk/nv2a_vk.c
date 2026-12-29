@@ -5587,7 +5587,11 @@ static void dyn_u32(uint32_t bit, uint32_t *slot, uint32_t v)
     case DS_ZTEST:   vkCmdSetDepthTestEnable(g.cmd, v); break;
     case DS_ZWRITE:  vkCmdSetDepthWriteEnable(g.cmd, v); break;
     case DS_ZOP:     vkCmdSetDepthCompareOp(g.cmd, (VkCompareOp)v); break;
-    case DS_BIAS_ON: vkCmdSetDepthBiasEnable(g.cmd, v); break;
+    case DS_BIAS_ON:
+        vkCmdSetDepthBiasEnable(g.cmd, v);
+        if (quirk(QUIRK_CULL_AT_BIND) && (g.dyn.known & DS_CULL))
+            vkCmdSetCullMode(g.cmd, g.dyn.cull);
+        break;
     case DS_STEST:   vkCmdSetStencilTestEnable(g.cmd, v); break;
     case DS_SOP:     vkCmdSetStencilOp(g.cmd, both, (VkStencilOp)(v & 0xFF),
                                        (VkStencilOp)(v >> 8 & 0xFF),

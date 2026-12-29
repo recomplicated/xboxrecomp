@@ -12,8 +12,8 @@
 #define ANY      0u             /* the card's own trait, or not known to be one driver's */
 
 static const struct { uint32_t quirk; const char *name; } s_names[] = {
-    /* The cull mode set before a pipeline is bound is sometimes lost at the bind: faces the
-     * title culls flicker. It is set again after. */
+    /* The cull mode set before a pipeline is bound, or before the depth bias is turned on or
+     * off, is sometimes lost there: faces the title culls flicker. It is set again after. */
     { QUIRK_CULL_AT_BIND, "cull-at-bind" },
     /* A change of the stencil's masks or reference is taken only with its operation, which
      * is set each time, before them. */
