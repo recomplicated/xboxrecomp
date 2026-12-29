@@ -2,6 +2,7 @@
  * Device registers whose accesses fault: the AC'97 reset, the APU and the
  * USB controller.
  */
+#include "guest_writes.h"
 #include "xbox_memory_layout.h"
 #include "platform/host_log.h"
 #include "memory_layout_private.h"
@@ -364,6 +365,8 @@ int xbox_PosixMmioFault(void *ucv, uintptr_t fault)
 #if defined(__aarch64__) || (defined(__x86_64__) && defined(__linux__))
     uint32_t va;
 
+    if (guest_writes_fault(fault))
+        return 1;
     if (!mmio_fault_va(fault, &va))
         return 0;
     /* The APU decodes the direction from the opcode; is_write is advisory. */

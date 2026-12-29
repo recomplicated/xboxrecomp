@@ -303,7 +303,7 @@ typedef struct {
     unsigned checked, check_differ;     /* RECOMP_NV2A_VK_CHECK: passes compared with
                                          * the way through guest memory, and not the same */
     unsigned resolved, spread;  /* from several samples to one, and back */
-    unsigned long long texture_bytes, hashed_bytes;
+    unsigned long long texture_bytes, hashed_bytes, compared_bytes;
     double wait_ms, readback_ms;
     /* Only timed with RECOMP_NV2A_VK_STATS: */
     double texture_ms;

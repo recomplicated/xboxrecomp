@@ -637,13 +637,12 @@ uint32_t xbox_ContiguousBlockSize(uint32_t va)
     return result;
 }
 
-/* The contiguous window's host views, for guest_guard.c: the window, the
+/* The contiguous window's host views, for guest_guard.c and guest_writes.c: the window, the
  * tiled aperture over it and its size, and a view at no guest address made
  * here. 0 when the window is not a section view at its own address. */
 int xbox_ContiguousViews(void **window, void **tiled, size_t *tiled_bytes,
                          void **spare, size_t *bytes)
 {
-#if defined(_WIN32)
     if (!g_contig_mapping
             || g_contig_memory != (void *)(uintptr_t)(XBOX_CONTIG_BASE + g_memory_offset))
         return 0;
@@ -658,10 +657,6 @@ int xbox_ContiguousViews(void **window, void **tiled, size_t *tiled_bytes,
     }
     *bytes = XBOX_CONTIG_SIZE;
     return 1;
-#else
-    (void)window; (void)tiled; (void)tiled_bytes; (void)spare; (void)bytes;
-    return 0;
-#endif
 }
 
 /* Bytes in use right now. */

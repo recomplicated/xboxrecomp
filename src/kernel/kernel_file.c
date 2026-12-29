@@ -18,6 +18,7 @@
 #include "kernel.h"
 #include "guest_guard.h"
 #include "platform/host_log.h"
+#include "xbox_memory_layout.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -589,6 +590,57 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     return STATUS_SUCCESS;
 }
 
+#define COPIED 0x10000u
+
+static BOOL read_at(HANDLE h, void *to, DWORD bytes, const LARGE_INTEGER *at, DWORD done,
+                    DWORD *n)
+{
+    OVERLAPPED ov;
+    ULARGE_INTEGER from;
+
+    *n = 0;
+    if (!at)
+        return ReadFile(h, to, bytes, n, NULL);
+    from.QuadPart = (ULONGLONG)at->QuadPart + done;
+    memset(&ov, 0, sizeof(ov));
+    ov.Offset = from.LowPart;
+    ov.OffsetHigh = from.HighPart;
+    return ReadFile(h, to, bytes, n, &ov);
+}
+
+/* ReadFile(), into guest memory a renderer may be guarding meanwhile (guest_writes.h):
+ * at a guarded page Windows refuses the whole call and Wine ends it short. The rest
+ * is copied there then, as a write of our own is let through. `at`: where in the file,
+ * or NULL for its position. */
+static BOOL read_to_guest(HANDLE h, uint8_t *to, DWORD bytes, const LARGE_INTEGER *at,
+                          DWORD *bytes_read)
+{
+    uintptr_t va = (uintptr_t)to - (uintptr_t)xbox_GetMemoryOffset();
+    DWORD done, n;
+    uint8_t *own;
+    BOOL ok;
+
+    guest_guard_access(to, bytes, 1);
+    ok = read_at(h, to, bytes, at, 0, &done);
+    *bytes_read = done;
+    if (ok ? !done || done == bytes
+           : GetLastError() != ERROR_NOACCESS && GetLastError() != ERROR_INVALID_USER_BUFFER)
+        return ok;
+    if (va - XBOX_CONTIG_BASE >= XBOX_CONTIG_SIZE && va - XBOX_TILED_BASE >= XBOX_TILED_SIZE)
+        return ok;
+    if (!(own = (uint8_t *)malloc(COPIED)))
+        return ok;
+    for (; done < bytes; done += n) {
+        ok = read_at(h, own, bytes - done < COPIED ? bytes - done : COPIED, at, done, &n);
+        if (!ok || !n)
+            break;
+        memcpy(to + done, own, n);
+    }
+    free(own);
+    *bytes_read = done;
+    return ok || done;
+}
+
 NTSTATUS __stdcall xbox_NtReadFile(
     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID Buffer, ULONG Length,
@@ -596,7 +648,6 @@ NTSTATUS __stdcall xbox_NtReadFile(
 {
     DWORD bytes_read = 0;
     BOOL result;
-    OVERLAPPED ov;
     int64_t patch_at = 0;
     int patch_file;
     (void)ApcRoutine; (void)ApcContext;
@@ -605,16 +656,10 @@ NTSTATUS __stdcall xbox_NtReadFile(
         return STATUS_INVALID_PARAMETER;
 
     overwrite_settle(FileHandle);
-    guest_guard_access(Buffer, Length, 1);
     patch_file = xbox_file_patch_find(FileHandle, ByteOffset, &patch_at);
-    if (ByteOffset && ByteOffset->QuadPart >= 0) {
-        memset(&ov, 0, sizeof(ov));
-        ov.Offset = ByteOffset->LowPart;
-        ov.OffsetHigh = ByteOffset->HighPart;
-        result = ReadFile(FileHandle, Buffer, Length, &bytes_read, &ov);
-    } else {
-        result = ReadFile(FileHandle, Buffer, Length, &bytes_read, NULL);
-    }
+    result = read_to_guest(FileHandle, (uint8_t *)Buffer, Length,
+                           ByteOffset && ByteOffset->QuadPart >= 0 ? ByteOffset : NULL,
+                           &bytes_read);
 
     if (result || GetLastError() == ERROR_HANDLE_EOF) {
         if (patch_file >= 0 && bytes_read)
@@ -1571,6 +1616,30 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     return STATUS_SUCCESS;
 }
 
+/* read(), into guest memory a renderer may be guarding meanwhile (guest_writes.h):
+ * the call then ends short, or with EFAULT, at the first guarded page. */
+static ssize_t read_to_guest(int fd, uint8_t *to, size_t bytes)
+{
+    size_t done = 0;
+    int refused = 0;
+
+    while (done < bytes) {
+        ssize_t n;
+
+        guest_guard_access(to + done, bytes - done, 1);
+        n = read(fd, to + done, bytes - done);
+        if (n > 0) {
+            done += (size_t)n;
+            refused = 0;
+        } else if (n == 0) {
+            break;
+        } else if (errno != EFAULT || ++refused > 100) {
+            return done ? (ssize_t)done : -1;
+        }
+    }
+    return (ssize_t)done;
+}
+
 NTSTATUS __stdcall xbox_NtReadFile(
     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID Buffer, ULONG Length,
@@ -1592,7 +1661,7 @@ NTSTATUS __stdcall xbox_NtReadFile(
     if (ByteOffset && ByteOffset->QuadPart >= 0)
         lseek(fd, (off_t)ByteOffset->QuadPart, SEEK_SET);
 
-    ssize_t n = read(fd, Buffer, Length);
+    ssize_t n = read_to_guest(fd, (uint8_t *)Buffer, Length);
     if (n > 0 && patch_file >= 0)
         xbox_file_patch_apply(patch_file, patch_at, Buffer, (size_t)n);
     if (n < 0) {

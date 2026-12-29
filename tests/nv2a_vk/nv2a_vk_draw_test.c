@@ -8672,6 +8672,8 @@ int main(int argc, char **argv)
         return prepare_main();
     if (argc > 1)
         s_only = argv[1];
+    if (!getenv("RECOMP_NV2A_VK_WRITTEN"))          /* nv2a-vk-written.* have it */
+        _putenv_s("RECOMP_NV2A_VK_WRITTEN", "0");
     {
         /* Every test runs with the submit switches off (0), answering each
          * report when the walk catches up, as the tests were written; the

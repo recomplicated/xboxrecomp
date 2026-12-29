@@ -39,6 +39,7 @@ set(KERNEL_SOURCES
     nv2a_pb_walk.c
     vblank_rate.c
     guest_guard.c
+    guest_writes.c
     nv2a_capture.c
     ${NV2A_EXEC_SOURCES}
 )

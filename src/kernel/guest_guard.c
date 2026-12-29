@@ -1,5 +1,6 @@
 /* Page protection over the contiguous window (guest_guard.h). */
 #include "guest_guard.h"
+#include "guest_writes.h"
 #include "../platform/host_log.h"
 
 #if defined(_WIN32)
@@ -285,6 +286,8 @@ void guest_guard_access(const void *p, size_t bytes, int write)
     size_t off, size;
     GuestTouch t;
 
+    if (write)
+        guest_writes_access(p, bytes);
     if (!s_spare || !bytes)
         return;
     if (at - (uintptr_t)s_window < XBOX_CONTIG_SIZE) {
@@ -328,7 +331,8 @@ void guest_guard_name(uintptr_t code, char *out, size_t bytes)
 }
 void guest_guard_access(const void *p, size_t bytes, int write)
 {
-    (void)p; (void)bytes; (void)write;
+    if (write)
+        guest_writes_access(p, bytes);
 }
 
 #endif

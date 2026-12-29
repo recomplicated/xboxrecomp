@@ -45,7 +45,7 @@ if(XBOXRECOMP_NV2A_VK)
     add_test(NAME nv2a-vk-quirks COMMAND nv2a-vk-quirks-test)
 
     add_executable(nv2a-vk-draw-test nv2a_vk_draw_test.c ${NV2A_EXEC_SOURCES}
-        ${K}/guest_guard.c ${K}/nv2a_capture.c ${K}/../platform/recomp_exit_hook.c
+        ${K}/guest_guard.c ${K}/guest_writes.c ${K}/nv2a_capture.c ${K}/../platform/recomp_exit_hook.c
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/texture_upscale/set.c)      # makes files to read
     nv2a_vk_add_to(nv2a-vk-draw-test)
     target_include_directories(nv2a-vk-draw-test PRIVATE ${K} ${K}/..)
@@ -115,6 +115,16 @@ if(XBOXRECOMP_NV2A_VK)
         set_tests_properties(nv2a-vk-tiles.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
             ENVIRONMENT
             "RECOMP_NV2A_VK_TILES=1;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/tiles.${t}.cache")
+    endforeach()
+    # The title's writes noted by page instead of found by comparing, as on Android.
+    foreach(t test_blits test_blit_on_card test_blit_through_memory test_title_over_depth
+              test_cpu_writes test_drawn test_late test_touch test_texture test_formats test_sizes
+              test_many test_clear test_part_clear test_depth_textures test_upscaled_drawn
+              test_upscaled_linear test_scale test_refused)
+        add_test(NAME nv2a-vk-written.${t} COMMAND nv2a-vk-draw-test ${t})
+        set_tests_properties(nv2a-vk-written.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
+            FAIL_REGULAR_EXPRESSION "cannot be noted" ENVIRONMENT
+            "RECOMP_NV2A_VK_WRITTEN=1;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/written.${t}.cache")
     endforeach()
     # The code for every card's quirks at once, on this one. The tests ask TILES what to expect.
     foreach(t test_alpha test_stencil test_depth test_clear test_many test_part_clear test_two_sided

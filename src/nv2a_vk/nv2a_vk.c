@@ -29,6 +29,7 @@
 #endif
 
 #include "nv2a_backend_services.h"
+#include "guest_writes.h"
 #include "nv2a_vk.h"
 #include "nv2a_vk_api.h"
 #include "nv2a_vk_pipeline_cache.h"
@@ -80,6 +81,7 @@ typedef struct Surface {
     int      seen;              /* guest memory cannot have changed since it was
                                  * compared: the guard would have said so */
     uint8_t *shadow;            /* guest memory at the last copy either way */
+    uint32_t same;              /* it was that, guest_writes_mark() then; or 0 */
     Image    img;
     VkImageLayout layout;
     Image    flat;              /* scaled: its pixels as the title has them, on
@@ -101,6 +103,9 @@ typedef struct Surface {
     uint64_t deep;              /* the last in which a pass begun without depths needed them */
 } Surface;
 
+/* A hash of guest memory, good until the title writes there. */
+typedef struct { uint32_t va, bytes, mark; uint64_t hash; } Look;
+
 typedef struct {
     int      used;
     uint32_t va, w, h;
@@ -110,6 +115,7 @@ typedef struct {
     uint64_t drawn, drawn_frame;        /* g.drawn and g.frame at the last of them */
     uint64_t copied_over;       /* g.drawn when a 2D copy wrote its memory */
     uint64_t memory, memory_frame;      /* hash of its guest memory, and g.frame + 1 */
+    Look     look;
     uint32_t samples;           /* of img's pixels */
     int      alone;             /* never drawn into with a colour surface */
     int      title_aa;          /* only with surfaces the title anti-aliases itself */
@@ -127,6 +133,7 @@ typedef struct {
 typedef struct {
     uint32_t serial, version, x, y, known;
     uint64_t hash;
+    Look     look;
     uint64_t from;              /* placed (texture_place): of the owners, or 0 */
 } Part;
 
@@ -142,6 +149,7 @@ typedef struct Texture {
     Nv2aVkTexInfo info;
     uint64_t hash, frame;       /* of the contents, and when last compared */
     LONG     written;           /* s_textures_written then */
+    Look     look, palette_look;
     uint64_t last_use;
     Image    img;
     uint32_t kind, slot;
@@ -1185,33 +1193,85 @@ static uint64_t zeta_bytes(const Zeta *z)
     return (uint64_t)(z->pitch ? z->pitch : z->w * z->format.bytes) * z->h;
 }
 
-/* Of guest memory, to see later whether the title wrote to it. */
-static uint64_t memory_hash(uint32_t va, uint32_t bytes)
-{
-    int phase = nv2a_perf_phase_of_work(NV2A_PERF_CHECKS);
-    uint64_t h = nv2a_vk_hash(guest(va), bytes);
+/* ---- what the title wrote (RECOMP_NV2A_VK_WRITTEN) ---------------------- */
 
+/* Memory is compared and hashed to see whether the title wrote to it. With the
+ * writes noted by page (guest_writes.h), only what was written to since is. */
+enum { WRITTEN_OFF, WRITTEN_ON, WRITTEN_CHECK };        /* CHECK: looks all the same */
+static int s_written = WRITTEN_ON;
+
+/* Not with the unguarded view (TOUCH, once): what is written through it is not noted. */
+static void written_settle(void)
+{
+    if (g.copyback == NV2A_VK_COPYBACK_TOUCH || g.window)
+        guest_writes_stop();
+    else if (s_written && !guest_writes_start())
+        xbox_HostLog("[NV2A-VK] writes to guest memory cannot be noted here: all of it is"
+                     " compared\n");
+}
+
+static int not_written(uint32_t va, uint32_t bytes, uint32_t mark)
+{
+    return mark && !guest_writes_since(va, bytes, mark);
+}
+
+static void written_missed(uint32_t va, uint32_t bytes, uint32_t mark)
+{
+    static unsigned said;
+
+    if (not_written(va, bytes, mark) && said++ < 32)    /* not one just now */
+        xbox_HostLog("[NV2A-VK] WRITTEN: a write to 0x%08X + 0x%X was not noted\n", va, bytes);
+}
+
+/* Of guest memory, to see later whether the title wrote to it. */
+static uint64_t memory_hash(Look *l, uint32_t va, uint32_t bytes)
+{
+    int known = l->va == va && l->bytes == bytes && not_written(va, bytes, l->mark), phase;
+    uint32_t mark;
+    uint64_t h;
+
+    if (known && s_written != WRITTEN_CHECK)
+        return l->hash;
+    phase = nv2a_perf_phase_of_work(NV2A_PERF_CHECKS);
+    mark = guest_writes_mark(va, bytes);
+    h = nv2a_vk_hash(guest(va), bytes);
+    s_stats.hashed_bytes += bytes;
+    if (known && h != l->hash)
+        written_missed(va, bytes, l->mark);
+    l->va = va;
+    l->bytes = bytes;
+    l->mark = mark;
+    l->hash = h;
     nv2a_perf_phase(phase);
     return h;
 }
 
 /* Whether a surface's guest memory is as it was at the last copy either way. */
-static int memory_same(const Surface *s)
+static int memory_same(Surface *s)
 {
-    int phase = nv2a_perf_phase_of_work(NV2A_PERF_CHECKS);
-    int same = memcmp(guest(s->va), s->shadow, s->bytes) == 0;
+    int known = not_written(s->va, s->bytes, s->same), phase, same;
+    uint32_t mark;
 
+    if (known && s_written != WRITTEN_CHECK)
+        return 1;
+    phase = nv2a_perf_phase_of_work(NV2A_PERF_CHECKS);
+    mark = guest_writes_mark(s->va, s->bytes);
+    same = memcmp(guest(s->va), s->shadow, s->bytes) == 0;
+    s_stats.compared_bytes += s->bytes;
+    if (known && !same)
+        written_missed(s->va, s->bytes, s->same);
+    s->same = same ? mark : 0;
     nv2a_perf_phase(phase);
     return same;
 }
 
 /* A hash of the guest memory under a depth buffer, 0 if it has none. Depths
  * never go to guest memory, so a change there is the title's own. */
-static uint64_t zeta_memory(const Zeta *z)
+static uint64_t zeta_memory(Zeta *z)
 {
     uint64_t bytes = zeta_bytes(z);
 
-    return guest_span_ok(z->va, bytes) ? memory_hash(z->va, (uint32_t)bytes) | 1 : 0;
+    return guest_span_ok(z->va, bytes) ? memory_hash(&z->look, z->va, (uint32_t)bytes) | 1 : 0;
 }
 
 /* And that may be written: not the title's image, nor a stack. */
@@ -2455,6 +2515,7 @@ static int rearrange(Surface *to, Surface *from)
     if (!place_pass(&t, from))
         return 0;
     memcpy(to->shadow, from->shadow, to->bytes);
+    to->same = 0;
     to->valid = 1;
     to->dirty = 0;
     to->seen = to->guard != GUEST_OPEN && from->seen;
@@ -2497,6 +2558,8 @@ static void title_owns(uint32_t va, uint64_t bytes, const Surface *except)
             continue;
         from = va > s->va ? va : s->va;
         to = va + bytes < (uint64_t)s->va + s->bytes ? va + bytes : (uint64_t)s->va + s->bytes;
+        if (not_written((uint32_t)from, (uint32_t)(to - from), s->same))
+            continue;
         if (memcmp(guest((uint32_t)from), s->shadow + (from - s->va), (size_t)(to - from)) != 0)
             s->dirty = s->valid = 0;
     }
@@ -3496,13 +3559,12 @@ static void larger_step(void)
     }
 }
 
-static uint64_t texture_hash(const Texture *t)
+static uint64_t texture_hash(Texture *t)
 {
-    uint64_t h = memory_hash(t->offset, t->info.guest_bytes);
+    uint64_t h = memory_hash(&t->look, t->offset, t->info.guest_bytes);
 
-    s_stats.hashed_bytes += t->info.guest_bytes;
     if (t->palette)
-        h ^= memory_hash(t->palette, 1024) * 3;
+        h ^= memory_hash(&t->palette_look, t->palette, 1024) * 3;
     return h;
 }
 
@@ -4017,8 +4079,7 @@ static int part_update(const PlaceAsk *a, Texture *t, uint32_t face, uint32_t le
     from = owners_hash(list, count);
     if (a->kind == PLACE_AS_IS
         && (look || part->serial || part->from != from || !part->known)) {
-        hash = memory_hash(l.va, l.bytes);
-        s_stats.hashed_bytes += l.bytes;
+        hash = memory_hash(&part->look, l.va, l.bytes);
         if (part->known && !part->serial && part->from == from && part->hash == hash)
             return UPDATE_SAME;
         if (!part_from_memory(t, a->n, &l))
@@ -6887,6 +6948,17 @@ static void report(void)
                  (s_stats.frame_wait_ms - was.frame_wait_ms) / n,
                  (s_stats.readback_ms - was.readback_ms) / n, (s_stats.gpu_ms - was.gpu_ms) / n);
     {
+        static long faults;
+        long now = g_guest_writes_faults;
+
+        xbox_HostLog("[NV2A-VK] looked for the title's writes, a frame: %.0f KB hashed, %.0f KB"
+                     " compared, %.1f pages written to first\n",
+                     (double)(s_stats.hashed_bytes - was.hashed_bytes) / n / 1024.0,
+                     (double)(s_stats.compared_bytes - was.compared_bytes) / n / 1024.0,
+                     (now - faults) / n);
+        faults = now;
+    }
+    {
         static const char *const names[NV2A_VK_SLOW_KINDS] = { "lock", "submit", "wait", "pipeline" };
         int k;
 
@@ -7192,6 +7264,7 @@ static void present(const Nv2aPresent *p)
     present_picture(p);
     g.surf = NULL;                      /* look at guest memory again */
     g.frame++;
+    guest_writes_frame();
     textures_trim();
     scale = scale_wanted();
     if (s_ahead) {
@@ -7276,6 +7349,7 @@ static void mode_settle(void)
         }
     }
     g.mode = g.copyback;
+    written_settle();
     for (i = 0; i < MAX_SURFACES; i++)
         if (g.mode != NV2A_VK_COPYBACK_TOUCH)
             surface_guard(&s_surfaces[i], GUEST_OPEN);
@@ -8405,6 +8479,10 @@ static const char *start(void)
         xbox_HostLog("[NV2A-VK] no copy-back mode %s: always, touch or never\n", e);
     else if (nv2a_capture_on())
         nv2a_vk_capture_copyback(1);
+    e = getenv("RECOMP_NV2A_VK_WRITTEN");
+    if (e && *e)
+        s_written = strcmp(e, "check") == 0 ? WRITTEN_CHECK : strcmp(e, "0") != 0;
+    written_settle();
     xbox_HostLog("[NV2A-VK] drawing on %s\n", g.props.deviceName);
     return NULL;
 }

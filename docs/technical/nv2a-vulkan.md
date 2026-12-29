@@ -1348,6 +1348,62 @@ texture may lie on any, and `texture_for` skips those three calls when it lies
 on none. Burnout Revenge's split screen on an RX 480 and an i7-4790: textures
 2.05 -> 1.45 ms a frame. The walk of the depth buffers stays.
 
+### Done since: 1 and 5, by noting the title's writes
+
+`src/kernel/guest_writes.[ch]` makes the pages of what was compared or hashed
+read-only, in both views of the contiguous window. The first write to one faults;
+the handler notes it, opens the page and the write goes on, waiting for nobody.
+`memory_hash` and `memory_same` look again only at what a page of was written to
+since. A page written to again and again stays open, and so is looked at each
+time, for some 64 frames (`HOT`, `COOL`).
+
+- `RECOMP_NV2A_VK_WRITTEN`: `1` on, `0` off, `check` looks all the same and says
+  `WRITTEN: a write to ... was not noted` for a change without a fault. On by
+  default.
+- Copy-back `never` and `always`. `touch` protects the same pages itself.
+- The renderer's own writes to guest memory go through the watched view and are
+  noted like the title's. A system call that writes to guest memory needs
+  `guest_guard_access` before it, as for `touch`. The pages can be made read-only
+  again before the call is done: `xbox_NtReadFile` then reads the rest into a
+  buffer of its own and copies it (`tests/kernel_guest_writes`).
+- Off Windows the title's SIGSEGV handler has to call `xbox_PosixMmioFault`.
+- Memory outside the contiguous window is hashed as before, and so is all of it
+  where the system's pages are not 4 KB.
+
+`tests/nv2a_vk` runs what the CPU writes and the random operations with it too
+(`nv2a-vk-written.*`).
+
+The memory checks of a frame, off and on, ms; recorded routes, one run each, copy-back
+`never`:
+
+| | Off | On |
+|---|---|---|
+| Windows, RTX 3080, ten titles | 0.29 to 1.02 | 0.00 to 0.38 |
+| Proton, i7-4790 and RX 480, the same ten | 0.71 to 2.50 | 0.00 to 0.89 |
+
+With `check` no write was missed in them. Open: one title, whose own threads wait for
+each other in loops, missed 6 to 9 vblanks a run with this and the thread of
+`nv2a-vulkan-thread.md` on, 5 to 7 with both off (five runs each); why is not known.
+
+On a Galaxy Tab S9 FE+ (Mali-G68), 43 seconds of the same race at scale 1:
+
+| | on, four runs | off, two runs |
+|---|---|---|
+| Memory checks, ms a frame | 0.62 to 0.64 | 2.91, 2.92 |
+| Render thread, ms a frame | 11.2 to 11.9 | 13.7, 14.1 |
+| Frames per second | 56.9 to 59.4 | 54.6, 56.4 |
+
+Part of the gain goes back into the work, which then finds less of the memory in
+the caches (a guess: not measured). Two runs of each, the mean:
+
+| | Checks, on / off | Render thread, on / off |
+|---|---|---|
+| another title, same tablet | 0.78 / 2.08 | 9.2 / 10.0 |
+| the first title, Adreno 740 | 0.40 / 1.78 | 10.0 / 10.6 |
+
+7 to 10 pages a frame were written to first in the race, 40 to 77 in other
+scenes. `check` found no write that was not noted in the whole demo loop.
+
 ## Deferred
 
 Title-side hooks that depend on Direct3D calls (widescreen for a title that has
