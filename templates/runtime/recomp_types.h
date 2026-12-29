@@ -193,8 +193,84 @@ extern uint32_t g_xbox_code_hi;
 #  define RECOMP_TLS _Thread_local
 #endif
 
+#ifndef RECOMP_MMX_DEFINED
+#define RECOMP_MMX_DEFINED
+typedef union RecompMmx {
+    int8_t   b[8];
+    uint8_t  ub[8];
+    int16_t  w[4];
+    uint16_t uw[4];
+    int32_t  d[2];
+    uint32_t ud[2];
+    uint64_t q;
+} RecompMmx;
+#endif
+
+#ifndef RECOMP_XMM_DEFINED
+#define RECOMP_XMM_DEFINED
+typedef union RecompXmm {
+    float    f[4];
+    double   d[2];
+    uint32_t u[4];
+    int32_t  i[4];
+    uint64_t q[2];
+} RecompXmm;
+#endif
+
+/* Android: every thread-local variable a function touches costs a call to find
+ * it, so the registers are one variable there. The same in xbox_memory_layout.h. */
+#if defined(__ANDROID__) && !defined(RECOMP_REGS_IN_ONE)
+#define RECOMP_REGS_IN_ONE
+typedef struct RecompRegs {
+    uint32_t r_eax, r_ecx, r_edx, r_esp, r_ebx, r_esi, r_edi, r_ebp;
+    uint32_t r_seh_ebp, r_fs_base, r_eflags, r_mxcsr;
+    int      r_df, r_fp_top, r_fp_cmp;
+    uint16_t r_fp_control_word, r_fp_cc;
+    double   r_fp_stack[8];
+    RecompXmm r_xmm0, r_xmm1, r_xmm2, r_xmm3, r_xmm4, r_xmm5, r_xmm6, r_xmm7;
+    RecompMmx r_mm0, r_mm1, r_mm2, r_mm3, r_mm4, r_mm5, r_mm6, r_mm7;
+} RecompRegs;
+extern RECOMP_TLS RecompRegs g_recomp_regs;
+#define g_eax             g_recomp_regs.r_eax
+#define g_ecx             g_recomp_regs.r_ecx
+#define g_edx             g_recomp_regs.r_edx
+#define g_esp             g_recomp_regs.r_esp
+#define g_ebx             g_recomp_regs.r_ebx
+#define g_esi             g_recomp_regs.r_esi
+#define g_edi             g_recomp_regs.r_edi
+#define g_ebp             g_recomp_regs.r_ebp
+#define g_seh_ebp         g_recomp_regs.r_seh_ebp
+#define g_fs_base         g_recomp_regs.r_fs_base
+#define g_eflags          g_recomp_regs.r_eflags
+#define g_mxcsr           g_recomp_regs.r_mxcsr
+#define g_df              g_recomp_regs.r_df
+#define g_fp_top          g_recomp_regs.r_fp_top
+#define g_fp_cmp          g_recomp_regs.r_fp_cmp
+#define g_fp_control_word g_recomp_regs.r_fp_control_word
+#define g_fp_cc           g_recomp_regs.r_fp_cc
+#define g_fp_stack        g_recomp_regs.r_fp_stack
+#define g_xmm0            g_recomp_regs.r_xmm0
+#define g_xmm1            g_recomp_regs.r_xmm1
+#define g_xmm2            g_recomp_regs.r_xmm2
+#define g_xmm3            g_recomp_regs.r_xmm3
+#define g_xmm4            g_recomp_regs.r_xmm4
+#define g_xmm5            g_recomp_regs.r_xmm5
+#define g_xmm6            g_recomp_regs.r_xmm6
+#define g_xmm7            g_recomp_regs.r_xmm7
+#define g_mm0             g_recomp_regs.r_mm0
+#define g_mm1             g_recomp_regs.r_mm1
+#define g_mm2             g_recomp_regs.r_mm2
+#define g_mm3             g_recomp_regs.r_mm3
+#define g_mm4             g_recomp_regs.r_mm4
+#define g_mm5             g_recomp_regs.r_mm5
+#define g_mm6             g_recomp_regs.r_mm6
+#define g_mm7             g_recomp_regs.r_mm7
+#endif
+
+#ifndef RECOMP_REGS_IN_ONE
 extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp;
 extern RECOMP_TLS uint32_t g_ebx, g_esi, g_edi;
+#endif
 
 /* Chunks of a function split by --split-functions: inlining them back into
  * their dispatcher would rebuild the huge function the split avoids. */
@@ -208,8 +284,10 @@ extern RECOMP_TLS uint32_t g_ebx, g_esi, g_edi;
 
 /* x87 stack. Per-thread for the same reason the integer registers are:
  * arguments are passed in st(0)/st(1) across call boundaries. */
+#ifndef RECOMP_REGS_IN_ONE
 extern RECOMP_TLS double g_fp_stack[8];
 extern RECOMP_TLS int g_fp_top;
+#endif
 
 /**
  * SEH frame pointer bridge.
@@ -227,10 +305,14 @@ extern RECOMP_TLS int g_fp_top;
  * Per-thread, because a TIB is. fs:[0] is the SEH chain head and fs:[4]
  * reaches the CRT's per-thread data, so a single shared base makes every
  * guest thread the same thread as far as the CRT is concerned. */
+#ifndef RECOMP_REGS_IN_ONE
 extern RECOMP_TLS uint32_t g_fs_base;
+#endif
 #define XBOX_FS_BASE g_fs_base
 
+#ifndef RECOMP_REGS_IN_ONE
 extern RECOMP_TLS uint32_t g_seh_ebp;
+#endif
 
 /* ---- non-local jumps (setjmp / longjmp) --------------------------------
  *
@@ -296,7 +378,9 @@ jmp_buf *recomp_cxx_eh_arm(uint32_t node_va);
 jmp_buf *recomp_cxx_eh_find(uint32_t node_va);
 void recomp_cxx_eh_lost(uint32_t func_va, uint32_t resume_va);
 extern RECOMP_TLS uint32_t g_cxx_eh_resume;
+#ifndef RECOMP_REGS_IN_ONE
 extern RECOMP_TLS uint32_t g_ebp;
+#endif
 
 /* EFLAGS.DF, and the signed step the string instructions take because of it.
  *
@@ -310,8 +394,10 @@ extern RECOMP_TLS uint32_t g_ebp;
  * be found by name, and the dashboard rebooted rather than showing a UI.
  * memmove's overlapping case is the same instruction and the same bug.
  */
+#ifndef RECOMP_REGS_IN_ONE
 extern RECOMP_TLS int g_df;
 extern RECOMP_TLS uint32_t g_eflags; /* EFLAGS image: pushfd, popfd, calls */
+#endif
 #define RECOMP_DF_STEP(n) (g_df ? -(int32_t)(n) : (int32_t)(n))
 
 /* EFLAGS as pushfd and popfd see it.
@@ -359,16 +445,20 @@ void xbox_Cpuid(uint32_t leaf, uint32_t subleaf, uint32_t out[4]);
    above is: one guest routine can lift to several C functions, so a compare
    and the FNSTSW that reads it can land in different bodies, and the control
    word has to survive a call. (g_fp_stack/g_fp_top are declared above.) */
+#ifndef RECOMP_REGS_IN_ONE
 extern RECOMP_TLS uint16_t g_fp_control_word;
 extern RECOMP_TLS int g_fp_cmp;
 extern RECOMP_TLS uint16_t g_fp_cc;
+#endif
 /* SSE control and status (MXCSR), reset value 0x1F80: every exception
  * masked, rounding to nearest. Like the x87 control word it is guest state
  * that STMXCSR stores and LDMXCSR loads (recomp_ldmxcsr). The rounding-control
  * bits (13-14) steer CVTSS2SI/CVTSD2SI. The exception flags (bits 0-5) are
  * not modelled and read as clear, as the x87 status word's exception byte
  * is not. */
+#ifndef RECOMP_REGS_IN_ONE
 extern RECOMP_TLS uint32_t g_mxcsr;
+#endif
 /* LDMXCSR and FXRSTOR. Flush-to-zero (bit 15) also goes to the host thread's
  * MXCSR, since the lifted SSE ops run on the host's: titles set it, and a
  * result below the normal range must be 0 as on the console. Rounding
@@ -903,8 +993,10 @@ typedef union RecompXmm {
 } RecompXmm;
 #endif
 
+#ifndef RECOMP_REGS_IN_ONE
 extern RECOMP_TLS RecompXmm g_xmm0, g_xmm1, g_xmm2, g_xmm3;
 extern RECOMP_TLS RecompXmm g_xmm4, g_xmm5, g_xmm6, g_xmm7;
+#endif
 
 /* XMMn by number, for the state images below. */
 static inline RecompXmm *recomp_xmm_reg(unsigned n) {
@@ -1852,8 +1944,10 @@ typedef union RecompMmx {
 } RecompMmx;
 #endif
 
+#ifndef RECOMP_REGS_IN_ONE
 extern RECOMP_TLS RecompMmx g_mm0, g_mm1, g_mm2, g_mm3;
 extern RECOMP_TLS RecompMmx g_mm4, g_mm5, g_mm6, g_mm7;
+#endif
 
 static inline RecompMmx MMX_ZERO(void) { RecompMmx r; r.q = 0; return r; }
 

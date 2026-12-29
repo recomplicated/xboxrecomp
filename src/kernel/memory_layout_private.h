@@ -26,8 +26,10 @@ extern uint32_t g_image_bytes, g_image_preload_bytes;
 extern uint32_t g_tls_template_va, g_tls_total, g_tls_thread_size;
 
 /* The guest's registers (recomp_types.h), and the last indirect calls. */
+#ifndef RECOMP_REGS_IN_ONE
 extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_ebx, g_esi, g_edi, g_esp, g_ebp;
 extern RECOMP_TLS uint32_t g_seh_ebp;
+#endif
 extern volatile uint32_t g_icall_trace[16];
 extern volatile uint32_t g_icall_trace_idx;
 extern volatile uint64_t g_icall_count;

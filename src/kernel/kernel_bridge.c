@@ -60,10 +60,14 @@
  * xbox_memory_layout.h and must match the definitions there -- a plain extern
  * here binds to the TLS template rather than the calling thread's copy, which
  * reads as every register being zero. */
+#ifndef RECOMP_REGS_IN_ONE
 extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp;
 extern RECOMP_TLS uint32_t g_ebx, g_esi, g_edi;
+#endif
 extern uint32_t g_xbox_code_lo, g_xbox_code_hi;
+#ifndef RECOMP_REGS_IN_ONE
 extern RECOMP_TLS uint32_t g_seh_ebp;
+#endif
 extern ptrdiff_t g_xbox_mem_offset;
 
 /* Dispatch table lookup (for function pointer args) */
@@ -5447,7 +5451,9 @@ static void bridge_ObReferenceObjectByHandle(void)
  * jumps to the continuation. Non-C++ frames are skipped; an uncaught
  * throw is logged and returns. */
 #include <setjmp.h>
+#ifndef RECOMP_REGS_IN_ONE
 extern RECOMP_TLS uint32_t g_ebp;
+#endif
 jmp_buf *recomp_cxx_eh_find(uint32_t node_va);
 extern RECOMP_TLS uint32_t g_cxx_eh_resume;
 
