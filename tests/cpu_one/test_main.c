@@ -20,6 +20,8 @@
  *    the CPU;
  *  - a thread woken above the owner through the runtime's signal runs before
  *    the signalling call returns; one woken below does not;
+ *  - a leave that ends a nested enter of a lock does not wait for the lock's
+ *    waiter; the leave that frees it does;
  *  - a thread's end lets a waiter above the owner run before it, one level
  *    with it after;
  *  - a spinning thread stops when it is suspended, by the owner or by a
@@ -412,6 +414,58 @@ static void case_wake(void)
     }
 }
 
+/* ── A lock entered twice ───────────────────────── */
+
+static RTL_CRITICAL_SECTION l_lock;
+static volatile LONG l_got;
+
+static void call_lock(int enter)
+{
+    int held = xbox_GuestCpuRelease(XBOX_GUEST_CPU_KERNEL, ORD_PLAIN);
+
+    if (enter)
+        xbox_RtlEnterCriticalSection((PRTL_CRITICAL_SECTION)&l_lock);
+    else
+        xbox_RtlLeaveCriticalSection((PRTL_CRITICAL_SECTION)&l_lock);
+    if (held)
+        xbox_GuestCpuAcquire();
+}
+
+static void l_body(void)
+{
+    call_lock(1);
+    l_got = 1;
+    call_lock(0);
+}
+
+static void case_nested_lock(void)
+{
+    Start s;
+    HANDLE th;
+    XboxCpuStats st;
+    long sleeps = 0;
+
+    call_lock(1);
+    call_lock(1);
+    xbox_CpuStatsGet(&st, 1);
+    th = spawn(&s, l_body, 0);
+    do {                                    /* until it waits for the lock */
+        call_sleep(ORD_DELAY, 1);
+        sleeps++;
+        xbox_CpuStatsGet(&st, 0);
+    } while (st.blocks <= sleeps);
+    xbox_CpuStatsGet(&st, 1);
+    call_lock(0);
+    xbox_CpuStatsGet(&st, 0);
+    check(!l_got && st.settles == 0, "a nested leave does not wait for the lock's waiter");
+    call_lock(0);
+    xbox_CpuStatsGet(&st, 0);
+    check(st.settles == 1 && st.settle_misses == 0, "the leave that frees the lock does");
+    call_wait(159, th);
+    check(l_got, "and the waiter gets it");
+    CloseHandle(th);
+}
+
 /* ── A thread's end and its waiter ───────────────────────── */
 
 static char t_trace[16];
@@ -760,6 +814,7 @@ int main(void)
     case_taken();
     case_callback();
     case_wake();
+    case_nested_lock();
     case_thread_end();
     case_suspend_spinner();
     case_early_handle();

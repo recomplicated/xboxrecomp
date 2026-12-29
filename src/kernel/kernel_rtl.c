@@ -429,15 +429,17 @@ static void xbox_cs_note_owner(CRITICAL_SECTION* cs)
     slot->depth++;
 }
 
-static void xbox_cs_clear_owner(CRITICAL_SECTION* cs)
+/* Returns whether this leave frees the lock: not one that ends a nested enter. */
+static int xbox_cs_clear_owner(CRITICAL_SECTION* cs)
 {
     XBOX_CS_SLOT* slot = xbox_cs_slot_of(cs);
     if (!slot)
-        return;
-    if (--slot->depth <= 0) {
-        slot->depth = 0;
-        slot->owner_tid = 0;
-    }
+        return 1;
+    if (--slot->depth > 0)
+        return 0;
+    slot->depth = 0;
+    slot->owner_tid = 0;
+    return 1;
 }
 
 VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
@@ -517,7 +519,10 @@ VOID __stdcall xbox_RtlLeaveCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
         InterlockedIncrement(&g_cs_leaves);
         crt_lock_trace("drop", CriticalSection);
         cs_watch("drop", CriticalSection);
-        xbox_cs_clear_owner(cs);
+        if (!xbox_cs_clear_owner(cs)) {     /* still held: it wakes no one */
+            LeaveCriticalSection(cs);
+            return;
+        }
         xbox_CpuSignalBegin((HANDLE)cs);
         LeaveCriticalSection(cs);
         xbox_CpuSignalled((HANDLE)cs, 1, 1);   /* NT's EVENT_INCREMENT (assumed) */
