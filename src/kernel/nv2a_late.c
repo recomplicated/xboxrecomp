@@ -276,6 +276,7 @@ static int cause_of(int step)
     case NV2A_LATE_TEXTURES:
     case NV2A_LATE_BACK:        return NV2A_LATE_BY_LOADING;
     case NV2A_LATE_CARD:        return NV2A_LATE_BY_CARD;
+    case NV2A_LATE_VULKAN:      return NV2A_LATE_BY_VULKAN;
     case NV2A_LATE_FLIP:        return NV2A_LATE_BY_FLIP;
     default:                    return NV2A_LATE_BY_GAME;
     }
@@ -427,21 +428,32 @@ static void judge(uint32_t k)
         f->acquire = s_window[f->frame % KEPT].acquire;
         f->compiling = s_window[f->frame % KEPT].compiling;
     }
-    f->gpu = nv2a_perf_frame_at(f->frame, &p) ? p.gpu : -1.0f;
+    if (nv2a_perf_frame_at(f->frame, &p)) {
+        f->gpu = p.gpu;
+        f->behind = p.behind;
+    }
     if (f->target <= 0.0f)
         return;
     if (f->ms >= f->target * 1.5f) {
         blame(f, k);
         return;
     }
-    /* Completed in time. The card may still have been late with its picture, or
-     * the window with showing it. */
+    /* Completed in time. The card may still have been late with its picture, the
+     * Vulkan thread with giving it the work, or the window with showing it. */
     is = usual(k, offsetof(Nv2aLateFrame, gpu));
     if (is >= 0.0f && f->gpu >= f->target * 1.25f && f->gpu >= is * 1.5f) {
         f->cause = NV2A_LATE_BY_CARD;
         f->by = NV2A_LATE_CARD;
         f->usual = is;
         f->over = f->gpu - f->target;
+        return;
+    }
+    is = usual(k, offsetof(Nv2aLateFrame, behind));
+    if (is >= 0.0f && f->behind >= is + f->target * 0.5f) {
+        f->cause = NV2A_LATE_BY_VULKAN;
+        f->by = NV2A_LATE_VULKAN;
+        f->usual = is;
+        f->over = f->behind - is;
         return;
     }
     is = usual(k, offsetof(Nv2aLateFrame, window));
@@ -508,6 +520,7 @@ void nv2a_late_beat(void)
     f->step[NV2A_LATE_TEXTURES] = p.phase[NV2A_PERF_NEW_TEXTURES];
     f->step[NV2A_LATE_BACK] = p.phase[NV2A_PERF_BACK];
     f->step[NV2A_LATE_CARD] = p.phase[NV2A_PERF_GPU];
+    f->step[NV2A_LATE_VULKAN] = p.phase[NV2A_PERF_VULKAN];
     f->step[NV2A_LATE_SPARE] = hold;
     target = f->target * 1e6;
     if (s_anchor && s_left >= 0 && target > 0.0) {
@@ -567,7 +580,7 @@ const char *nv2a_late_step_name(int step)
     static const char *const names[NV2A_LATE_STEPS] = {
         "game running", "game waiting", "disk", "game not running", "game's interrupt",
         "render thread", "render thread not running", "shader compile", "texture load",
-        "GPU readback", "waiting for the GPU", "flip", "spare" };
+        "GPU readback", "waiting for the GPU", "waiting for the Vulkan thread", "flip", "spare" };
 
     return step >= 0 && step < NV2A_LATE_STEPS ? names[step] : "?";
 }
@@ -575,7 +588,8 @@ const char *nv2a_late_step_name(int step)
 const char *nv2a_late_cause_name(int cause)
 {
     static const char *const names[NV2A_LATE_CAUSES] = {
-        "on time", "game", "disk", "render", "loading", "GPU", "flip", "window", "stopped" };
+        "on time", "game", "disk", "render", "loading", "GPU", "flip", "window", "stopped",
+        "Vulkan" };
 
     return cause >= 0 && cause < NV2A_LATE_CAUSES ? names[cause] : "?";
 }
@@ -599,6 +613,8 @@ void nv2a_late_say(const Nv2aLateFrame *f, char *first, size_t n, char *second, 
         what = "window", is = f->window;
     else if (f->cause == NV2A_LATE_BY_CARD && f->ms < f->target * 1.5f)
         what = "GPU", is = f->gpu;
+    else if (f->cause == NV2A_LATE_BY_VULKAN && f->ms < f->target * 1.5f)
+        what = "Vulkan thread behind", is = f->behind;
     second[0] = 0;
     if (!f->cause) {
         snprintf(first, n, "on time");
@@ -731,7 +747,7 @@ static const char *phase_name(int phase, int part)
     static const char *const names[NV2A_PERF_PHASES] = {
         "no work", "waits for the flip", "", "shader compile", "texture load",
         "waits for the GPU", "GPU readback", "waits for the game's interrupt",
-        "memory checks", "uploads", "submits" };
+        "memory checks", "uploads", "submits", "waits for the Vulkan thread" };
     static const char *const parts[NV2A_PERF_PARTS] = { "commands", "draws", "vertices",
                                                         "textures" };
 
@@ -796,7 +812,7 @@ static void write_frames(FILE *to, const Nv2aLateFrame *f, uint32_t n, uint64_t 
     for (s = 0; s < NV2A_LATE_SPARE; s++) {
         static const char *const heads[NV2A_LATE_STEPS] = {
             "game", "waits", "disk", "g.off", "irq", "render", "r.off", "shader", "textur",
-            "back", "forGPU", "flip", "" };
+            "back", "forGPU", "forVk", "flip", "" };
 
         fprintf(to, " %6s", heads[s]);
     }

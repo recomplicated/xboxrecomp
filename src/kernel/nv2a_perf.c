@@ -39,6 +39,7 @@ static uint32_t s_first;                /* the first since timing started */
 static uint64_t s_frame_ns, s_phase_ns; /* when each began */
 static uint64_t s_spent[NV2A_PERF_PHASES];
 static float s_gpu, s_gpu_window;       /* known already of the open frame; locked */
+static float s_vulkan, s_behind;        /* the same */
 static struct { uint64_t from, to; } s_busy[NV2A_PERF_BUSY];    /* the GPU, locked: */
 static uint32_t s_busy_at;              /* no two at the same time, the oldest here */
 static uint32_t s_shown[KEPT];          /* frames, by number, locked as above, */
@@ -167,6 +168,9 @@ static void log_line(void)
         xbox_HostLog("; shown: %.2f ms [%.2f %.2f], jitter %.2f, %u over 1.5 x %.2f,"
                      " %u skipped", s.shown.avg, s.shown.lo, s.shown.hi, s.shown.jitter,
                      s.shown.hitches, s.shown.target, s.skipped);
+    if (s.vulkan > 0.0)
+        xbox_HostLog("; vulkan thread %.2f, behind %.2f, waited for %.2f", s.vulkan, s.behind,
+                     s.phase[NV2A_PERF_VULKAN]);
     xbox_HostLog("\n");
 }
 
@@ -193,7 +197,7 @@ void nv2a_perf_frame(void)
         lock();
         s_first = s_count;
         s_gpu = -1.0f;
-        s_gpu_window = 0.0f;
+        s_gpu_window = s_vulkan = s_behind = 0.0f;
         s_shown[s_count % KEPT] = 0;    /* of the frame that was left open */
         s_sent = 0;
         unlock();
@@ -213,8 +217,10 @@ void nv2a_perf_frame(void)
         r->part[k] = s_seen[k] - s_seen_was[k];
     r->gpu = s_gpu;
     r->gpu_window = s_gpu_window;
+    r->vulkan = s_vulkan;
+    r->behind = s_behind;
     s_gpu = -1.0f;
-    s_gpu_window = 0.0f;
+    s_gpu_window = s_vulkan = s_behind = 0.0f;
     s_count++;
     unlock();
     frame_begins(s_phase_ns);
@@ -229,10 +235,13 @@ uint64_t nv2a_perf_flip_ns(void) { return s_frame_ns; }
 
 uint32_t nv2a_perf_frame_open(void) { return nv2a_perf_timing ? s_count + 1 : 0; }
 
+/* Kept, or open, and not still to come. Locked. */
+static int takes(uint32_t frame) { return frame > s_first && s_count + 1 - frame <= KEPT; }
+
 static void gpu_adds(uint32_t frame, double ms, int window)
 {
     lock();
-    if (frame > s_first && s_count + 1 - frame <= KEPT) {   /* and not still to come */
+    if (takes(frame)) {
         int open = frame == s_count + 1;
         Nv2aPerfFrame *r = &s_rec[(frame - 1) % KEPT];
         float *to = open ? &s_gpu : &r->gpu;
@@ -247,6 +256,19 @@ static void gpu_adds(uint32_t frame, double ms, int window)
 void nv2a_perf_gpu(uint32_t frame, double ms) { gpu_adds(frame, ms, 0); }
 
 void nv2a_perf_gpu_window(uint32_t frame, double ms) { gpu_adds(frame, ms, 1); }
+
+void nv2a_perf_vulkan(uint32_t frame, double ms, double behind)
+{
+    lock();
+    if (takes(frame)) {
+        int open = frame == s_count + 1;
+        Nv2aPerfFrame *r = &s_rec[(frame - 1) % KEPT];
+
+        *(open ? &s_vulkan : &r->vulkan) += (float)ms;
+        *(open ? &s_behind : &r->behind) += (float)behind;
+    }
+    unlock();
+}
 
 /* What of this is in none of s_busy from the i-th on, which then has it too. The old
  * ones go, so what the clock said before it started again is soon forgotten. */
@@ -474,6 +496,8 @@ void nv2a_perf_sum(const Nv2aPerfFrame *f, uint32_t have, double ms, Nv2aPerfSta
             unseen++;
         }
         out->ms += r->ms;
+        out->vulkan += r->vulkan;
+        out->behind += r->behind;
         for (k = 0; k < NV2A_PERF_PHASES; k++)
             out->phase[k] += r->phase[k];
         for (k = 0; k < NV2A_PERF_PARTS; k++) {
@@ -503,6 +527,8 @@ void nv2a_perf_sum(const Nv2aPerfFrame *f, uint32_t have, double ms, Nv2aPerfSta
     out->hitches = all.hitches;
     if (seen)
         pace(shown, seen, &out->shown);
+    out->vulkan /= n;
+    out->behind /= n;
     for (k = 0; k < NV2A_PERF_PHASES; k++)
         out->phase[k] /= n;
     for (k = 0; k < NV2A_PERF_PARTS && out->samples; k++)

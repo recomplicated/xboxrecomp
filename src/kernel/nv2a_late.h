@@ -37,6 +37,7 @@ typedef enum {
     NV2A_LATE_TEXTURES,
     NV2A_LATE_BACK,
     NV2A_LATE_CARD,             /* waiting for the graphics card */
+    NV2A_LATE_VULKAN,           /* waiting for the thread that makes the Vulkan calls */
     NV2A_LATE_FLIP,             /* ready in time, completed after its vblank */
     NV2A_LATE_SPARE,            /* the wait for the vblank */
     NV2A_LATE_STEPS
@@ -52,6 +53,7 @@ typedef enum {
     NV2A_LATE_BY_FLIP,
     NV2A_LATE_BY_WINDOW,
     NV2A_LATE_BY_STOPPED,       /* a thread that got no processor */
+    NV2A_LATE_BY_VULKAN,        /* that thread, waited for or far behind */
     NV2A_LATE_CAUSES
 } Nv2aLateCause;
 
@@ -68,6 +70,7 @@ typedef struct {
      * until it completed the flip, until the render thread went on. */
     float tick, isr, title, wake;
     float gpu;                  /* the card's time, below 0: not known */
+    float behind;               /* the Vulkan thread was with its picture */
     float window, acquire;      /* from the picture handed over to presented,
                                  * and of that waiting for the window; below 0:
                                  * not known */

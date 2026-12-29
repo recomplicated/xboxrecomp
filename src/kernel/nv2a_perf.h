@@ -32,6 +32,7 @@ typedef enum {
     NV2A_PERF_CHECKS,           /* looking whether the title wrote to guest memory */
     NV2A_PERF_UPLOADS,          /* what it wrote put on the card again */
     NV2A_PERF_SUBMIT,           /* handing the GPU its work */
+    NV2A_PERF_VULKAN,           /* waiting for the thread that makes the Vulkan calls */
     NV2A_PERF_PHASES
 } Nv2aPerfPhase;
 
@@ -91,6 +92,10 @@ void nv2a_perf_gpu(uint32_t frame, double ms);
 /* The same, of what puts its picture in the window. */
 void nv2a_perf_gpu_window(uint32_t frame, double ms);
 
+/* Where another thread makes the Vulkan calls (nv2a_vk_record.h): its work for a frame,
+ * which adds up, and how long after the flip it came to the frame's picture. Any thread. */
+void nv2a_perf_vulkan(uint32_t frame, double ms, double behind);
+
 /* How long the GPU was busy with `n` submissions, in its clock's ticks, and with none
  * of the latest ones told of before: `t` is when each began and ended. Two at the same
  * time, of one queue or of two, count once. The clock may start again from 0 when the
@@ -121,6 +126,7 @@ typedef struct {
     float ms, phase[NV2A_PERF_PHASES];
     float gpu;                          /* below 0: not known yet */
     float gpu_window;                   /* the window's part of it */
+    float vulkan, behind;               /* nv2a_perf_vulkan(); 0 without that thread */
     float shown;                        /* since the picture before it; below 0:
                                          * not shown, or not known */
     uint32_t part[NV2A_PERF_PARTS];     /* samples */
@@ -162,6 +168,7 @@ typedef struct {
     uint32_t samples;           /* that the parts rest on */
     double gpu, gpu_window;     /* ms a frame, and the window's part of it */
     uint32_t gpu_frames;        /* it is known for */
+    double vulkan, behind;      /* ms a frame */
     double once_worst;          /* the most once-only work in a frame, ms */
     uint32_t once_frames;       /* with over 1 ms of it */
     Nv2aPerfPace shown;         /* in the window, where that is known */

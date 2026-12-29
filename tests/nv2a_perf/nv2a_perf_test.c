@@ -199,6 +199,27 @@ static void test_gpu(void)
     CHECK(s.frames == 1 && s.gpu_frames == 0);
 }
 
+static void test_vulkan(void)
+{
+    Nv2aPerfStats s;
+    uint32_t a;
+
+    nv2a_perf_set(0);
+    frame(1.0);
+    nv2a_perf_set(1);
+    frame(1.0);
+    frame(10.0);
+    a = nv2a_perf_frame_open();
+    CHECK(stats(1000).vulkan == 0.0);
+    nv2a_perf_vulkan(a, 1.0, 0.0);
+    nv2a_perf_vulkan(a + 1, 100.0, 100.0);      /* no such frame yet */
+    frame(10.0);
+    nv2a_perf_vulkan(a, 2.0, 0.0);              /* and after its flip */
+    nv2a_perf_vulkan(a, 0.0, 0.5);
+    s = stats(1000);
+    CHECK(s.frames == 2 && near_to(s.vulkan, 1.5) && near_to(s.behind, 0.25));
+}
+
 static void test_pace(void)
 {
     Nv2aPerfStats s;
@@ -441,6 +462,7 @@ int main(int argc, char **argv)
     test_parts();
     test_gpu();
     test_gpu_ticks();
+    test_vulkan();
     test_pace();
     test_shown();
     test_sent();

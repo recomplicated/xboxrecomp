@@ -8,6 +8,7 @@
 #endif
 #include "nv2a_vk_record.h"
 #include "nv2a_vk_present.h"
+#include "kernel/nv2a_perf.h"
 #include "platform/host_log.h"
 
 /* ---- the ring ------------------------------------------------------------ */
@@ -79,6 +80,7 @@ static void hand_over(void)
 /* Until the thread is past `mark`, which was handed over. */
 static void wait_for(uint64_t mark)
 {
+    int phase = nv2a_perf_phase(NV2A_PERF_VULKAN);
     uint64_t from = now_ns();
 
     while ((r.past = look(&r.done)) < mark) {
@@ -92,6 +94,7 @@ static void wait_for(uint64_t mark)
         InterlockedExchange(&r.waiting, 0);
     }
     r.stats.wait_ns += now_ns() - from;
+    nv2a_perf_phase(phase);
 }
 
 uint64_t nv2a_vk_record_mark(void) { return r.at; }
@@ -157,8 +160,9 @@ typedef struct {
     VkSemaphore timeline;
     uint64_t number;
     VkFence fence;
+    uint32_t frame;             /* nv2a_perf.h's, open then */
 } Submit;
-typedef struct { uint64_t number; int picture; uint32_t rows, frame; } Show;
+typedef struct { uint64_t number, at; int picture; uint32_t rows, frame; } Show;
 typedef struct {
     VkCommandBuffer cmd;
     VkQueryPool pool;
@@ -409,6 +413,26 @@ static void make(uint32_t op, const void *entry)
 
 /* ---- the thread ---------------------------------------------------------- */
 
+/* What a submission took from the one before, and how late its picture is told of. */
+static void account(uint32_t op, const void *entry, uint64_t *from, uint64_t *work)
+{
+    uint64_t now;
+
+    if (op != SUBMIT && op != SHOW)
+        return;
+    now = now_ns();
+    if (op == SHOW) {
+        nv2a_perf_vulkan(((const Show *)entry)->frame, 0.0,
+                         (double)(now - ((const Show *)entry)->at) / 1e6);
+        return;
+    }
+    *work += now - *from;
+    *from = now;
+    nv2a_perf_vulkan(((const Submit *)entry)->frame, (double)*work / 1e6, 0.0);
+    InterlockedExchange64(&r.busy_ns, r.busy_ns + (LONGLONG)*work);
+    *work = 0;
+}
+
 static void made(uint64_t at)
 {
     InterlockedExchange64(&r.done, (LONGLONG)at);
@@ -429,7 +453,7 @@ static void test_delay(void)
 
 static DWORD WINAPI record_thread(LPVOID unused)
 {
-    uint64_t at = 0, told = 0;
+    uint64_t at = 0, told = 0, work = 0;
 
     (void)unused;
     for (;;) {
@@ -452,11 +476,12 @@ static DWORD WINAPI record_thread(LPVOID unused)
             if (r.seed)
                 test_delay();
             make(h->op, h + 1);
+            account(h->op, h + 1, &from, &work);
             at += h->bytes;
             if (at - told >= r.size / 64 || at == to)
                 made(told = at);
         }
-        InterlockedExchange64(&r.busy_ns, r.busy_ns + (LONGLONG)(now_ns() - from));
+        work += now_ns() - from;
     }
 }
 
@@ -596,6 +621,7 @@ void nv2a_vk_record_submit(VkQueue queue, const VkCommandBuffer cmd[2], uint32_t
     a->timeline = timeline;
     a->number = number;
     a->fence = fence;
+    a->frame = nv2a_perf_frame_open();
     MAKE(SUBMIT);
     hand_over();
 }
@@ -605,6 +631,7 @@ void nv2a_vk_record_show(int picture, uint64_t number, uint32_t rows, uint32_t f
     ENTRY(Show, SHOW, 0);
 
     a->number = number;
+    a->at = now ? 0 : now_ns();
     a->picture = picture;
     a->rows = rows;
     a->frame = frame;

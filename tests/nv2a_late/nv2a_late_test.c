@@ -21,10 +21,10 @@ static int near_to(double a, double b) { return a - b < 0.02 && b - a < 0.02; }
 
 /* A frame: what each step takes. */
 typedef struct {
-    double game, wait, disk, off, irq, work, stuck, shader, texture, back, card;
+    double game, wait, disk, off, irq, work, stuck, shader, texture, back, card, vulkan;
     double tick, isr, asleep, title, wake;      /* late, at its vblank; asleep: the
                                                  * title's thread, before its routine */
-    double gpu, window;
+    double gpu, window, behind;
     int interval, left;                         /* vblanks; flips still to complete */
 } Made;
 
@@ -72,6 +72,7 @@ static void frame(const Made *m)
     in_phase(NV2A_PERF_NEW_TEXTURES, m->texture, NV2A_LATE_RUNS, 11, 0, 0);
     in_phase(NV2A_PERF_BACK, m->back, NV2A_LATE_RUNS, 11, 0, 0);
     in_phase(NV2A_PERF_GPU, m->card, NV2A_LATE_RUNS, 11, 0, 0);
+    in_phase(NV2A_PERF_VULKAN, m->vulkan, NV2A_LATE_RUNS, 11, 0, 0);
     nv2a_perf_frame();
     was = nv2a_perf_phase(NV2A_PERF_HOLD);
     for (i = 0; i < m->interval || s_edge <= s_now; i++)
@@ -87,6 +88,7 @@ static void frame(const Made *m)
     nv2a_perf_phase(was);
     nv2a_late_outstanding(m->left);
     nv2a_perf_gpu(id, m->gpu);
+    nv2a_perf_vulkan(id, 2.0, m->behind);
     nv2a_late_window(id, m->window, 0.5, 0);
     nv2a_late_beat();
 }
@@ -136,6 +138,7 @@ static void test_blame(void)
         { MADE(.texture = 12),  NV2A_LATE_BY_LOADING, NV2A_LATE_TEXTURES, 12 },
         { MADE(.back = 12),     NV2A_LATE_BY_LOADING, NV2A_LATE_BACK, 12 },
         { MADE(.card = 12),     NV2A_LATE_BY_CARD, NV2A_LATE_CARD, 12 },
+        { MADE(.vulkan = 12),   NV2A_LATE_BY_VULKAN, NV2A_LATE_VULKAN, 12 },
         /* Just missed: by 0.5 ms, and the whole next vblank is waited for. */
         { MADE(.game = 10.7),   NV2A_LATE_BY_GAME, NV2A_LATE_GAME_RUN, 10.7 },
     };
@@ -169,6 +172,11 @@ static void test_steps(void)
     CHECK(near_to(sum, VBLANK) && near_to(f[3].ms, VBLANK) && near_to(f[3].target, VBLANK));
     CHECK(near_to(f[3].spare, VBLANK - 9.5) && near_to(f[3].step[NV2A_LATE_SPARE], VBLANK - 9.5));
     CHECK(near_to(f[3].gpu, 5) && near_to(f[3].window, 1) && f[3].tid == 11);
+
+    /* In time, but the Vulkan thread came to its picture late. */
+    m = MADE(.behind = 12);
+    it = one(&m);
+    CHECK(it.cause == NV2A_LATE_BY_VULKAN && near_to(it.over, 12) && near_to(it.behind, 12));
 
     /* Two at once: both are named. */
     m = MADE(.game = 10, .work = 11);

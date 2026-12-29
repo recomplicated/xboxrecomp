@@ -5,7 +5,8 @@
 //                   level when the pace is even, a peak for a late one, a dip for
 //                   one too many; a picture to a pixel
 //   CPU / GPU time  the render thread and the GPU, which work at the same time:
-//                   whichever is over the line keeps the frame from being on time
+//                   whichever is over the line keeps the frame from being on time; and
+//                   the thread that makes the Vulkan calls, where there is one
 //   late frames     (nv2a_late.h) how late, in the colour of what was to blame
 //   stalls          one of the two had to stop for the other, or for something made in
 //                   the middle of a frame: empty is good
@@ -40,7 +41,7 @@ const ImU32 kBlue = IM_COL32(0x39, 0x87, 0xe5, 255), kOrange = IM_COL32(0xd9, 0x
 const ImU32 kAqua = IM_COL32(0x19, 0x9e, 0x70, 255), kYellow = IM_COL32(0xc9, 0x85, 0x00, 255);
 const ImU32 kMagenta = IM_COL32(0xd5, 0x51, 0x81, 255);
 const ImU32 kGreen = IM_COL32(0x4c, 0xc2, 0x3a, 255), kViolet = IM_COL32(0x90, 0x85, 0xe9, 255);
-const ImU32 kRed = IM_COL32(0xe6, 0x67, 0x67, 255);
+const ImU32 kRed = IM_COL32(0xe6, 0x67, 0x67, 255), kPale = IM_COL32(0xd8, 0xd8, 0xd8, 255);
 const ImU32 kGround = IM_COL32(0x14, 0x14, 0x14, 225), kInk = IM_COL32(0xf0, 0xf0, 0xf0, 255);
 const ImU32 kDim = IM_COL32(0xa0, 0xa0, 0xa0, 255), kLine = IM_COL32(255, 255, 255, 80);
 
@@ -147,6 +148,7 @@ const char *limit()
     if (p[NV2A_PERF_HOLD] > s_now.avg * 0.05)  return "pacing";
     if (p[NV2A_PERF_BACK] > s_now.avg * 0.1)   return "GPU readback";
     if (p[NV2A_PERF_GPU] > s_now.avg * 0.1)    return "GPU";
+    if (p[NV2A_PERF_VULKAN] > s_now.avg * 0.1) return "Vulkan thread";
     if (p[NV2A_PERF_TITLE] > s_now.avg * 0.1)  return "game";
     return "render thread";
 }
@@ -162,6 +164,7 @@ const Stall kStalls[] = {
     { "GPU wait", kOrange, NV2A_PERF_GPU },
     { "shaders", kYellow, NV2A_PERF_PIPELINES },
     { "new textures", kMagenta, NV2A_PERF_NEW_TEXTURES },
+    { "Vulkan thread", kPale, NV2A_PERF_VULKAN },       // last: only where there is one
 };
 const int kStallCount = int(sizeof kStalls / sizeof kStalls[0]);
 
@@ -287,7 +290,7 @@ struct Panel {
     void late(double top)
     {
         static const ImU32 colors[NV2A_LATE_CAUSES] = { 0, kGreen, kViolet, kBlue, kYellow,
-                                                        kOrange, kMagenta, kAqua, kRed };
+                                                        kOrange, kMagenta, kAqua, kRed, kPale };
         const float h = height();
         const uint32_t wide = uint32_t(w) - kLateBehind, count = s_ln < wide ? s_ln : wide;
         const Nv2aLateFrame *last = nullptr;
@@ -346,14 +349,16 @@ struct Panel {
 
 void graphs(Panel &p, int mode)
 {
-    static float renderer[NV2A_PERF_KEPT], gpu[NV2A_PERF_KEPT];
+    static float renderer[NV2A_PERF_KEPT], gpu[NV2A_PERF_KEPT], vulkan[NV2A_PERF_KEPT];
     const Nv2aPerfStats &s = s_now;
     const Nv2aPerfPace at = pace();
     const Nv2aPerfPace &sent = s_sent_now;
     const double vblank = nv2a_perf_vblank_ms();
     const double top = 2.0 * (at.target > vblank ? at.target : vblank);
     const float h = p.height();
-    const Series slow[2] = { { "render thread", kBlue, cpu(s) }, { "GPU", kOrange, s.gpu } };
+    const bool own = s.vulkan > 0.0;    // the Vulkan calls have a thread
+    const Series slow[3] = { { "render thread", kBlue, cpu(s) }, { "GPU", kOrange, s.gpu },
+                             { "Vulkan thread", kViolet, s.vulkan } };
     char t[96];
     float y0;
     Series most[kStallCount];
@@ -375,13 +380,14 @@ void graphs(Panel &p, int mode)
     p.top_ms(top, y0);
     p.y += h + p.em * 0.7f;
     if (mode < NV2A_VK_PANEL_FULL) {
-        p.key(slow, 2);
+        p.key(slow, own ? 3 : 2);
         return;
     }
 
     for (uint32_t i = 0; i < s_n; i++) {
         renderer[i] = cpu(s_f[i]);
         gpu[i] = s_f[i].gpu;
+        vulkan[i] = s_f[i].vulkan;
     }
     if (s.gpu_frames)
         snprintf(t, sizeof t, "target %.1f ms", at.target);
@@ -391,9 +397,11 @@ void graphs(Panel &p, int mode)
     p.target(at.target, top, y0, h);
     p.curve(renderer, s_n, kBlue, top, y0, h);
     p.curve(gpu, s_n, kOrange, top, y0, h);
+    if (own)
+        p.curve(vulkan, s_n, kViolet, top, y0, h);
     p.top_ms(top, y0);
     p.y += h + p.em * 0.35f;
-    p.key(slow, 2);
+    p.key(slow, own ? 3 : 2);
     snprintf(t, sizeof t, "drawing %.1f, memory checks %.1f, submits %.1f, uploads %.1f",
              s.phase[NV2A_PERF_WORK], s.phase[NV2A_PERF_CHECKS], s.phase[NV2A_PERF_SUBMIT],
              s.phase[NV2A_PERF_UPLOADS]);
@@ -408,7 +416,7 @@ void graphs(Panel &p, int mode)
     p.stalls(s_f, s_n, at.target / 2.0, y0, h, most);
     p.top_ms(at.target / 2.0, y0);
     p.y += h + p.em * 0.35f;
-    p.key(most, kStallCount);
+    p.key(most, own ? kStallCount : kStallCount - 1);
 }
 
 void panel(float w, int mode)
