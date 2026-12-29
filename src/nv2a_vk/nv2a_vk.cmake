@@ -24,7 +24,7 @@ function(nv2a_vk_add_to target)
     target_sources(${target} PRIVATE
         ${NV2A_VK_DIR}/nv2a_vk.c ${NV2A_VK_DIR}/nv2a_vk_api.c ${NV2A_VK_DIR}/nv2a_vk_tex.c
         ${NV2A_VK_DIR}/nv2a_vk_vtx.c ${NV2A_VK_DIR}/nv2a_vk_edges.c
-        ${NV2A_VK_DIR}/nv2a_vk_shrink.c
+        ${NV2A_VK_DIR}/nv2a_vk_shrink.c ${NV2A_VK_DIR}/nv2a_vk_vsh.c
         ${NV2A_VK_DIR}/nv2a_vk_present.c
         ${NV2A_VK_DIR}/nv2a_vk_settings.c ${NV2A_VK_DIR}/nv2a_vk_pipeline_cache.c
         ${NV2A_VK_DIR}/nv2a_vk_pipelines.c ${NV2A_VK_DIR}/nv2a_vk_quirks.c

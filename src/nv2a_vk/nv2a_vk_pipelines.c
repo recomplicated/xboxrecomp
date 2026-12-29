@@ -32,6 +32,7 @@ struct Nv2aVkPipeline {
     uint64_t hash, key;         /* hash 0: free */
     uint32_t words[ALL_WORDS];
     int own;                    /* has the state's words as constants; else it reads them */
+    const Nv2aVkOwnProgram *program;    /* of an own one: or program.vert */
     VkPipeline pipeline;        /* once it is READY */
     volatile LONG state;
     /* With s.lock: */
@@ -266,7 +267,8 @@ static VkShaderModule fixed_cut_down(uint64_t k, const uint32_t *words)
 /* With the state's words, or for any state: all of it (PART_ALL), or a library of
  * what makes the vertices, shades the fragments or puts them out. Any thread. */
 enum { PART_ALL = 0, PART_VERTICES, PART_FRAGMENT, PART_OUTPUT };
-static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part)
+static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part,
+                                const Nv2aVkOwnProgram *program)
 {
     static const VkPrimitiveTopology topologies[3] = {
         VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
@@ -284,10 +286,11 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part)
         VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT,
         VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT, VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT
     };
+    VkVertexInputBindingDescription own_vb[16];
     VkPipelineShaderStageCreateInfo st[2];
     VkVertexInputBindingDescription vb = { 0, sizeof(Nv2aVshOutput),
                                            VK_VERTEX_INPUT_RATE_VERTEX };
-    VkVertexInputAttributeDescription va[11];
+    VkVertexInputAttributeDescription va[16];
     VkPipelineVertexInputStateCreateInfo vi =
         { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
     VkPipelineInputAssemblyStateCreateInfo ia =
@@ -349,6 +352,19 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part)
         vi.vertexBindingDescriptionCount = 1;
         vi.pVertexBindingDescriptions = &vb;
         vi.vertexAttributeDescriptionCount = 11;
+        vi.pVertexAttributeDescriptions = va;
+    }
+    if (program) {
+        st[0].module = k & KEY_RECIPROCAL ? program->w_shader : program->shader;
+        for (i = 0; i < 16; i++) {
+            own_vb[i].binding = va[i].binding = va[i].location = i;
+            own_vb[i].stride = program->stride[i];
+            va[i].offset = 0;
+            own_vb[i].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+            va[i].format = program->format[i];
+        }
+        vi.vertexBindingDescriptionCount = vi.vertexAttributeDescriptionCount = 16;
+        vi.pVertexBindingDescriptions = own_vb;
         vi.pVertexAttributeDescriptions = va;
     }
     ia.topology = topologies[(k >> KEY_TOPO) & 3];
@@ -465,7 +481,7 @@ static VkPipeline shared_part(uint64_t k, int part)
     shared[i].key = of;
     ReleaseSRWLockExclusive(&lock);
     if (mine) {
-        shared[i].pipeline = pipeline_part(of, NULL, part);
+        shared[i].pipeline = pipeline_part(of, NULL, part, NULL);
         InterlockedExchange(&shared[i].made, 1);
     }
     while (!shared[i].made)             /* another thread is at it */
@@ -500,7 +516,7 @@ static VkPipeline pipeline_general(uint64_t k)
 {
     VkPipeline out = s_card.has_parts ? pipeline_linked(k) : VK_NULL_HANDLE;
 
-    return out ? out : pipeline_part(k, NULL, PART_ALL);
+    return out ? out : pipeline_part(k, NULL, PART_ALL, NULL);
 }
 
 /* The card's compiled pipelines, from the last time. */
@@ -675,7 +691,7 @@ static void make(Nv2aVkPipeline *p)
     InterlockedExchange(&p->state, MAKING);
     s.busy++;
     LeaveCriticalSection(&s.lock);
-    made = p->own ? pipeline_part(p->key, p->words, PART_ALL)
+    made = p->own ? pipeline_part(p->key, p->words, PART_ALL, p->program)
                   : pipeline_general(p->key);
     EnterCriticalSection(&s.lock);
     p->pipeline = made;
@@ -811,7 +827,7 @@ static void need(Nv2aVkPipeline *p)
 
 /* The state's own, with its words, or the general one (NULL). IDLE if it is new; NULL:
  * no room. */
-static Nv2aVkPipeline *find(uint64_t key, const uint32_t *words)
+static Nv2aVkPipeline *find(uint64_t key, const uint32_t *words, const Nv2aVkOwnProgram *program)
 {
     static int said;
     uint32_t i, n, count = key & KEY_FIXED ? ALL_WORDS : OWN_WORDS;
@@ -825,6 +841,8 @@ static Nv2aVkPipeline *find(uint64_t key, const uint32_t *words)
         hash = (hash ^ words[i]) * 0x9E3779B97F4A7C15ull;
         hash ^= hash >> 29;
     }
+    if (program)
+        hash = (hash ^ program->id) * 0x9E3779B97F4A7C15ull;
     hash |= 1;
     i = (uint32_t)(hash >> 40) % PIPELINES;
     for (n = 0; n < PIPELINES; n++, i = (i + 1) % PIPELINES) {
@@ -834,6 +852,7 @@ static Nv2aVkPipeline *find(uint64_t key, const uint32_t *words)
             if (words && s_owns == OWN_MOST)
                 break;
             p->own = words != NULL;
+            p->program = program;
             s_owns += words != NULL;
             p->key = key;
             if (words)
@@ -841,7 +860,7 @@ static Nv2aVkPipeline *find(uint64_t key, const uint32_t *words)
             p->hash = hash;
             return p;
         }
-        if (p->hash == hash && p->key == key && p->own == (words != NULL)
+        if (p->hash == hash && p->key == key && p->own == (words != NULL) && p->program == program
             && (!words || !memcmp(p->words, words, count * sizeof *words)))
             return p;
     }
@@ -849,7 +868,8 @@ static Nv2aVkPipeline *find(uint64_t key, const uint32_t *words)
     return NULL;
 }
 
-static Nv2aVkPipeline *find_own(uint64_t key, const GpuDraw *d, const uint32_t *fixed)
+static Nv2aVkPipeline *find_own(uint64_t key, const GpuDraw *d, const uint32_t *fixed,
+                                const Nv2aVkOwnProgram *program)
 {
     uint32_t w[ALL_WORDS];
 
@@ -858,7 +878,7 @@ static Nv2aVkPipeline *find_own(uint64_t key, const GpuDraw *d, const uint32_t *
         memcpy(&w[OWN_WORDS], fixed, NV2A_VK_FIXED_WORDS * sizeof *w);
     else                                /* one vertex shader does for every state */
         memset(&w[OWN_WORDS], 0, NV2A_VK_FIXED_WORDS * sizeof *w);
-    return find(key, w);
+    return find(key, w, program);
 }
 
 /* ---- drawing -------------------------------------------------------------- */
@@ -923,7 +943,7 @@ static VkPipeline at_once(Nv2aVkPipeline *p)
 /* With RECOMP_NV2A_VK_STATS, once for each key: what the list should have. */
 static void drawn_with(uint64_t k)
 {
-    Nv2aVkPipeline *p = s_card.log_slow ? find(k, NULL) : NULL;
+    Nv2aVkPipeline *p = s_card.log_slow ? find(k, NULL, NULL) : NULL;
 
     if (p && !p->drawn)
         xbox_HostLog("[NV2A-VK] drawn with: %012llX%s\n", (unsigned long long)p->key,
@@ -933,17 +953,20 @@ static void drawn_with(uint64_t k)
 }
 
 VkPipeline nv2a_vk_pipeline_for(uint64_t k, const GpuDraw *d, const uint32_t *fixed,
+                                const Nv2aVkOwnProgram *program,
                                 Nv2aVkPipeline **instead)
 {
     /* The last draw's, while the key and state are the same: most draws repeat
      * it. Not one it fell back to while its own was compiling. */
     static struct { uint64_t k; LONG how; GpuDraw d; VkPipeline p; int own;
-                    uint32_t fixed[NV2A_VK_FIXED_WORDS]; } last;
+                    uint32_t fixed[NV2A_VK_FIXED_WORDS];
+                    const Nv2aVkOwnProgram *program; } last;
     Nv2aVkPipeline *own, *general;
     LONG how = s_how;
 
     *instead = NULL;
-    if (last.p && last.k == k && last.how == how && memcmp(&last.d, d, sizeof *d) == 0
+    if (last.p && last.k == k && last.how == how && last.program == program
+        && memcmp(&last.d, d, sizeof *d) == 0
         && (!fixed || memcmp(last.fixed, fixed, sizeof last.fixed) == 0)) {
         if (last.own)
             s_card.stats->specialized_draws++;
@@ -952,10 +975,11 @@ VkPipeline nv2a_vk_pipeline_for(uint64_t k, const GpuDraw *d, const uint32_t *fi
     drawn_with(k);
     last.k = k;
     last.how = how;
+    last.program = program;
     last.d = *d;
     if (fixed)
         memcpy(last.fixed, fixed, sizeof last.fixed);
-    own = how ? find_own(k, d, fixed) : NULL;
+    own = how ? find_own(k, d, fixed, program) : NULL;
     if (own && how == NV2A_VK_COMPILE_SYNC) {
         threads_start();                /* the first saves the cache */
         at_once(own);
@@ -969,7 +993,7 @@ VkPipeline nv2a_vk_pipeline_for(uint64_t k, const GpuDraw *d, const uint32_t *fi
     }
     if (own && on_its_way(own))
         *instead = own;
-    general = find(k, NULL);
+    general = find(k, NULL, NULL);
     last.p = general ? at_once(general) : VK_NULL_HANDLE;
     if (how) {                          /* its own may be there at the next */
         VkPipeline p = last.p;
@@ -1018,7 +1042,7 @@ static void ahead(uint64_t k)
      * blends are not listed, and its first draw with one waits. */
     if (!s_card.has_blend_at_draw)
         k |= ((k >> KEY_CLASS & 7) == C_1555 ? 7ull : 0xFull) << KEY_MASK;
-    p = find(k, NULL);
+    p = find(k, NULL, NULL);
     if (p && on_its_way(p))
         queue(p, GENERAL);
 }
@@ -1187,13 +1211,13 @@ const Nv2aVkQuality *nv2a_vk_quality_next(void)
 
 void nv2a_vk_quality_look(uint64_t key, const GpuDraw *d, const uint32_t *fixed)
 {
-    Nv2aVkPipeline *p = s_how ? find_own(key, d, fixed) : NULL;
+    Nv2aVkPipeline *p = s_how ? find_own(key, d, fixed, NULL) : NULL;
 
     if (p && on_its_way(p) && threads_start()) {
         queue(p, FOR_NEXT);
         s_next.due++;
     }
-    p = find(key, NULL);
+    p = find(key, NULL, NULL);
     if (p && on_its_way(p)) {
         queue(p, GENERAL);
         s_next.due++;

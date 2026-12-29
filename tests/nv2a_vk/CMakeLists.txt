@@ -92,6 +92,14 @@ if(XBOXRECOMP_NV2A_VK)
         set_tests_properties(nv2a-vk-whole.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit} ENVIRONMENT
             "RECOMP_NV2A_VK_SHRINK=0;RECOMP_NV2A_VK_SHADER_COMPILE=sync;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/whole.${t}.cache")
     endforeach()
+    # Vertex programs as shaders of their own, as on Arm's GPUs.
+    foreach(t test_programs test_program_corners test_vertex_formats test_vertex_sources
+              test_vertex_paths test_fog test_w_buffer)
+        add_test(NAME nv2a-vk-own-programs.${t} COMMAND nv2a-vk-draw-test ${t})
+        set_tests_properties(nv2a-vk-own-programs.${t} PROPERTIES
+            SKIP_RETURN_CODE 77 TIMEOUT ${limit} ENVIRONMENT
+            "RECOMP_NV2A_VK_OWN_PROGRAMS=1;RECOMP_NV2A_VK_SHADER_COMPILE=sync;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/own-programs.${t}.cache")
+    endforeach()
     # The code for every card's quirks at once, on this one.
     foreach(t test_stencil test_depth test_clear test_many test_part_clear test_two_sided
               test_programs test_fixed_states test_depth_textures test_exact_depth_offset

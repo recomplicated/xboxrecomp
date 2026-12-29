@@ -40,6 +40,7 @@
 #include "nv2a_vk_tex.h"
 #include "nv2a_vk_edges.h"
 #include "nv2a_vk_vtx.h"
+#include "nv2a_vk_vsh.h"
 #include "platform/host_log.h"
 #include "platform/win_dpi.h"
 #include "nv2a_vk_spirv.h"
@@ -232,6 +233,7 @@ static struct {
     uint64_t answer_at;         /* the submission the last report needs */
     uint64_t recorded_ns;       /* when what is recording now began */
     uint32_t recorded_draws;    /* draws in it */
+    int own_buffers;            /* own_buffers() took the place of the whole stream */
     int rhythm_capped;          /* this frame's slots for the rhythm are used */
     Nv2aVkShaders sh;                   /* those the title's draws use; then our passes' */
     VkShaderModule rearrange_vert, place_frag, depths_frag;
@@ -4495,6 +4497,7 @@ static void begin_rendering(void)
     vkCmdBindDescriptorSets(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g.layout, 0, 1, &g.set,
                             0, NULL);
     vkCmdBindVertexBuffers(g.cmd, 0, 1, &g.stream, &zero);
+    g.own_buffers = 0;
 }
 
 /* ---- memory the title freed --------------------------------------------- */
@@ -4943,6 +4946,154 @@ static struct {
 } s_program;
 static struct { uint32_t revision, round, at; } s_constants;
 
+/* ---- a vertex program as a shader of its own (nv2a_vk_vsh.h) ---- */
+
+/* RECOMP_NV2A_VK_OWN_PROGRAMS, else QUIRK_GENERAL_SHADERS. Without the exact depth. */
+static int s_own_programs;
+
+#define OWN_PROGRAMS 1024u
+typedef struct {
+    Nv2aVkOwnProgram made;      /* id 0: free */
+    int none;                   /* it cannot be: program.vert */
+    uint32_t count, layout[32], words[NV2A_VSH_SLOTS][4];
+} OwnProgram;
+
+/* The batch being drawn's, or NULL, and its vertices. */
+static const Nv2aVkOwnProgram *s_own;
+static const Nv2aVkVertices *s_own_plan;
+
+/* The card's format for attribute a as its header has it; 0: none. */
+static VkFormat attribute_format(const Nv2aVkVertices *v, uint32_t a)
+{
+    static const VkFormat floats[5] = { VK_FORMAT_UNDEFINED, VK_FORMAT_R32_SFLOAT,
+        VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT };
+    static const VkFormat bytes[5] = { VK_FORMAT_UNDEFINED, VK_FORMAT_R8_UNORM,
+        VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8B8_UNORM, VK_FORMAT_R8G8B8A8_UNORM };
+    static const VkFormat shorts[5] = { VK_FORMAT_UNDEFINED, VK_FORMAT_R16_SNORM,
+        VK_FORMAT_R16G16_SNORM, VK_FORMAT_R16G16B16_SNORM, VK_FORMAT_R16G16B16A16_SNORM };
+    static const VkFormat bits[5] = { VK_FORMAT_UNDEFINED, VK_FORMAT_R16_UNORM,
+        VK_FORMAT_R16G16_UNORM, VK_FORMAT_R16G16B16_UNORM, VK_FORMAT_R16G16B16A16_UNORM };
+    const uint32_t *h = &v->header[8 + 4 * a];
+    uint32_t n = h[2] >> 8;
+    VkFormat f;
+    VkFormatProperties can;
+
+    if (!(v->header[3] >> a & 1u))
+        return VK_FORMAT_R32G32B32A32_SFLOAT;       /* the value itself */
+    if (((h[0] | h[1]) & 3u) || h[1] > g.props.limits.maxVertexInputBindingStride || n > 4)
+        return VK_FORMAT_UNDEFINED;
+    switch (h[2] & 0xFFu) {
+    case 0:  f = VK_FORMAT_B8G8R8A8_UNORM; break;
+    case 1:  f = shorts[n]; break;
+    case 2:  f = floats[n]; break;
+    case 4:  f = bytes[n]; break;
+    case 5:  f = bits[n]; break;                    /* own.vert's v_shorts() */
+    case 6:  f = VK_FORMAT_R8G8B8A8_UNORM; break;   /* its bits: own.vert's v_packed() */
+    default: return VK_FORMAT_UNDEFINED;
+    }
+    vkGetPhysicalDeviceFormatProperties(g.phys, f, &can);
+    return can.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT ? f : VK_FORMAT_UNDEFINED;
+}
+
+static VkShaderModule own_shader(const OwnProgram *p, const uint8_t how[16], const uint32_t *from,
+                                 size_t from_words)
+{
+    VkShaderModuleCreateInfo ci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+    VkShaderModule made = VK_NULL_HANDLE;
+    size_t words = 0;
+    uint32_t *code = nv2a_vk_vsh(p->words, p->count, how, from, from_words, &words);
+
+    ci.codeSize = words * 4;
+    ci.pCode = code;
+    if (code && vkCreateShaderModule(g.dev, &ci, NULL, &made) != VK_SUCCESS)
+        made = VK_NULL_HANDLE;
+    free(code);
+    return made;
+}
+
+/* The program of a batch that program.vert would draw, or NULL. */
+static const Nv2aVkOwnProgram *own_program(const Nv2aRawBatch *b, const Nv2aVkVertices *v)
+{
+    static OwnProgram *all;
+    static OwnProgram *last;
+    static uint32_t last_revision, count;
+    uint8_t how[16];
+    uint32_t layout[32], i, n, hash = 0x811C9DC5u;
+    const uint32_t (*words)[4] = b->program + b->program_start;
+    OwnProgram *p;
+
+    if (!all && !(all = (OwnProgram *)calloc(OWN_PROGRAMS, sizeof *all)))
+        return NULL;
+    /* An array's type, size and whether its place and stride are whole words; the
+     * strides (set at the draw instead, Arm's r38p1 drew nothing). */
+    for (i = 0; i < 16; i++) {
+        const uint32_t *h = &v->header[8 + 4 * i];
+
+        layout[i] = v->header[3] >> i & 1u ? 1u << 31 | h[2] | ((h[0] | h[1]) & 3u) << 16 : 0;
+        layout[16 + i] = v->header[3] >> i & 1u ? h[1] : 0;
+    }
+    if (last && last_revision == b->program_revision && !memcmp(last->layout, layout, sizeof layout))
+        return last->none ? NULL : &last->made;
+    n = s_program.info.count;
+    for (i = 0; i < 4 * n; i++)
+        hash = (hash ^ words[i / 4][i % 4]) * 0x01000193u;
+    for (i = 0; i < 32; i++)
+        hash = (hash ^ layout[i]) * 0x01000193u;
+    for (i = (hash ^ hash >> 16) % OWN_PROGRAMS; all[i].made.id; i = (i + 1) % OWN_PROGRAMS)
+        if (all[i].count == n && !memcmp(all[i].layout, layout, sizeof layout)
+            && !memcmp(all[i].words, words, n * sizeof *words))
+            break;
+    p = &all[i];
+    if (!p->made.id) {
+        if (count == OWN_PROGRAMS - 1) {
+            say_once(27, "too many vertex programs", count);
+            return NULL;
+        }
+        p->made.id = ++count;
+        p->count = n;
+        memcpy(p->layout, layout, sizeof layout);
+        memcpy(p->words, words, n * sizeof *words);
+        for (i = 0; i < 16; i++) {
+            p->made.format[i] = attribute_format(v, i);
+            p->made.stride[i] = layout[16 + i];
+            p->none |= !p->made.format[i];
+            how[i] = !(layout[i] >> 31) ? NV2A_VK_VALUE
+                   : (layout[i] & 0xFFu) == 6 ? NV2A_VK_PACKED
+                   : (layout[i] & 0xFFu) == 5 ? (uint8_t)(NV2A_VK_SHORTS + (layout[i] >> 8 & 15u))
+                   : NV2A_VK_VALUE;
+        }
+        if (!p->none) {
+            p->made.shader = own_shader(p, how, nv2a_vk_own_spv,
+                                        sizeof nv2a_vk_own_spv / 4);
+            p->made.w_shader = own_shader(p, how, nv2a_vk_w_own_spv,
+                                          sizeof nv2a_vk_w_own_spv / 4);
+            p->none = !p->made.shader || !p->made.w_shader;
+        }
+        if (p->none)
+            say_once(28, "a vertex program that has to be interpreted", p->made.id);
+    }
+    last = p;
+    last_revision = b->program_revision;
+    return p->none ? NULL : &p->made;
+}
+
+/* `vertex`: where the batch's header is, in words. */
+static void own_buffers(const Nv2aVkVertices *v, uint32_t vertex)
+{
+    VkBuffer from[16];
+    VkDeviceSize at[16];
+    uint32_t i;
+
+    for (i = 0; i < 16; i++) {
+        int array = v->header[3] >> i & 1u;
+
+        from[i] = g.stream;
+        at[i] = array ? v->header[8 + 4 * i] : (VkDeviceSize)(vertex + 8 + 4 * i) * 4;
+    }
+    vkCmdBindVertexBuffers(g.cmd, 0, 16, from, at);
+    g.own_buffers = 1;
+}
+
 /* Where the arrays are read from, as guest address 0: the window's unguarded
  * view if they are all in the window. */
 static const uint8_t *vertices_memory(const Nv2aVkVertices *v)
@@ -5318,8 +5469,9 @@ static int submit(const GpuDraw *d, uint32_t verts, uint32_t vertex, uint32_t in
     VkDeviceSize vbytes = (VkDeviceSize)verts * sizeof(Nv2aVshOutput);
     VkDeviceSize ibytes = (VkDeviceSize)indices * 4, at, vat, iat, dat;
     Nv2aVkPipeline *instead;
-    VkPipeline pipe = nv2a_vk_pipeline_for(key, d, key & KEY_FIXED ? s_fixed : NULL, &instead);
-    uint32_t push[2];
+    VkPipeline pipe = nv2a_vk_pipeline_for(key, d, key & KEY_FIXED ? s_fixed : NULL,
+                                           verts ? NULL : s_own, &instead);
+    uint32_t push[3];
     uint8_t *map;
     int count;
 
@@ -5355,6 +5507,15 @@ static int submit(const GpuDraw *d, uint32_t verts, uint32_t vertex, uint32_t in
         vkCmdSetScissor(g.cmd, 0, 1, &clip);
     push[0] = g.last_index;
     push[1] = vertex;
+    push[2] = s_constants.at / 4;
+    if (!verts && s_own) {
+        own_buffers(s_own_plan, vertex);
+    } else if (verts && g.own_buffers) {
+        VkDeviceSize zero = 0;
+
+        vkCmdBindVertexBuffers(g.cmd, 0, 1, &g.stream, &zero);
+        g.own_buffers = 0;
+    }
     vkCmdPushConstants(g.cmd, g.layout,
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                        sizeof push, push);
@@ -6111,6 +6272,7 @@ static int draw(const Nv2aRawBatch *b)
     as.zeta = zeta_used();
     as.ahead = 0;
     key = draw_key(b, gpu, topo, fill, &scissor, &as, &d);
+    s_own = gpu == 1 && s_own_programs && !(key & KEY_EXACT) ? own_program(b, &plan) : NULL;
     draw_open(b, &plan, indices, fill, key);
     batch_state(b);
     if (draws_lines(topo, fill))
@@ -6126,6 +6288,8 @@ static int draw(const Nv2aRawBatch *b)
         memcpy(map, s_edges.limits, s_edges.count * 16u);
         d.limits = (uint32_t)(at / 16);
     }
+    s_own_plan = &plan;
+    s_stats.own_programs += s_own != NULL;
     sides = fill[0] != fill[1] ? 2 : 1;             /* back faces after front ones */
     for (i = 0; i < sides; i++) {
         fill_state(b, fill[i], sides == 1 ? VK_CULL_MODE_NONE
@@ -7887,6 +8051,8 @@ static const char *start(void)
     g.samples = samples_wanted();
     if (quirk(QUIRK_GENERAL_SHADERS))
         nv2a_vk_shader_compile(NV2A_VK_COMPILE_SYNC);
+    e = getenv("RECOMP_NV2A_VK_OWN_PROGRAMS");
+    s_own_programs = e && *e ? strcmp(e, "0") != 0 : quirk(QUIRK_GENERAL_SHADERS);
     e = getenv("RECOMP_NV2A_VK_SHADER_COMPILE");
     if (e)
         nv2a_vk_shader_compile_named(e);

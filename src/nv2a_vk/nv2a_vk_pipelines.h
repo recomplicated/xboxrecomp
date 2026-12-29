@@ -143,10 +143,21 @@ void nv2a_vk_shader_compile_named(const char *e);   /* RECOMP_NV2A_VK_SHADER_COM
 
 typedef struct Nv2aVkPipeline Nv2aVkPipeline;
 
+/* One vertex program with one layout of its attributes, as a shader of its own
+ * (nv2a_vk_vsh.h). Attribute a comes from binding a. */
+typedef struct {
+    uint32_t id;                /* from 1 */
+    VkShaderModule shader, w_shader;    /* the latter with KEY_RECIPROCAL */
+    VkFormat format[16];
+    uint32_t stride[16];
+} Nv2aVkOwnProgram;
+
 /* `fixed`: with KEY_FIXED, its NV2A_VK_FIXED_WORDS; else NULL.
+ * `program`: instead of program.vert, in the state's own pipeline; or NULL.
  * To draw with now; 0: none can be made. *instead: the state's own, while it is still to
  * come; else NULL. Waits only where the general one is not there either. */
 VkPipeline nv2a_vk_pipeline_for(uint64_t key, const GpuDraw *d, const uint32_t *fixed,
+                                const Nv2aVkOwnProgram *program,
                                 Nv2aVkPipeline **instead);
 
 /* For each frame, what it shaded with general pipelines, and instead of which: the most

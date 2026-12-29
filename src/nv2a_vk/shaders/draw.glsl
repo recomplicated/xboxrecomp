@@ -59,6 +59,9 @@ layout(constant_id = 0) const bool TWO_SIDED = false;
 layout(push_constant) uniform Push {
     uint index;         // into draws
     uint vertex;        // program.vert: where its header is, in words
+#ifdef OWN_PROGRAM
+    uint constants;     // where the title's are, in fours of words
+#endif
 } push;
 
 // Fog distances past any real one: an infinite distance (W fog on a vertex

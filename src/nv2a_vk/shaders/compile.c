@@ -131,6 +131,9 @@ int main(int argc, char **argv)
         "#define RECIPROCAL\n");
     one(out, argv[1], "program.vert", "nv2a_vk_w_prog_spv", GLSLANG_STAGE_VERTEX,
         "#define RECIPROCAL\n");
+    one(out, argv[1], "own.vert", "nv2a_vk_own_spv", GLSLANG_STAGE_VERTEX, "");
+    one(out, argv[1], "own.vert", "nv2a_vk_w_own_spv", GLSLANG_STAGE_VERTEX,
+        "#define RECIPROCAL\n");
     one(out, argv[1], "fixed.vert", "nv2a_vk_fixed_spv", GLSLANG_STAGE_VERTEX, "");
     one(out, argv[1], "fixed.vert", "nv2a_vk_w_fixed_spv", GLSLANG_STAGE_VERTEX,
         "#define RECIPROCAL\n");

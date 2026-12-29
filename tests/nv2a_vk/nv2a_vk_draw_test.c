@@ -2002,6 +2002,7 @@ static void test_depth_writers(void)
 
 static void test_programs(void)
 {
+    const char *own = getenv("RECOMP_NV2A_VK_OWN_PROGRAMS");
     unsigned round, i, bad = 0, done = 0;
     Nv2aVkStats was, st;
 
@@ -2074,6 +2075,8 @@ static void test_programs(void)
     nv2a_vk_stats(&st);
     CHECK(done > 125 && bad * 100 <= done);
     CHECK(st.programs - was.programs == done);
+    if (own && *own == '1')                     /* none was interpreted */
+        CHECK(st.own_programs - was.own_programs == done);
     printf("programs: %u compared, %u differ\n", done, bad);
 }
 
@@ -2185,7 +2188,8 @@ static void test_vertex_formats(void)
 {
     const float f[4] = { 0.25f, 0.5f, 0.75f, 0.125f };
     const uint8_t u[4] = { 0x10, 0x20, 0x30, 0x40 };
-    const int16_t s[4] = { 8192, 16384, 24575, 4096 }, w[4] = { 1, 0, 1, 1 };
+    const int16_t s[4] = { 8192, 16384, 24575, 4096 }, w[4] = { 1, 0, 1, 1 },
+                  below[4] = { -1, 1, -32768, 1 };
     const uint32_t c = 0x80FF4020u, cmp = 511u | 1023u << 11 | 255u << 22;
     const uint32_t at = 0x60000u;
     unsigned off;
@@ -2209,6 +2213,8 @@ static void test_vertex_formats(void)
         CHECK(close_to(format_result(0x31, at + off, s, 6), 0xFF4080BFu, 1));
         CHECK(close_to(format_result(0x21, at + off, s, 4), 0xFF408000u, 1));
         CHECK(format_result(0x45, at + off, w, 8) == 0xFFFF00FFu);
+        CHECK(format_result(0x45, at + off, below, 8) == 0xFF00FF00u);
+        CHECK(format_result(0x25, at + off, w, 4) == 0xFFFF0000u);
         CHECK(close_to(format_result(0x16, at + off, &cmp, 4), 0xFF80FF80u, 1));
     }
     CHECK(close_to(format_result(0x72, at, f, 12), 0xFF4080BFu, 1));    /* 3W */

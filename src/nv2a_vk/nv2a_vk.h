@@ -268,6 +268,7 @@ typedef struct {
     unsigned refused;           /* draws and clears into a target the card
                                  * cannot draw: not drawn */
     unsigned programs;          /* draws whose vertices the GPU transformed */
+    unsigned own_programs;      /* those with the program as a shader of its own */
     unsigned specialized_draws; /* draws with a pipeline of their state's own */
     unsigned specialized_pipelines;     /* such pipelines, */
     unsigned specialized_due;   /* and those still to compile */

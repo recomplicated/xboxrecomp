@@ -26,7 +26,7 @@ static const struct { uint32_t quirk; const char *name; } s_names[] = {
     { QUIRK_PART_CLEAR, "part-clear" },
     /* The general shaders are far too slow to compile (over nine minutes on a Mali-G68) or to
      * draw with (a frame on an Adreno 740: 100 ms, about 10 without). Each pipeline is
-     * compiled for its state before its first draw. */
+     * compiled for its state before its first draw, each vertex program as its own shader. */
     { QUIRK_GENERAL_SHADERS, "general-shaders" },
     /* A pass cut in two by a submit is drawn from memory again: submits come between
      * passes. It gained nothing on an Adreno 740. */
