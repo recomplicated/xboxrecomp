@@ -426,9 +426,11 @@ static void pb_consume(const uint8_t *mem, uint32_t put, uint32_t *words)
         s_pend_i++;
         s_pend_left--;
         (*words)++;
-        if (s_exec_enabled)
+        if (s_exec_enabled && !(s_pend_i & 7))
             xbox_Nv2aAckKickoff();
     }
+    if (s_exec_enabled)
+        xbox_Nv2aAckKickoff();
 }
 
 /* Whether header `w` may start immediate vertex data: increasing, subchannel

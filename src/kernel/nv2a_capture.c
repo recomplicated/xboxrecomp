@@ -49,11 +49,6 @@ static unsigned s_count;
 static char     s_name[2][1024];        /* the last file, for the menu */
 static volatile int s_named = -1, s_busy;
 
-static uint32_t s_val[REGS];
-static uint8_t  s_set[REGS];
-static float    s_attr_now[16][4];
-static int      s_attr_known;
-
 /* What each DMA offset seen since boot resolved to, by 4 KB page: offsets
  * resolve a page at a time, so a page's first answer holds for all of it, and
  * an offset that disagrees is kept on its own. Found by indexing, never
@@ -342,11 +337,6 @@ static void on_batch(const Nv2aRawBatch *b)
 {
     uint32_t i, lo = 0xFFFFFFFFu, hi = 0;
 
-    for (i = 0; i < 16; i++)
-        memcpy(s_attr_now[i], b->attrs[i].current, sizeof s_attr_now[i]);
-    s_attr_known = 1;
-    if (!s_left)
-        return;
     save_zeta(b->target);
     if (!b->inline_data && b->index_count) {
         for (i = 0; i < b->index_count; i++) {
@@ -407,10 +397,7 @@ static uint8_t  s_sub_set[8][SUB_REGS];
 
 static void on_word(uint32_t subch, uint32_t method, uint32_t param)
 {
-    if (subch == 0) {
-        s_val[(method & 0x1FFCu) / 4] = param;
-        s_set[(method & 0x1FFCu) / 4] = 1;
-    } else if (subch < 8 && method < 0x400) {
+    if (subch && subch < 8 && method < 0x400) {
         s_sub_val[subch][method / 4] = param;
         s_sub_set[subch][method / 4] = 1;
         if (method == 0)
@@ -534,8 +521,12 @@ static void save_state(void)
 {
     uint32_t start, rev, i, k;
     const uint32_t (*program)[4] = nv2a_vsh_program_memory(&start, &rev);
-    const float (*constants)[4] = nv2a_vsh_constants(&rev);
+    const float (*constants)[4] = nv2a_vsh_constants(&rev), (*attrs)[4];
+    const uint32_t *val;
+    const uint8_t *set;
     int pass;
+
+    nv2a_pb_exec_state(&val, &set, &attrs);
 
     /* The texture formats go last: for a swizzled texture they set the size,
      * which the image rectangle would overwrite. */
@@ -543,8 +534,8 @@ static void save_state(void)
         for (i = 0; i < REGS; i++) {
             uint32_t m = i * 4;
             int format = m >= 0x1B00 && m < 0x1C00 && (m & 0x3F) == 0x04;
-            if (s_set[i] && !is_action(m) && format == pass)
-                put_word(m, s_val[i]);
+            if (set[i] && !is_action(m) && format == pass)
+                put_word(m, val[i]);
         }
     put_word(0x1E9C, 0);
     for (i = 0; i < NV2A_VSH_SLOTS; i++)
@@ -555,14 +546,14 @@ static void save_state(void)
         for (k = 0; k < 4; k++)
             put_float(0x0B80 + 4 * k, constants[i][k]);
     put_resolves();
-    if (s_set[0x1E9C / 4])
-        put_word(0x1E9C, s_val[0x1E9C / 4]);
-    if (s_set[0x1EA4 / 4])
-        put_word(0x1EA4, s_val[0x1EA4 / 4]);
+    if (set[0x1E9C / 4])
+        put_word(0x1E9C, val[0x1E9C / 4]);
+    if (set[0x1EA4 / 4])
+        put_word(0x1EA4, val[0x1EA4 / 4]);
     /* Attribute 0 is the position: writing it would emit a vertex. */
-    for (i = 1; s_attr_known && i < 16; i++)
+    for (i = 1; i < 16; i++)
         for (k = 0; k < 4; k++)
-            put_float(0x1A00 + 16 * i + 4 * k, s_attr_now[i][k]);
+            put_float(0x1A00 + 16 * i + 4 * k, attrs[i][k]);
     /* The 2D objects, bound long before: each subchannel's object, then its
      * state; not the blit's SIZE, which copies. */
     for (k = 1; k < 8; k++) {
@@ -762,7 +753,7 @@ static void path_default(void)
 void nv2a_capture_init(void)
 {
     static const Nv2aCaptureHooks hooks = {
-        on_word, on_resolved, on_batch, on_clear, on_flip, on_read, saving
+        on_word, on_resolved, on_batch, on_clear, on_flip, on_read, saving, 1
     };
     const char *n = getenv("RECOMP_FRAME_CAPTURE_FRAMES");
     const char *k = getenv("RECOMP_FRAME_CAPTURE_EVERY");

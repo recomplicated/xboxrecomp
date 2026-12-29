@@ -103,10 +103,24 @@ static uint32_t dma_resolve_offset(uint32_t offset)
 
 /* Who is saving what the GPU is asked to do (nv2a_capture.h), if anyone. */
 static const Nv2aCaptureHooks *s_capture;
+static uint8_t s_reg_set[0x2000 / 4];
 
 void nv2a_pb_exec_set_capture(const Nv2aCaptureHooks *hooks)
 {
     s_capture = hooks;
+}
+
+/* Whether it wants every batch and word now. */
+static int capturing(void)
+{
+    return s_capture && (!s_capture->only_saved || s_capture->saving());
+}
+
+void nv2a_pb_exec_state(const uint32_t **reg, const uint8_t **set, const float (**attrs)[4])
+{
+    *reg = g_gpu_reg;
+    *set = s_reg_set;
+    *attrs = (const float (*)[4])g_gpu.imm_attr;
 }
 
 uint32_t nv2a_dma_resolve(uint32_t offset)
@@ -1683,7 +1697,7 @@ static void flip_dump(void)
 
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 {
-    if (s_capture)
+    if (capturing() || (s_capture && subch))
         s_capture->word(subch, method, param);
     if (method == 0) {
         uint32_t inst = object_instance(param);
@@ -1721,8 +1735,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          * position included (gpu lab v14-v19, attr.fresh): imm_attr
          * starts zeroed. */
     }
-    if (subch == 0)                        /* the 3D class's register file */
+    if (subch == 0) {                      /* the 3D class's register file */
         g_gpu_reg[(method & 0x1FFCu) / 4] = param;
+        s_reg_set[(method & 0x1FFCu) / 4] = 1;
+    }
     /* Immediate vertex data, a method per attribute: straight on, past the
      * checks below, none of which handles these. */
     if (subch == 0 && imm_register(method) && imm_vertex_method(method, param))
@@ -1889,7 +1905,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             /* Three ways a batch can have arrived, and only one is in use at
              * a time: vertices completed by SET_VERTEX4F, a payload written
              * with INLINE_ARRAY, or indices into the title's own arrays. */
-            if (s_capture && g_gpu.prim
+            if (capturing() && g_gpu.prim
                     && (g_gpu.imm_count || g_gpu.inline_count || g_gpu.idx_count)) {
                 RawBatch r;
                 fill_raw_batch(&r, g_gpu.imm_count || g_gpu.inline_count);

@@ -56,7 +56,7 @@ static void hook_clear(const Nv2aTarget *t)
 static void hook_flip(void) {}
 static int  hook_saving(void) { return 0; }
 static const Nv2aCaptureHooks s_hooks = {
-    hook_word, hook_resolved, hook_batch, hook_clear, hook_flip, NULL, hook_saving
+    hook_word, hook_resolved, hook_batch, hook_clear, hook_flip, NULL, hook_saving, 0
 };
 
 #if defined(XBOXRECOMP_NV2A_VK)

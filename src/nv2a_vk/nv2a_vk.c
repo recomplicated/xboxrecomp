@@ -6215,9 +6215,13 @@ static uint32_t draw_primitives(const Nv2aRawBatch *b, const Nv2aVkVertices *pla
         *topo = TOPO_LINES;
         fill[0] = fill[1] = VK_POLYGON_MODE_FILL;
     }
-    if (!plan->gather)
+    if (!plan->gather) {
+        const uint32_t *from = b->indices;
+        uint32_t *index = s_index, first = plan->first;
+
         for (i = 0; i < indices; i++)
-            s_index[i] = b->indices[s_index[i]] - plan->first;
+            index[i] = from[index[i]] - first;
+    }
     return indices;
 }
 

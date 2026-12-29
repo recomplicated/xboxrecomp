@@ -39,7 +39,14 @@ typedef struct {
      * (indices, inline vertices, vertex program constants) need not be
      * passed. */
     int (*saving)(void);
+    /* 1: when not, neither are batches nor the 3D class's words, whose state is
+     * asked for instead (nv2a_pb_exec_state). */
+    int only_saved;
 } Nv2aCaptureHooks;
+
+/* The 3D class's registers by method / 4 as the title last wrote them, which it
+ * ever wrote, and the vertex attributes' current values. */
+void nv2a_pb_exec_state(const uint32_t **reg, const uint8_t **set, const float (**attrs)[4]);
 
 /* NULL: no hooks. Before the title submits work. */
 void nv2a_pb_exec_set_capture(const Nv2aCaptureHooks *hooks);
