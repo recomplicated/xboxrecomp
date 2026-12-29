@@ -38,7 +38,9 @@ static uint32_t s_count;                /* frames closed; the last is count - 1 
 static uint32_t s_first;                /* the first since timing started */
 static uint64_t s_frame_ns, s_phase_ns; /* when each began */
 static uint64_t s_spent[NV2A_PERF_PHASES];
-static float s_gpu;                     /* known already of the open frame */
+static float s_gpu, s_gpu_window;       /* known already of the open frame; locked */
+static struct { uint64_t from, to; } s_busy[NV2A_PERF_BUSY];    /* the GPU, locked: */
+static uint32_t s_busy_at;              /* no two at the same time, the oldest here */
 static uint32_t s_shown[KEPT];          /* frames, by number, locked as above, */
 static float s_shown_ms[KEPT];          /* that were shown, so long after one */
 static uint64_t s_shown_ns;             /* the last was; its thread's */
@@ -135,7 +137,6 @@ static void frame_begins(uint64_t now)
     memset(s_spent, 0, sizeof s_spent);
     for (k = 0; k < NV2A_PERF_PARTS; k++)
         s_seen_was[k] = s_seen[k];
-    s_gpu = -1.0f;
 }
 
 static void log_line(void)
@@ -157,7 +158,7 @@ static void log_line(void)
                  s.phase[NV2A_PERF_GPU], s.phase[NV2A_PERF_BACK],
                  s.phase[NV2A_PERF_TRAP]);
     if (s.gpu_frames)
-        xbox_HostLog("%.2f", s.gpu);
+        xbox_HostLog("%.2f, %.2f of it the window's", s.gpu, s.gpu_window);
     else
         xbox_HostLog("not known");
     if (s.shown.n)
@@ -189,6 +190,8 @@ void nv2a_perf_frame(void)
         sampling = 1;
         lock();
         s_first = s_count;
+        s_gpu = -1.0f;
+        s_gpu_window = 0.0f;
         s_shown[s_count % KEPT] = 0;    /* of the frame that was left open */
         s_sent = 0;
         unlock();
@@ -207,6 +210,9 @@ void nv2a_perf_frame(void)
     for (k = 0; k < NV2A_PERF_PARTS; k++)
         r->part[k] = s_seen[k] - s_seen_was[k];
     r->gpu = s_gpu;
+    r->gpu_window = s_gpu_window;
+    s_gpu = -1.0f;
+    s_gpu_window = 0.0f;
     s_count++;
     unlock();
     frame_begins(s_phase_ns);
@@ -221,33 +227,52 @@ uint64_t nv2a_perf_flip_ns(void) { return s_frame_ns; }
 
 uint32_t nv2a_perf_frame_open(void) { return nv2a_perf_timing ? s_count + 1 : 0; }
 
-void nv2a_perf_gpu(uint32_t frame, double ms)
+static void gpu_adds(uint32_t frame, double ms, int window)
 {
-    float *to;
-
-    if (frame <= s_first || s_count + 1 - frame > KEPT)     /* or still to come */
-        return;
     lock();
-    to = frame == s_count + 1 ? &s_gpu : &s_rec[(frame - 1) % KEPT].gpu;
-    *to = (*to < 0.0f ? 0.0f : *to) + (float)ms;
+    if (frame > s_first && s_count + 1 - frame <= KEPT) {   /* and not still to come */
+        int open = frame == s_count + 1;
+        Nv2aPerfFrame *r = &s_rec[(frame - 1) % KEPT];
+        float *to = open ? &s_gpu : &r->gpu;
+
+        *to = (*to < 0.0f ? 0.0f : *to) + (float)ms;
+        if (window)
+            *(open ? &s_gpu_window : &r->gpu_window) += (float)ms;
+    }
     unlock();
 }
 
-uint64_t nv2a_perf_gpu_ticks(const uint64_t *t, uint32_t n, uint64_t *clocked)
+void nv2a_perf_gpu(uint32_t frame, double ms) { gpu_adds(frame, ms, 0); }
+
+void nv2a_perf_gpu_window(uint32_t frame, double ms) { gpu_adds(frame, ms, 1); }
+
+/* What of this is in none of s_busy from the i-th on, which then has it too. The old
+ * ones go, so what the clock said before it started again is soon forgotten. */
+static uint64_t busy_adds(uint64_t from, uint64_t to, uint32_t i)
+{
+    if (from >= to)
+        return 0;
+    for (; i < NV2A_PERF_BUSY; i++) {
+        const uint64_t a = s_busy[i].from, b = s_busy[i].to;
+
+        if (a < to && b > from)
+            return busy_adds(from, a, i + 1) + busy_adds(b, to, i + 1);
+    }
+    s_busy[s_busy_at].from = from;
+    s_busy[s_busy_at].to = to;
+    s_busy_at = (s_busy_at + 1) % NV2A_PERF_BUSY;
+    return to - from;
+}
+
+uint64_t nv2a_perf_gpu_ticks(const uint64_t *t, uint32_t n)
 {
     uint64_t ticks = 0;
     uint32_t i;
 
-    for (i = 0; i < n; i++, t += 2) {
-        uint64_t from;
-
-        if (t[1] < *clocked)            /* they end in order: the clock started again */
-            *clocked = 0;
-        from = t[0] > *clocked ? t[0] : *clocked;
-        if (t[1] > from)
-            ticks += t[1] - from;
-        *clocked = t[1];
-    }
+    lock();
+    for (i = 0; i < n; i++)
+        ticks += busy_adds(t[2 * i], t[2 * i + 1], 0);
+    unlock();
     return ticks;
 }
 
@@ -428,7 +453,7 @@ void nv2a_perf_sum(const Nv2aPerfFrame *f, uint32_t have, double ms, Nv2aPerfSta
     uint32_t n = 0, seen = 0, unseen = 0;
     uint32_t part[NV2A_PERF_PARTS] = {0};
     Nv2aPerfPace all;
-    double gpu = 0.0;
+    double gpu = 0.0, window = 0.0;
     int k;
 
     memset(out, 0, sizeof *out);
@@ -455,6 +480,7 @@ void nv2a_perf_sum(const Nv2aPerfFrame *f, uint32_t have, double ms, Nv2aPerfSta
         }
         if (r->gpu >= 0.0f) {
             gpu += r->gpu;
+            window += r->gpu_window;
             out->gpu_frames++;
         }
         if (once > out->once_worst)
@@ -479,5 +505,8 @@ void nv2a_perf_sum(const Nv2aPerfFrame *f, uint32_t have, double ms, Nv2aPerfSta
         out->phase[k] /= n;
     for (k = 0; k < NV2A_PERF_PARTS && out->samples; k++)
         out->part[k] = out->phase[NV2A_PERF_WORK] * part[k] / out->samples;
-    out->gpu = out->gpu_frames ? gpu / out->gpu_frames : 0.0;
+    if (out->gpu_frames) {
+        out->gpu = gpu / out->gpu_frames;
+        out->gpu_window = window / out->gpu_frames;
+    }
 }

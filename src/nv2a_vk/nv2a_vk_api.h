@@ -41,7 +41,7 @@
     F(vkCreateQueryPool) F(vkGetQueryPoolResults) F(vkCmdResetQueryPool) \
     F(vkCmdWriteTimestamp2) F(vkCmdBeginQuery) F(vkCmdEndQuery) \
     F(vkCreateSemaphore) F(vkWaitSemaphores) \
-    F(vkCreateFence) F(vkWaitForFences) F(vkResetFences) F(vkQueueSubmit) \
+    F(vkCreateFence) F(vkGetFenceStatus) F(vkWaitForFences) F(vkResetFences) F(vkQueueSubmit) \
     F(vkCmdPipelineBarrier2) F(vkCmdCopyBufferToImage) F(vkCmdCopyImageToBuffer) \
     F(vkCmdCopyImage) F(vkCmdBlitImage) F(vkCmdResolveImage) F(vkCmdClearDepthStencilImage) \
     F(vkCmdBeginRendering) F(vkCmdEndRendering) F(vkCmdClearAttachments) \

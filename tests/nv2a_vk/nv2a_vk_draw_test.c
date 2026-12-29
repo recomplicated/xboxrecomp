@@ -7836,6 +7836,7 @@ static void test_present(void)
     }
     nv2a_perf_stats(1e9, &perf);
     CHECK(perf.frames == 11 && perf.shown.n == 10 && perf.skipped == 0);
+    CHECK(perf.gpu_window > 0.0 && perf.gpu_window < perf.gpu);     /* what that took too */
     nv2a_perf_set(0);
 
     /* Its window closed, the title goes on. */

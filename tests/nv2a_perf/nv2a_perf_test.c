@@ -176,7 +176,10 @@ static void test_gpu(void)
     nv2a_perf_gpu(a - 1, 100.0);        /* from before */
     frame(10.0);                        /* and one that stays unknown */
     s = stats(1000);
-    CHECK(s.frames == 3 && s.gpu_frames == 2 && near_to(s.gpu, 5));
+    CHECK(s.frames == 3 && s.gpu_frames == 2 && near_to(s.gpu, 5) && s.gpu_window == 0.0);
+    nv2a_perf_gpu_window(b, 1.0);
+    s = stats(1000);
+    CHECK(s.gpu_frames == 2 && near_to(s.gpu, 5.5) && near_to(s.gpu_window, 0.5));
     nv2a_perf_set(0);
     frame(1.0);
     nv2a_perf_gpu(a, 100.0);
@@ -398,14 +401,27 @@ static int test_log(void)
 static void test_gpu_ticks(void)
 {
     const uint64_t apart[] = { 100, 150, 200, 260 }, over[] = { 250, 300, 280, 320 };
-    const uint64_t again[] = { 5, 25 }, across[] = { 900, 1000, 10, 40 };
-    uint64_t clocked = 0;
+    const uint64_t again[] = { 5, 25 }, around[] = { 90, 400 }, none[] = { 500, 500, 600, 550 };
+    uint64_t t[2], i;
 
-    CHECK(nv2a_perf_gpu_ticks(apart, 2, &clocked) == 110 && clocked == 260);
-    CHECK(nv2a_perf_gpu_ticks(over, 2, &clocked) == 60 && clocked == 320);  /* once */
-    CHECK(nv2a_perf_gpu_ticks(again, 1, &clocked) == 20 && clocked == 25);  /* from 0 */
-    CHECK(nv2a_perf_gpu_ticks(across, 2, &clocked) == 130 && clocked == 40);
-    CHECK(nv2a_perf_gpu_ticks(across, 0, &clocked) == 0 && clocked == 40);
+    CHECK(nv2a_perf_gpu_ticks(apart, 2) == 110);
+    CHECK(nv2a_perf_gpu_ticks(over, 2) == 60);          /* once */
+    CHECK(nv2a_perf_gpu_ticks(again, 1) == 20);         /* from 0 */
+    CHECK(nv2a_perf_gpu_ticks(around, 1) == 10 + 50 + 80);      /* the gaps in it */
+    CHECK(nv2a_perf_gpu_ticks(around, 1) == 0);
+    CHECK(nv2a_perf_gpu_ticks(none, 2) == 0 && nv2a_perf_gpu_ticks(around, 0) == 0);
+    /* The clock reaches what it said before it started again: forgotten by then. */
+    t[0] = 1000000;
+    t[1] = 2000000;
+    CHECK(nv2a_perf_gpu_ticks(t, 1) == 1000000);
+    for (i = 0; i < NV2A_PERF_BUSY; i++) {
+        t[0] = 1000 + 20 * i;
+        t[1] = t[0] + 10;
+        CHECK(nv2a_perf_gpu_ticks(t, 1) == 10);
+    }
+    t[0] = 1500000;
+    t[1] = 1500100;
+    CHECK(nv2a_perf_gpu_ticks(t, 1) == 100);
 }
 
 int main(int argc, char **argv)

@@ -243,6 +243,9 @@ typedef struct {
     VkCommandBuffer cmd;
     VkFence fence;
     VkSemaphore acquired;
+    VkQueryPool clock;          /* when the GPU began and ended, or none */
+    int clocked;                /* and that is still to be read */
+    uint32_t frame;             /* whose picture it was, 0: one shown again */
     /* The display palette's pass (palette_now). */
     VkDescriptorSet set;
     VkBuffer rgb_buffer;
@@ -262,6 +265,7 @@ static struct {
     int shared;
     VkSemaphore timeline;
     VkPhysicalDeviceMemoryProperties mem;
+    double tick_ms;             /* of the GPU's clock; 0: it has none */
 
 #if defined(_WIN32)
     HWND window;
@@ -860,6 +864,37 @@ static void read_done(Read *r, Slot *s, int want)
 
 /* ---- the video overlay ---------------------------------------------------- */
 
+/* The GPU's time with a slot, for `frame`. */
+static void clock_begin(Slot *s, uint32_t frame)
+{
+    if (!s->clock)
+        return;
+    s->frame = frame;
+    s->clocked = 1;
+    vkCmdResetQueryPool(s->cmd, s->clock, 0, 2);
+    vkCmdWriteTimestamp2(s->cmd, VK_PIPELINE_STAGE_2_NONE, s->clock, 0);
+}
+
+static void clock_end(Slot *s)
+{
+    if (s->clock)
+        vkCmdWriteTimestamp2(s->cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, s->clock, 1);
+}
+
+/* Once it is done. A picture shown again is no frame's, but what it took is not the next
+ * one's either. */
+static void clock_read(Slot *s)
+{
+    uint64_t t[2];
+
+    if (!s->clocked || vkGetFenceStatus(p.dev, s->fence) != VK_SUCCESS)
+        return;
+    s->clocked = 0;
+    if (vkGetQueryPoolResults(p.dev, s->clock, 0, 2, sizeof t, t, sizeof t[0],
+                              VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+        nv2a_perf_gpu_window(s->frame, (double)nv2a_perf_gpu_ticks(t, 1) * p.tick_ms);
+}
+
 static int picture_make(Picture *pic, VkFormat format, uint32_t w, uint32_t h);
 static int image_make(Picture *pic, VkFormat format, uint32_t w, uint32_t h,
                       VkImageUsageFlags usage);
@@ -912,7 +947,7 @@ static int over_make(void)
 
 /* The picture, or black, with the overlay over it: in over_px, for p.over.
  * 0: not possible, and the overlay is not drawn. */
-static int over_draw(const Picture *pic)
+static int over_draw(const Picture *pic, uint32_t frame)
 {
     static const VkClearColorValue black = { { 0, 0, 0, 1 } };
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
@@ -939,6 +974,7 @@ static int over_draw(const Picture *pic)
     vkResetCommandPool(p.dev, s->pool, 0);
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(s->cmd, &bi);
+    clock_begin(s, frame);
     barrier(s->cmd, p.over.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             VK_ACCESS_2_TRANSFER_READ_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     vkCmdClearColorImage(s->cmd, p.over.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1,
@@ -969,6 +1005,7 @@ static int over_draw(const Picture *pic)
     d.memoryBarrierCount = 1;
     d.pMemoryBarriers = &host;
     vkCmdPipelineBarrier2(s->cmd, &d);
+    clock_end(s);
     vkEndCommandBuffer(s->cmd);
     if (pic) {
         ti.waitSemaphoreValueCount = 1;
@@ -988,6 +1025,7 @@ static int over_draw(const Picture *pic)
     nv2a_vk_present_unlock(1);
     if (r != VK_SUCCESS || vkWaitForFences(p.dev, 1, &s->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
         return 0;                       /* lost: the next submission says so */
+    clock_read(s);
     xbox_FramebufferOverlay(p.over_px);
     return 1;
 }
@@ -1304,8 +1342,8 @@ static void draw_record(Slot *s, const Picture *pic, VkImage from, uint32_t imag
         nv2a_vk_window_draw_done(slot, s->cmd);
 }
 
-static void record(Slot *s, const Picture *pic, uint32_t image, int panel, Read *read, int pal,
-                   int smooth)
+static void record(Slot *s, const Picture *pic, uint32_t frame, uint32_t image, int panel,
+                   Read *read, int pal, int smooth)
 {
     const int drawn = p.draws || panel;
     VkImage to = p.image[image];
@@ -1318,6 +1356,7 @@ static void record(Slot *s, const Picture *pic, uint32_t image, int panel, Read 
     vkResetCommandPool(p.dev, s->pool, 0);
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(s->cmd, &bi);
+    clock_begin(s, frame);
     if (pic == &p.over) {
         VkBufferImageCopy c;
 
@@ -1353,13 +1392,15 @@ static void record(Slot *s, const Picture *pic, uint32_t image, int panel, Read 
         vkCmdCopyImageToBuffer(s->cmd, to, now, read->buffer, 1, &c);
     }
     barrier(s->cmd, to, now, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, wrote, 0);
+    clock_end(s);
     vkEndCommandBuffer(s->cmd);
 }
 
 /* Puts a picture in the window, with the panel or not and the video overlay or
  * not; with that, it may be none. watched: read it back for watch (1), a shot
- * (2). 0: not now. -1: never again. */
-static int show(Picture *pic, int panel, int overlay, int watched)
+ * (2). `frame`: whose picture it is, 0 for one shown before. 0: not now. -1: never
+ * again. */
+static int show(Picture *pic, uint32_t frame, int panel, int overlay, int watched)
 {
     Slot *s = &p.slot[p.next_slot];
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
@@ -1377,8 +1418,11 @@ static int show(Picture *pic, int panel, int overlay, int watched)
 
     step(STEP_WINDOW);
     vkWaitForFences(p.dev, 1, &s->fence, VK_TRUE, UINT64_MAX);
+    for (i = 0; i < SLOTS; i++)
+        clock_read(&p.slot[i]);
+    i = 0;
     step(STEP_FENCE);
-    if (overlay && over_draw(pic))
+    if (overlay && over_draw(pic, frame))
         from = &p.over;
     if (!from)
         return 0;
@@ -1409,7 +1453,7 @@ static int show(Picture *pic, int panel, int overlay, int watched)
         stages[1] |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
     }
     vkResetFences(p.dev, 1, &s->fence);
-    record(s, from, i, panel, reading ? &read : NULL, pal, smooth);
+    record(s, from, frame, i, panel, reading ? &read : NULL, pal, smooth);
     waits[0] = s->acquired;
     waits[1] = p.timeline;
     ti.waitSemaphoreValueCount = 2;
@@ -1582,7 +1626,7 @@ static DWORD WINAPI present_thread(LPVOID unused)
             filter = nv2a_vk_present_filter_is();
             crop = nv2a_vk_present_overscan_is();
             smooth = nv2a_vk_present_smooth_is();
-            ok = show(shown, panel, overlay, (s_watch && s_watch_every == 1) | shot);
+            ok = show(shown, 0, panel, overlay, (s_watch && s_watch_every == 1) | shot);
             at = GetTickCount64();
             was = panel;
             AcquireSRWLockExclusive(&s_lock);
@@ -1594,7 +1638,7 @@ static DWORD WINAPI present_thread(LPVOID unused)
             filter = nv2a_vk_present_filter_is();
             crop = nv2a_vk_present_overscan_is();
             smooth = nv2a_vk_present_smooth_is();
-            ok = show(pic, panel, overlay, (s_watch && count++ % s_watch_every == 0) | shot);
+            ok = show(pic, pic->frame, panel, overlay, (s_watch && count++ % s_watch_every == 0) | shot);
             at = GetTickCount64();
             if (ok > 0) {
                 nv2a_perf_shown(pic->frame);
@@ -1641,6 +1685,11 @@ static void window_opened(void *hwnd);
 void nv2a_vk_present_start(VkInstance instance, VkPhysicalDevice phys, VkDevice dev,
                            uint32_t family, VkQueue queue, int shared, VkSemaphore timeline)
 {
+    VkPhysicalDeviceProperties props;
+
+    vkGetPhysicalDeviceProperties(phys, &props);
+    if (props.limits.timestampComputeAndGraphics)
+        p.tick_ms = (double)props.limits.timestampPeriod / 1e6;
     p.instance = instance;
     p.phys = phys;
     p.dev = dev;
@@ -1818,6 +1867,14 @@ static const char *slot_make(Slot *s)
         || vkCreateFence(p.dev, &fi, NULL, &s->fence) != VK_SUCCESS
         || vkCreateSemaphore(p.dev, &si, NULL, &s->acquired) != VK_SUCCESS)
         return "no command buffer";
+    if (p.tick_ms > 0.0) {
+        VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+
+        qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        qi.queryCount = 2;
+        if (vkCreateQueryPool(p.dev, &qi, NULL, &s->clock) != VK_SUCCESS)
+            s->clock = VK_NULL_HANDLE;
+    }
     return NULL;
 }
 

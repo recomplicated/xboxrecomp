@@ -227,7 +227,6 @@ static struct {
     VkPipelineLayout layout;
     VkSemaphore timeline;       /* the number of the last submission done */
     uint64_t submits;           /* of the last one made */
-    uint64_t clocked;           /* GPU time counted up to here, in its ticks */
     VkQueryPool counts;
     uint32_t counted;           /* queries begun */
     int counting;               /* the last of them is open */
@@ -993,8 +992,7 @@ static void submit_commands(int last)
 
 static void submit_frame(void) { submit_commands(1); }
 
-/* The GPU's time for a frame it is done with; called in the order they were
- * submitted. */
+/* The GPU's time for a frame it is done with. */
 static void frame_clock(Frame *f)
 {
     uint64_t t[2 * FRAME_SUBMITS];
@@ -1004,7 +1002,7 @@ static void frame_clock(Frame *f)
         || vkGetQueryPoolResults(g.dev, f->clock, 0, 2 * f->used, sizeof t, t, sizeof t[0],
                                  VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
         return;
-    ms = (double)nv2a_perf_gpu_ticks(t, f->used, &g.clocked)
+    ms = (double)nv2a_perf_gpu_ticks(t, f->used)
        * (double)g.props.limits.timestampPeriod / 1e6;
     s_stats.gpu_ms += ms;
     nv2a_perf_gpu(f->perf, ms);

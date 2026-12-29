@@ -979,7 +979,7 @@ start of a frame.
 | work | that thread busy, split into commands, draws, vertices and textures |
 | once only | pipelines and textures made: not for every frame to do |
 | waits | for the title to send more, for the held flip, for the GPU, copying back (with the wait for the GPU to have drawn what is copied, not counted again under the GPU), for the title's interrupt to answer a software method |
-| gpu | the card busy, by its own clock, not a part of the above |
+| gpu | the card busy, by its own clock, not a part of the above; and how much of it went to the window: scaling, edge smoothing, the panel and the menu |
 
 Work, once only and waits add up to the frame, to the clock's precision: they
 are timed, each without what happens inside it. The split of the work is not
@@ -997,7 +997,10 @@ it costs nothing that shows (14.3). The same picture, byte for byte.
 
 A frame may be several submissions, for visibility tests. Each has its own two
 timestamps; before, a frame was timed from its first to its last command, with
-the time between two submissions.
+the time between two submissions. The window's come from the presenting thread, for the
+frame whose picture it shows. The two queues can overlap, so the busy stretches of both
+go into one list and a moment counts once, for the one told of first. A picture shown
+again, with the title stopped, is no frame's.
 
 Not done: the software rasteriser's work is under "draws" whole, and a
 title that spins, waiting, is not told from one that works.
@@ -1017,7 +1020,7 @@ picture.
 | | |
 |---|---|
 | FRAME TIME | a line, the time between pictures handed to the window: level when the pace is even, a peak for a late one, a dip for one too many. |
-| CPU / GPU TIME | the render thread (work, once only, copying back) and the GPU. They work at the same time: the one over the line is what makes the frame late. The numbers are the average of two seconds |
+| CPU / GPU TIME | the render thread (work, once only, copying back) and the GPU, the window's part too. They work at the same time: the one over the line is what makes the frame late. The numbers are the average of two seconds |
 | LATE FRAMES | a bar for each late frame, as high as it was late, in the colour of [what was to blame](#which-step-made-a-frame-late); how many of each, and the last one in words |
 | SPARE TIME | how long before its vblank a frame was ready. A line that sinks over minutes is a load that grows; one that drops at once, something that got in the way. At the bottom the vblank was missed |
 

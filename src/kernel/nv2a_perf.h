@@ -75,15 +75,18 @@ uint32_t nv2a_perf_frame_open(void);
 /* When the last frame was closed, in ns. On that thread. */
 uint64_t nv2a_perf_flip_ns(void);
 
-/* GPU time of a frame, once known, on that thread; it adds up. */
+/* GPU time of a frame, once known; it adds up. Any thread. */
 void nv2a_perf_gpu(uint32_t frame, double ms);
 
-/* How long the GPU was busy with `n` submissions, in its clock's ticks: `t` is when
- * each began and ended, in the order they were submitted, and `clocked` where the
- * last one counted ended, 0 at first. One that began before the one ahead of it
- * ended did not have the GPU to itself: that part counts once. The clock may start
- * again from 0 when the GPU was switched off for being idle (Adreno). */
-uint64_t nv2a_perf_gpu_ticks(const uint64_t *t, uint32_t n, uint64_t *clocked);
+/* The same, of what puts its picture in the window. */
+void nv2a_perf_gpu_window(uint32_t frame, double ms);
+
+/* How long the GPU was busy with `n` submissions, in its clock's ticks, and with none
+ * of the latest ones told of before: `t` is when each began and ended. Two at the same
+ * time, of one queue or of two, count once. The clock may start again from 0 when the
+ * GPU was switched off for being idle (Adreno). Any thread. */
+#define NV2A_PERF_BUSY 256u
+uint64_t nv2a_perf_gpu_ticks(const uint64_t *t, uint32_t n);
 
 /* A picture is in the window: that of the frame that was open at its flip, 0
  * if none. For presenters that know; one thread. */
@@ -107,6 +110,7 @@ void nv2a_perf_sample(void);
 typedef struct {
     float ms, phase[NV2A_PERF_PHASES];
     float gpu;                          /* below 0: not known yet */
+    float gpu_window;                   /* the window's part of it */
     float shown;                        /* since the picture before it; below 0:
                                          * not shown, or not known */
     uint32_t part[NV2A_PERF_PARTS];     /* samples */
@@ -146,7 +150,7 @@ typedef struct {
     double phase[NV2A_PERF_PHASES];     /* ms a frame */
     double part[NV2A_PERF_PARTS];       /* the same: they add up to WORK */
     uint32_t samples;           /* that the parts rest on */
-    double gpu;                 /* ms a frame */
+    double gpu, gpu_window;     /* ms a frame, and the window's part of it */
     uint32_t gpu_frames;        /* it is known for */
     double once_worst;          /* the most once-only work in a frame, ms */
     uint32_t once_frames;       /* with over 1 ms of it */
