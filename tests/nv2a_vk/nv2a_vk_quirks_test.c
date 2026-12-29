@@ -27,7 +27,7 @@ int main(void)
     check("Arm", arm, VK_DRIVER_ID_ARM_PROPRIETARY, NULL,
           "stencil-masks, depth-writers, general-shaders, tiles, cut-passes", "");
     check("Qualcomm", qualcomm, VK_DRIVER_ID_QUALCOMM_PROPRIETARY, NULL,
-          "cull-at-bind, general-shaders, tiles", "");
+          "cull-at-bind, masked-alpha, general-shaders, tiles", "");
     check("Turnip", qualcomm, VK_DRIVER_ID_MESA_TURNIP, NULL, "general-shaders, tiles", "");
     check("on", amd, 0, "tiles,cull-at-bind", "cull-at-bind, tiles", "");
     check("off", nvidia, 0, "-part-clear", "none", "");

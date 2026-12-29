@@ -605,6 +605,8 @@ static void test_logic(void)
 
 static void test_alpha(void)
 {
+    unsigned i;
+
     clear(0xFF000000u);
     method(0x0300, 1);
     method(0x033C, 0x204);                       /* greater than 0x80 */
@@ -614,6 +616,35 @@ static void test_alpha(void)
     method(0x0300, 0);
     flip();
     CHECK(pixel(2, 2) == 0xFF000000u && pixel(12, 2) == 0x81FFFFFFu);
+
+    /* With no colour written, blending on or a logic op: the depth is, where it passes. */
+    for (i = 0; i < 3; i++) {
+        clear(0xFF102030u);
+        method(0x0300, 1);
+        method(0x030C, 1);
+        method(0x035C, 1);
+        method(0x0354, 0x201);
+        method(0x0358, 0);
+        method(0x0304, i == 1);
+        method(0x0344, 1);
+        method(0x0348, 1);
+        method(0x17BC, i == 2);
+        method(0x17C0, 0x1503);                  /* copy */
+        rect(0, 0, 8, 8, 0x80FFFFFFu);
+        rect(10, 0, 18, 8, 0x81FFFFFFu);
+        flip();
+        CHECK(pixel(2, 2) == 0xFF102030u && pixel(12, 2) == 0xFF102030u);
+        method(0x0300, 0);
+        method(0x0304, 0);
+        method(0x17BC, 0);
+        method(0x0358, 0x01010101u);
+        rect(0, 0, 18, 8, 0xFF00FF00u);          /* as near: not where there is a depth */
+        flip();
+        CHECK(pixel(2, 2) == 0xFF00FF00u && pixel(12, 2) == 0xFF102030u);
+    }
+    method(0x030C, 0);
+    method(0x035C, 0);
+    setup();
 }
 
 /* ---- visibility tests ---- */

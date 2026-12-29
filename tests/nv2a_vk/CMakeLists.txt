@@ -117,13 +117,13 @@ if(XBOXRECOMP_NV2A_VK)
             "RECOMP_NV2A_VK_TILES=1;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/tiles.${t}.cache")
     endforeach()
     # The code for every card's quirks at once, on this one. The tests ask TILES what to expect.
-    foreach(t test_stencil test_depth test_clear test_many test_part_clear test_two_sided
+    foreach(t test_alpha test_stencil test_depth test_clear test_many test_part_clear test_two_sided
               test_programs test_fixed_states test_depth_textures test_exact_depth_offset
               test_scale test_reports test_depth_writers)
         add_test(NAME nv2a-vk-quirks.${t} COMMAND nv2a-vk-draw-test ${t})
         set_tests_properties(nv2a-vk-quirks.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
             ENVIRONMENT
-            "RECOMP_NV2A_VK_QUIRKS=cull-at-bind,stencil-masks,depth-writers,part-clear,general-shaders,tiles,cut-passes;RECOMP_NV2A_VK_TILES=1;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/quirks.${t}.cache")
+            "RECOMP_NV2A_VK_QUIRKS=cull-at-bind,stencil-masks,depth-writers,part-clear,masked-alpha,general-shaders,tiles,cut-passes;RECOMP_NV2A_VK_TILES=1;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/quirks.${t}.cache")
     endforeach()
     foreach(order pixels arrival)
         add_test(NAME nv2a-vk-prepare.${order} COMMAND nv2a-vk-draw-test prepare)

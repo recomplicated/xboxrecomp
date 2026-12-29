@@ -6407,6 +6407,18 @@ static uint64_t fade(const Nv2aRawBatch *b, GpuDraw *d, uint64_t key, uint32_t t
     return key & ~KEYS_BLENDED;
 }
 
+/* QUIRK_MASKED_ALPHA. A logic op would take the blending's place. */
+static uint64_t unmasked(uint64_t key, uint32_t alpha_func)
+{
+    if (!quirk(QUIRK_MASKED_ALPHA) || !alpha_func || alpha_func == 0x207
+        || (key >> KEY_MASK & 0xF) || (key & KEY_NOTHING) || (key >> KEY_LOGIC & 1))
+        return key;
+    return (key & ~KEYS_BLENDED) | 0xFull << KEY_MASK | KEY_BLEND
+         | (uint64_t)VK_BLEND_FACTOR_ZERO << KEY_BLEND_SRC
+         | (uint64_t)VK_BLEND_FACTOR_ONE << KEY_BLEND_DST
+         | (uint64_t)VK_BLEND_OP_ADD << KEY_BLEND_OP;
+}
+
 static int draws_lines(uint32_t topo, const uint32_t fill[2])
 {
     return topo == TOPO_LINES || fill[0] == VK_POLYGON_MODE_LINE || fill[1] == VK_POLYGON_MODE_LINE;
@@ -6429,6 +6441,7 @@ static uint64_t draw_key(const Nv2aRawBatch *b, int gpu, uint32_t topo, const ui
     key |= depth_key(b, topo, fill, &z, as, d);
     key = output_key(b, topo, z.replace, as, d, key);
     key = fade(b, d, key, topo, fill, scissor, as);
+    key = unmasked(key, d->alpha_func);
     /* SET_LINE_SMOOTH_ENABLE: the part of a pixel that is covered scales its
      * alpha, as in OpenGL and in nxdk_pgraph_tests' Smoothing_control, from
      * the hardware. Not with SET_ANTI_ALIASING_CONTROL's bit 0. */

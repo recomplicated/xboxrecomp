@@ -24,6 +24,10 @@ static const struct { uint32_t quirk; const char *name; } s_names[] = {
     /* The card may lock up when a part of a multisampled image is cleared (Dolphin's
      * BUG_BROKEN_MSAA_CLEAR). That is drawn. */
     { QUIRK_PART_CLEAR, "part-clear" },
+    /* With no colour written the alpha test sees a wrong alpha: whole blocks of 16x16 pixels
+     * go missing (the traffic in OutRun 2's shadow map). Such a draw writes all channels,
+     * blended to what is there. */
+    { QUIRK_MASKED_ALPHA, "masked-alpha" },
     /* The general shaders are far too slow to compile (over nine minutes on a Mali-G68) or to
      * draw with (a frame on an Adreno 740: 100 ms, about 10 without). Each pipeline is
      * compiled for its state before its first draw, each vertex program as its own shader. */
@@ -41,7 +45,7 @@ static const struct { uint32_t vendor, driver, quirks; } s_cards[] = {
     { ARM, VK_DRIVER_ID_ARM_PROPRIETARY, QUIRK_STENCIL_MASKS | QUIRK_DEPTH_WRITERS },
     { ARM, ANY, QUIRK_GENERAL_SHADERS | QUIRK_TILES | QUIRK_CUT_PASSES },
     /* Adreno 740, driver 676.53. */
-    { QUALCOMM, VK_DRIVER_ID_QUALCOMM_PROPRIETARY, QUIRK_CULL_AT_BIND },
+    { QUALCOMM, VK_DRIVER_ID_QUALCOMM_PROPRIETARY, QUIRK_CULL_AT_BIND | QUIRK_MASKED_ALPHA },
     { QUALCOMM, ANY, QUIRK_GENERAL_SHADERS | QUIRK_TILES },
     { NVIDIA, ANY, QUIRK_PART_CLEAR },
 };

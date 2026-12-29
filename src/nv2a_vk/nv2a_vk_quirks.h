@@ -15,6 +15,7 @@
 #define QUIRK_STENCIL_MASKS     (1u << 1)
 #define QUIRK_DEPTH_WRITERS     (1u << 2)
 #define QUIRK_PART_CLEAR        (1u << 3)
+#define QUIRK_MASKED_ALPHA      (1u << 7)
 /* What is slow. */
 #define QUIRK_GENERAL_SHADERS   (1u << 4)
 #define QUIRK_TILES             (1u << 5)
