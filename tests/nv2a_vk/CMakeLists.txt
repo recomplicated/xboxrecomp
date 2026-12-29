@@ -126,6 +126,17 @@ if(XBOXRECOMP_NV2A_VK)
             FAIL_REGULAR_EXPRESSION "cannot be noted" ENVIRONMENT
             "RECOMP_NV2A_VK_WRITTEN=1;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/written.${t}.cache")
     endforeach()
+    # The Vulkan commands made by a thread of their own; and that one behind, with little room.
+    foreach(t IN LISTS runs)
+        add_test(NAME nv2a-vk-recorded.${t} COMMAND nv2a-vk-draw-test ${t})
+        set_tests_properties(nv2a-vk-recorded.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
+            ENVIRONMENT
+            "RECOMP_NV2A_VK_RECORD_THREAD=always;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/recorded.${t}.cache")
+        add_test(NAME nv2a-vk-recorded-late.${t} COMMAND nv2a-vk-draw-test ${t})
+        set_tests_properties(nv2a-vk-recorded-late.${t} PROPERTIES SKIP_RETURN_CODE 77
+            TIMEOUT ${limit} ENVIRONMENT
+            "RECOMP_NV2A_VK_RECORD_THREAD=always;TEST_RECORD_RING=8192;TEST_RECORD_SEED=7;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/recorded-late.${t}.cache")
+    endforeach()
     # The code for every card's quirks at once, on this one. The tests ask TILES what to expect.
     foreach(t test_alpha test_stencil test_depth test_clear test_many test_part_clear test_two_sided
               test_programs test_fixed_states test_depth_textures test_exact_depth_offset
@@ -165,6 +176,16 @@ if(XBOXRECOMP_NV2A_VK)
         add_test(NAME nv2a-vk-present.draw COMMAND nv2a-vk-draw-test present)   # Android's way
         set_tests_properties(nv2a-vk-present.draw PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
             ENVIRONMENT "RECOMP_PRESENT_DRAW=1")
+        # With the thread, and one queue for it and the window.
+        foreach(n 1 2)
+            add_test(NAME nv2a-vk-present.recorded-${n} COMMAND nv2a-vk-draw-test present)
+            set_tests_properties(nv2a-vk-present.recorded-${n} PROPERTIES SKIP_RETURN_CODE 77
+                TIMEOUT ${limit})
+        endforeach()
+        set_tests_properties(nv2a-vk-present.recorded-1 PROPERTIES ENVIRONMENT
+            "RECOMP_NV2A_VK_RECORD_THREAD=always;TEST_ONE_QUEUE=1;TEST_RECORD_SEED=7")
+        set_tests_properties(nv2a-vk-present.recorded-2 PROPERTIES ENVIRONMENT
+            "RECOMP_NV2A_VK_RECORD_THREAD=always")
     endif()
 endif()
 if(MSVC)

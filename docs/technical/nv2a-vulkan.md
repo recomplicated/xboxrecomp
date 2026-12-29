@@ -1021,9 +1021,9 @@ picture.
 | | |
 |---|---|
 | FRAME TIME | a line, the time between pictures handed to the window: level when the pace is even, a peak for a late one, a dip for one too many. |
-| CPU / GPU TIME | the render thread (work and what is beside it, once only, copying back) and the GPU, the window's part too. They work at the same time: the one over the line is what makes the frame late. The numbers are the average of two seconds, and below them what the render thread's went to; what is missing from its total is under STALLS. The GPU's clock may be low when it has little to do (phones and tablets): its time then says little of what it could do |
+| CPU / GPU TIME | the render thread (work and what is beside it, once only, copying back) and the GPU, the window's part too. They work at the same time: the one over the line is what makes the frame late. The numbers are the average of two seconds, and below them what the render thread's went to; what is missing from its total is under STALLS. A third line is [the thread that makes the Vulkan calls](nv2a-vulkan-thread.md), where it is on: "submits" is then its work. The GPU's clock may be low when it has little to do (phones and tablets): its time then says little of what it could do |
 | LATE FRAMES | a bar for each late frame, as high as it was late, in the colour of [what was to blame](#which-step-made-a-frame-late); how many of each, and the last one in words |
-| STALLS | one side had to stop for the other, or for something made in the middle of a frame: copying back, waiting for the GPU, shader compiles, new textures. Empty is good. It has the frames that were on time all the same, too. A bar a frame, one stall on the other, up to half the target; the numbers are the most in a frame shown |
+| STALLS | one side had to stop for the other, or for something made in the middle of a frame: copying back, waiting for the GPU, shader compiles, new textures, waiting for the Vulkan thread. Empty is good. It has the frames that were on time all the same, too. A bar a frame, one stall on the other, up to half the target; the numbers are the most in a frame shown |
 
 They share their time, a frame to a pixel (5.6 s at 60 fps): under a peak of the
 first is its cause. The late frames are four frames behind, a gap at the right: the
@@ -1044,7 +1044,8 @@ At the same time, RTSS and the panel agree:
 "limit" is what keeps frames from coming faster: with three or more late in two
 seconds, what most of them are blamed on; else pacing if flips are held over
 5% of the time, else GPU readback if it takes over 10%, else the GPU if it is waited
-for that long, else the game if it is waited for that long, else the render thread.
+for that long, else the Vulkan thread, else the game if one of them is waited for that
+long, else the render thread.
 
 ### Which step made a frame late
 
@@ -1063,6 +1064,7 @@ millisecond the frame was no slower than usual, there is no room: then the longe
 | loading | shader compile, texture load, GPU readback |
 | GPU | the render thread waits for the card; or the card alone took 1.25 frames |
 | flip | ready 0.5 ms or more before its vblank and completed after it, split into our vblank late, the title's routine late (its code held the interrupt up), the routine itself, the render thread's waking |
+| Vulkan | the render thread waits for the thread that makes the Vulkan calls; or that one came to the frame's picture half a frame later than usual |
 | window | in time so far, and the presenting thread took half a frame longer than usual |
 | stopped | the title's thread or the render thread should run and got under a tenth of the processor: other programs, or a lock |
 

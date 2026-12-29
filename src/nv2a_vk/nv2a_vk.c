@@ -35,6 +35,7 @@
 #include "nv2a_vk_pipeline_cache.h"
 #include "nv2a_vk_pipelines.h"
 #include "nv2a_vk_present.h"
+#include "nv2a_vk_record.h"
 #include "nv2a_vk_quirks.h"
 #include "nv2a_vk_upscaled.h"
 #include "nv2a_vk_settings.h"
@@ -189,6 +190,7 @@ typedef struct {
     uint32_t shaded_count;
     uint32_t perf;              /* nv2a_perf_frame_open() when it began */
     int submitted;              /* all of it */
+    uint64_t mark;              /* and past this, for the card too (nv2a_vk_record.h) */
     Retired *retired;
     uint32_t retired_count, retired_room;
 } Frame;
@@ -660,8 +662,10 @@ static DWORD WINAPI answer_thread(LPVOID unused)
             wi.semaphoreCount = 1;
             wi.pSemaphores = &g.timeline;
             wi.pValues = &a->at;
-            if (vkWaitSemaphores(g.dev, &wi, UINT64_MAX) == VK_SUCCESS)
-                past = a->at;
+            while (vkWaitSemaphores(g.dev, &wi, 1000000000ull) == VK_TIMEOUT
+                   && !nv2a_vk_record_failed())     /* else it may never come */
+                ;
+            past = a->at;
         }
         while (read != a->upto) {
             uint64_t v[64] = {0};
@@ -786,7 +790,7 @@ static void count_end(void)
 {
     if (!g.counting)
         return;
-    vkCmdEndQuery(g.cmd, g.counts, (g.counted - 1) % COUNTS);
+    recCmdEndQuery(g.cmd, g.counts, (g.counted - 1) % COUNTS);
     g.counting = 0;
 }
 
@@ -808,8 +812,8 @@ static void count_begin(void)
 
     if (g.counting || !g.counts || g.lost)
         return;
-    vkCmdResetQueryPool(g.up, g.counts, q, 1);
-    vkCmdBeginQuery(g.cmd, g.counts, q,
+    recCmdResetQueryPool(g.up, g.counts, q, 1);
+    recCmdBeginQuery(g.cmd, g.counts, q,
                     g.has_exact_counts ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
     s_count_samples[q] = g.bound_many ? g.samples : 1;
     g.counted++;
@@ -844,7 +848,7 @@ static void passes_begin(void)              /* a frame's first recording */
     s_passes.now = s_passes.every && g.frame % s_passes.every == s_passes.every - 1;
     s_passes.n = 0;
     if (s_passes.now)
-        vkCmdResetQueryPool(g.up, s_passes.pool, 0, PASS_MARKS);
+        recCmdResetQueryPool(g.up, s_passes.pool, 0, PASS_MARKS);
 }
 
 /* From here on, `what`; what came before is done. */
@@ -858,7 +862,7 @@ static void pass_mark(const char *what, uint32_t w, uint32_t h, uint32_t va, uin
     s_passes.m[s_passes.n].h = h;
     s_passes.m[s_passes.n].va = va;
     s_passes.m[s_passes.n].zeta_va = zeta_va;
-    vkCmdWriteTimestamp2(g.cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, s_passes.pool,
+    recCmdWriteTimestamp2(g.cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, s_passes.pool,
                          s_passes.n++);
 }
 
@@ -870,6 +874,7 @@ static void passes_end(void)                /* the frame is with the GPU */
     if (!s_passes.now)
         return;
     s_passes.now = 0;
+    nv2a_vk_record_drain();
     vkDeviceWaitIdle(g.dev);
     if (!n || vkGetQueryPoolResults(g.dev, s_passes.pool, 0, n, sizeof t, t, sizeof t[0],
                                     VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
@@ -894,20 +899,20 @@ static void begin_recording(void)
         return;
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (!g.f->used)
-        vkResetCommandPool(g.dev, g.f->pool, 0);
+        recResetCommandPool(g.dev, g.f->pool, 0);
     g.up = g.f->list[g.f->used][0];
     g.cmd = g.f->list[g.f->used][1];
-    vkBeginCommandBuffer(g.up, &bi);
-    vkBeginCommandBuffer(g.cmd, &bi);
+    recBeginCommandBuffer(g.up, &bi);
+    recBeginCommandBuffer(g.cmd, &bi);
     if (!g.f->used)
         g.f->perf = nv2a_perf_frame_open();
     if (g.f->clock) {
         if (!g.f->used)
-            vkCmdResetQueryPool(g.up, g.f->clock, 0, 2 * FRAME_SUBMITS);
-        vkCmdWriteTimestamp2(g.up, VK_PIPELINE_STAGE_2_NONE, g.f->clock, 2 * g.f->used);
+            recCmdResetQueryPool(g.up, g.f->clock, 0, 2 * FRAME_SUBMITS);
+        recCmdWriteTimestamp2(g.up, VK_PIPELINE_STAGE_2_NONE, g.f->clock, 2 * g.f->used);
     }
     if (g.f->shaded && !g.f->used)
-        vkCmdResetQueryPool(g.up, g.f->shaded, 0, SHADED);
+        recCmdResetQueryPool(g.up, g.f->shaded, 0, SHADED);
     g.recording = 1;
     g.bound_pipe = VK_NULL_HANDLE;
     g.last_valid = 0;
@@ -942,7 +947,7 @@ static void end_rendering_at(int line)
         return;
     }
     count_end();
-    vkCmdEndRendering(g.cmd);
+    recCmdEndRendering(g.cmd);
     if (s_passes.now && s_passes.n)
         s_passes.m[s_passes.n - 1].line = line;
     pass_mark("between", 0, 0, 0, 0);
@@ -957,46 +962,34 @@ static void end_rendering_at(int line)
  * is signalled after its earlier ones too. */
 static void submit_commands(int last)
 {
-    VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
-    VkTimelineSemaphoreSubmitInfo ti = { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO };
-    uint64_t number = g.submits + 1;
-    VkResult r;
+    const VkCommandBuffer *list = NULL;
     double from;
     int phase;
 
     if (g.recording) {
         end_rendering();
         if (g.f->clock)
-            vkCmdWriteTimestamp2(g.cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, g.f->clock,
+            recCmdWriteTimestamp2(g.cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, g.f->clock,
                                  2 * g.f->used + 1);
-        vkEndCommandBuffer(g.up);
-        vkEndCommandBuffer(g.cmd);
-        si.commandBufferCount = 2;
-        si.pCommandBuffers = g.f->list[g.f->used++];
+        recEndCommandBuffer(g.up);
+        recEndCommandBuffer(g.cmd);
+        list = g.f->list[g.f->used++];
         g.recording = 0;
     }
-    si.pNext = &ti;
-    si.signalSemaphoreCount = 1;
-    si.pSignalSemaphores = &g.timeline;
-    ti.signalSemaphoreValueCount = 1;
-    ti.pSignalSemaphoreValues = &number;
     phase = nv2a_perf_phase_of_work(NV2A_PERF_SUBMIT);
     from = slow_begin();
-    nv2a_vk_present_lock(0);
-    slow_end(NV2A_VK_SLOW_LOCK, from);
-    from = slow_begin();
-    r = vkQueueSubmit(g.queue, 1, &si, last ? g.f->fence : VK_NULL_HANDLE);
+    nv2a_vk_record_submit(g.queue, list, list ? 2 : 0, g.timeline, g.submits + 1,
+                          last ? g.f->fence : VK_NULL_HANDLE);
     slow_end(NV2A_VK_SLOW_SUBMIT, from);
-    nv2a_vk_present_unlock(0);
     nv2a_perf_phase(phase);
-    if (r != VK_SUCCESS) {
-        say_once(1, "the device is lost", (uint32_t)r);
+    if (nv2a_vk_record_failed()) {
         g.lost = 1;
         return;
     }
     if (last)
         passes_end();
-    g.submits = number;
+    g.submits++;
+    g.f->mark = nv2a_vk_record_mark();
     g.f->open = !last;
     g.f->submitted = last;
 }
@@ -1041,8 +1034,12 @@ static void frame_wait(Frame *f)
     if (f->submitted) {
         double from = now_ms();
         int phase = waits_for_gpu();
-        VkResult r = vkWaitForFences(g.dev, 1, &f->fence, VK_TRUE, UINT64_MAX);
+        VkResult r;
 
+        nv2a_vk_record_reach(f->mark);          /* the fence is with the card by then */
+        if (nv2a_vk_record_failed())
+            g.lost = 1;                         /* or never */
+        r = vkWaitForFences(g.dev, 1, &f->fence, VK_TRUE, g.lost ? 1000000000ull : UINT64_MAX);
         if (r != VK_SUCCESS)
             say_once(1, "the device is lost", (uint32_t)r);
         nv2a_perf_phase(phase);
@@ -1153,7 +1150,7 @@ static void image_barrier(VkCommandBuffer cmd, VkImage image, VkImageAspectFlags
     b.subresourceRange.layerCount = VK_REMAINING_ARRAY_LAYERS;
     d.imageMemoryBarrierCount = 1;
     d.pImageMemoryBarriers = &b;
-    vkCmdPipelineBarrier2(cmd, &d);
+    recCmdPipelineBarrier2(cmd, &d);
 }
 
 /* What touches an image. No vertex shader does: with those in it, the next pass's
@@ -1536,7 +1533,7 @@ static void surface_resolve(Surface *s)
     r.extent.width = s->w * g.scale;
     r.extent.height = s->h * g.scale;
     r.extent.depth = 1;
-    vkCmdResolveImage(g.cmd, s->many.image, s->many_layout, s->img.image, s->layout, 1, &r);
+    recCmdResolveImage(g.cmd, s->many.image, s->many_layout, s->img.image, s->layout, 1, &r);
     s->newest = IN_BOTH;
     s_stats.resolved++;
 }
@@ -1603,20 +1600,20 @@ static void surface_put(Surface *s, uint32_t n, const VkBufferImageCopy *c)
     surface_one(s);
     if (g.scale == 1) {
         to_layout(&s->img, COLOR_BIT, &s->layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        vkCmdCopyBufferToImage(g.cmd, g.stream, s->img.image, s->layout, n, c);
+        recCmdCopyBufferToImage(g.cmd, g.stream, s->img.image, s->layout, n, c);
         return;
     }
     if (!surface_flat(s))
         return;
     to_layout(&s->flat, COLOR_BIT, &s->flat_layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    vkCmdCopyBufferToImage(g.cmd, g.stream, s->flat.image, s->flat_layout, n, c);
+    recCmdCopyBufferToImage(g.cmd, g.stream, s->flat.image, s->flat_layout, n, c);
     to_layout(&s->flat, COLOR_BIT, &s->flat_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     to_layout(&s->img, COLOR_BIT, &s->layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     for (i = 0; i < n; i++) {
         VkImageBlit b = scaled_blit(1, c[i].imageOffset.x, c[i].imageOffset.y,
                                     c[i].imageExtent.width, c[i].imageExtent.height);
 
-        vkCmdBlitImage(g.cmd, s->flat.image, s->flat_layout, s->img.image, s->layout, 1, &b,
+        recCmdBlitImage(g.cmd, s->flat.image, s->flat_layout, s->img.image, s->layout, 1, &b,
                        VK_FILTER_NEAREST);
     }
 }
@@ -1638,7 +1635,7 @@ static void surface_get(Surface *s, VkBuffer to, VkDeviceSize at)
         from = &s->flat;
         layout = &s->flat_layout;
         to_layout(from, COLOR_BIT, layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        vkCmdBlitImage(g.cmd, s->img.image, s->layout, from->image, *layout, 1, &b,
+        recCmdBlitImage(g.cmd, s->img.image, s->layout, from->image, *layout, 1, &b,
                        VK_FILTER_LINEAR);
         to_layout(from, COLOR_BIT, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     }
@@ -1648,7 +1645,7 @@ static void surface_get(Surface *s, VkBuffer to, VkDeviceSize at)
     c.imageExtent.width = s->w;
     c.imageExtent.height = s->h;
     c.imageExtent.depth = 1;
-    vkCmdCopyImageToBuffer(g.cmd, from->image, *layout, to, 1, &c);
+    recCmdCopyImageToBuffer(g.cmd, from->image, *layout, to, 1, &c);
 }
 
 /* All of it, as guest memory has it. */
@@ -1890,7 +1887,7 @@ static void back_wait(void)
     mb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
     di.memoryBarrierCount = 1;
     di.pMemoryBarriers = &mb;
-    vkCmdPipelineBarrier2(g.cmd, &di);
+    recCmdPipelineBarrier2(g.cmd, &di);
     flush();
     if (!g.back_coherent) {
         VkMappedMemoryRange r = { VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE };
@@ -2319,22 +2316,22 @@ static void picture_draw(VkImageView view, uint32_t w, uint32_t h, VkPipeline pi
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments = &ca;
     pass_mark(keep ? "picture+" : "picture", w, h, 0, 0);
-    vkCmdBeginRendering(g.cmd, &ri);
+    recCmdBeginRendering(g.cmd, &ri);
     memset(&vp, 0, sizeof vp);
     vp.width = (float)w;
     vp.height = (float)h;
     vp.maxDepth = 1.0f;
-    vkCmdSetViewport(g.cmd, 0, 1, &vp);
-    vkCmdSetScissor(g.cmd, 0, 1, &ri.renderArea);
-    vkCmdBindPipeline(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    recCmdSetViewport(g.cmd, 0, 1, &vp);
+    recCmdSetScissor(g.cmd, 0, 1, &ri.renderArea);
+    recCmdBindPipeline(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     g.dyn.known = 0;                    /* its state is fixed: the draws' is lost */
-    vkCmdBindDescriptorSets(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g.layout, 0, 1, &g.set,
+    recCmdBindDescriptorSets(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g.layout, 0, 1, &g.set,
                             0, NULL);
-    vkCmdPushConstants(g.cmd, g.layout,
+    recCmdPushConstants(g.cmd, g.layout,
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                        words * sizeof *push, push);
-    vkCmdDraw(g.cmd, 3, 1, 0, 0);
-    vkCmdEndRendering(g.cmd);
+    recCmdDraw(g.cmd, 3, 1, 0, 0);
+    recCmdEndRendering(g.cmd);
     pass_mark("between", 0, 0, 0, 0);
 }
 
@@ -3028,7 +3025,7 @@ static Zeta *zeta_for(const Nv2aTarget *t, const Surface *s)
     if (z->reciprocal)
         far_away.depth = 0.0f;
     to_layout(&z->img, ZS_BITS, &z->layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    vkCmdClearDepthStencilImage(g.cmd, z->img.image, z->layout, &far_away, 1, &whole);
+    recCmdClearDepthStencilImage(g.cmd, z->img.image, z->layout, &far_away, 1, &whole);
     if (old.image) {
         VkImageCopy c = {0};
 
@@ -3039,7 +3036,7 @@ static Zeta *zeta_for(const Nv2aTarget *t, const Surface *s)
         c.extent.width = old_w * g.scale;
         c.extent.height = old_h * g.scale;
         c.extent.depth = 1;
-        vkCmdCopyImage(g.cmd, old.image, old_layout, z->img.image, z->layout, 1, &c);
+        recCmdCopyImage(g.cmd, old.image, old_layout, z->img.image, z->layout, 1, &c);
         retire(&old, 0, 0);
     }
     to_layout(&z->img, ZS_BITS, &z->layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
@@ -3072,7 +3069,7 @@ static int zeta_one(Zeta *z)
     mb.dstAccessMask = ANY_ACCESS;
     di.memoryBarrierCount = 1;
     di.pMemoryBarriers = &mb;
-    vkCmdPipelineBarrier2(g.cmd, &di);
+    recCmdPipelineBarrier2(g.cmd, &di);
     za.imageView = z->img.view;
     za.imageLayout = z->layout;
     za.resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
@@ -3084,8 +3081,8 @@ static int zeta_one(Zeta *z)
     ri.renderArea.extent.height = z->h * g.scale;
     ri.layerCount = 1;
     ri.pDepthAttachment = ri.pStencilAttachment = &za;
-    vkCmdBeginRendering(g.cmd, &ri);
-    vkCmdEndRendering(g.cmd);
+    recCmdBeginRendering(g.cmd, &ri);
+    recCmdEndRendering(g.cmd);
     s_stats.resolved++;
     return 1;
 }
@@ -3198,7 +3195,7 @@ static int texture_upload(Texture *t, uint32_t color, uint32_t pitch)
     image_barrier(g.up, t->img.image, COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
                   TRANSFER, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-    vkCmdCopyBufferToImage(g.up, g.stream, t->img.image,
+    recCmdCopyBufferToImage(g.up, g.stream, t->img.image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, n, c);
     image_barrier(g.up, t->img.image, COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, TRANSFER,
@@ -3480,7 +3477,7 @@ static int batch_copy(void)
             c.imageExtent.width = w;
             c.imageExtent.height = !fit ? 1 : fit < rows ? (uint32_t)fit : rows;
             c.imageExtent.depth = 1;
-            vkCmdCopyBufferToImage(g.cmd, s_batch.buffer, l->img.image,
+            recCmdCopyBufferToImage(g.cmd, s_batch.buffer, l->img.image,
                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
             s_batch.at += (VkDeviceSize)c.imageExtent.height * w * 4;
             left -= fit ? (VkDeviceSize)c.imageExtent.height * w * 4 : left;
@@ -3687,7 +3684,7 @@ static void part_from_surface(Texture *t, const Level *l, Surface *s, uint32_t x
     c.extent.width = l->to_w;
     c.extent.height = l->to_h;
     c.extent.depth = 1;
-    vkCmdCopyImage(g.cmd, s->img.image, s->layout, t->img.image, t->layout, 1, &c);
+    recCmdCopyImage(g.cmd, s->img.image, s->layout, t->img.image, t->layout, 1, &c);
     s_stats.card_copies++;
 }
 
@@ -3779,7 +3776,7 @@ static int part_from_memory(Texture *t, const Nv2aVkTexNative *n, const Level *l
         c.imageExtent.height = l->to_h;
     }
     barrier_parts(t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    vkCmdCopyBufferToImage(g.cmd, g.stream, t->img.image, t->layout, 1, &c);
+    recCmdCopyBufferToImage(g.cmd, g.stream, t->img.image, t->layout, 1, &c);
     s_stats.texture_uploads++;
     s_stats.texture_bytes += l->w * l->h * n->bytes;
     return 1;
@@ -3927,7 +3924,7 @@ static void check_part(Texture *t, const Nv2aVkTexNative *n, const Level *l, con
     begin_recording();
     barrier_parts(t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     part_copy(&c, &t->info, l->face, l->level, 0);
-    vkCmdCopyImageToBuffer(g.cmd, t->img.image, t->layout, g.back, 1, &c);
+    recCmdCopyImageToBuffer(g.cmd, t->img.image, t->layout, g.back, 1, &c);
     back_wait();
     check_said("texture part", &layout, l->va, want, g.back_map);
 }
@@ -4362,7 +4359,7 @@ static int texture_depth(const Texture *key, uint32_t color, Sampled *out)
         c.extent.width = i->width * g.scale;
         c.extent.height = i->height * g.scale;
         c.extent.depth = 1;
-        vkCmdCopyImage(g.cmd, from->image, *layout, t->img.image, t->layout, 1, &c);
+        recCmdCopyImage(g.cmd, from->image, *layout, t->img.image, t->layout, 1, &c);
         to_layout(&t->img, ZS_BITS, &t->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         to_layout(from, ZS_BITS, layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         s_stats.card_copies++;
@@ -4636,7 +4633,7 @@ static void pass_barrier(void)
     mb.dstAccessMask = ANY_ACCESS;
     di.memoryBarrierCount = 1;
     di.pMemoryBarriers = &mb;
-    vkCmdPipelineBarrier2(g.cmd, &di);
+    recCmdPipelineBarrier2(g.cmd, &di);
 }
 
 static VkAttachmentLoadOp zeta_load(const WaitingClear *c, VkImageAspectFlags aspect)
@@ -4680,8 +4677,8 @@ static void clear_now(void)
     }
     pass_mark("clear", ri.renderArea.extent.width, ri.renderArea.extent.height, c.surf->va,
               c.zeta ? c.zeta->va : 0);
-    vkCmdBeginRendering(g.cmd, &ri);
-    vkCmdEndRendering(g.cmd);
+    recCmdBeginRendering(g.cmd, &ri);
+    recCmdEndRendering(g.cmd);
     pass_mark("between", 0, 0, 0, 0);
 }
 
@@ -4757,7 +4754,7 @@ static void begin_rendering(void)
     }
     pass_mark("draw", ri.renderArea.extent.width, ri.renderArea.extent.height, g.surf->va,
               zeta_used() ? g.zeta->va : 0);
-    vkCmdBeginRendering(g.cmd, &ri);
+    recCmdBeginRendering(g.cmd, &ri);
     g.rendering = 1;
     g.bound_surf = g.surf;
     g.bound_zeta = g.zeta;
@@ -4768,11 +4765,11 @@ static void begin_rendering(void)
     vp.width = (float)(g.surf->w * g.scale);
     vp.height = (float)(g.surf->h * g.scale);
     vp.maxDepth = 1.0f;
-    vkCmdSetViewport(g.cmd, 0, 1, &vp);
-    vkCmdSetLineWidth(g.cmd, 1.0f);
-    vkCmdBindDescriptorSets(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g.layout, 0, 1, &g.set,
+    recCmdSetViewport(g.cmd, 0, 1, &vp);
+    recCmdSetLineWidth(g.cmd, 1.0f);
+    recCmdBindDescriptorSets(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g.layout, 0, 1, &g.set,
                             0, NULL);
-    vkCmdBindVertexBuffers(g.cmd, 0, 1, &g.stream, &zero);
+    recCmdBindVertexBuffers(g.cmd, 0, 1, &g.stream, &zero);
     g.own_buffers = 0;
 }
 
@@ -4994,7 +4991,7 @@ static void zeta_from_colours(Zeta *z, const Nv2aVkDepth *d, const Nv2aTarget *t
     mb.dstAccessMask = ANY_ACCESS;
     di.memoryBarrierCount = 1;
     di.pMemoryBarriers = &mb;
-    vkCmdPipelineBarrier2(g.cmd, &di);
+    recCmdPipelineBarrier2(g.cmd, &di);
     za.imageView = z->img.view;
     za.imageLayout = z->layout;
     za.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
@@ -5004,22 +5001,22 @@ static void zeta_from_colours(Zeta *z, const Nv2aVkDepth *d, const Nv2aTarget *t
     ri.layerCount = 1;
     ri.pDepthAttachment = ri.pStencilAttachment = &za;
     pass_mark("to depth", ri.renderArea.extent.width, ri.renderArea.extent.height, s->va, z->va);
-    vkCmdBeginRendering(g.cmd, &ri);
+    recCmdBeginRendering(g.cmd, &ri);
     memset(&vp, 0, sizeof vp);
     vp.width = (float)ri.renderArea.extent.width;
     vp.height = (float)ri.renderArea.extent.height;
     vp.maxDepth = 1.0f;
-    vkCmdSetViewport(g.cmd, 0, 1, &vp);
-    vkCmdSetScissor(g.cmd, 0, 1, &ri.renderArea);
-    vkCmdBindPipeline(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, made[z->samples]);
+    recCmdSetViewport(g.cmd, 0, 1, &vp);
+    recCmdSetScissor(g.cmd, 0, 1, &ri.renderArea);
+    recCmdBindPipeline(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, made[z->samples]);
     g.dyn.known = 0;                    /* its state is fixed: the draws' is lost */
-    vkCmdBindDescriptorSets(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g.layout, 0, 1, &g.set,
+    recCmdBindDescriptorSets(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g.layout, 0, 1, &g.set,
                             0, NULL);
-    vkCmdPushConstants(g.cmd, g.layout,
+    recCmdPushConstants(g.cmd, g.layout,
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                        sizeof push, push);
-    vkCmdDraw(g.cmd, 3, 1, 0, 0);
-    vkCmdEndRendering(g.cmd);
+    recCmdDraw(g.cmd, 3, 1, 0, 0);
+    recCmdEndRendering(g.cmd);
     pass_mark("between", 0, 0, 0, 0);
     z->fresh = -1.0f;
     zeta_drawn(z, d, t);
@@ -5061,7 +5058,7 @@ static void zeta_for_batch(const Nv2aRawBatch *b)
         if (!clear_locks_up(&all, 1)
             || !clear_drawn(b->target, &all, 0, NULL, at.aspectMask, &at.clearValue.depthStencil)) {
             begin_rendering();
-            vkCmdClearAttachments(g.cmd, 1, &at, 1, &cr);
+            recCmdClearAttachments(g.cmd, 1, &at, 1, &cr);
         }
         z->version++;
     }
@@ -5386,7 +5383,7 @@ static void own_buffers(const Nv2aVkVertices *v, uint32_t vertex)
         from[i] = g.stream;
         at[i] = array ? v->header[8 + 4 * i] : (VkDeviceSize)(vertex + 8 + 4 * i) * 4;
     }
-    vkCmdBindVertexBuffers(g.cmd, 0, 16, from, at);
+    recCmdBindVertexBuffers(g.cmd, 0, 16, from, at);
     g.own_buffers = 1;
 }
 
@@ -5646,31 +5643,31 @@ static void dyn_u32(uint32_t bit, uint32_t *slot, uint32_t v)
     if (dyn_same(bit, slot, &v, sizeof v))
         return;
     switch (bit) {
-    case DS_CULL:    vkCmdSetCullMode(g.cmd, v); break;
-    case DS_FRONT:   vkCmdSetFrontFace(g.cmd, (VkFrontFace)v); break;
-    case DS_ZTEST:   vkCmdSetDepthTestEnable(g.cmd, v); break;
-    case DS_ZWRITE:  vkCmdSetDepthWriteEnable(g.cmd, v); break;
-    case DS_ZOP:     vkCmdSetDepthCompareOp(g.cmd, (VkCompareOp)v); break;
+    case DS_CULL:    recCmdSetCullMode(g.cmd, v); break;
+    case DS_FRONT:   recCmdSetFrontFace(g.cmd, (VkFrontFace)v); break;
+    case DS_ZTEST:   recCmdSetDepthTestEnable(g.cmd, v); break;
+    case DS_ZWRITE:  recCmdSetDepthWriteEnable(g.cmd, v); break;
+    case DS_ZOP:     recCmdSetDepthCompareOp(g.cmd, (VkCompareOp)v); break;
     case DS_BIAS_ON:
-        vkCmdSetDepthBiasEnable(g.cmd, v);
+        recCmdSetDepthBiasEnable(g.cmd, v);
         if (quirk(QUIRK_CULL_AT_BIND) && (g.dyn.known & DS_CULL))
-            vkCmdSetCullMode(g.cmd, g.dyn.cull);
+            recCmdSetCullMode(g.cmd, g.dyn.cull);
         break;
-    case DS_STEST:   vkCmdSetStencilTestEnable(g.cmd, v); break;
-    case DS_SOP:     vkCmdSetStencilOp(g.cmd, both, (VkStencilOp)(v & 0xFF),
+    case DS_STEST:   recCmdSetStencilTestEnable(g.cmd, v); break;
+    case DS_SOP:     recCmdSetStencilOp(g.cmd, both, (VkStencilOp)(v & 0xFF),
                                        (VkStencilOp)(v >> 8 & 0xFF),
                                        (VkStencilOp)(v >> 16 & 0xFF), (VkCompareOp)(v >> 24));
                      break;
-    case DS_SCMP:    vkCmdSetStencilCompareMask(g.cmd, both, v); break;
-    case DS_SWRITE:  vkCmdSetStencilWriteMask(g.cmd, both, v); break;
-    case DS_SREF:    vkCmdSetStencilReference(g.cmd, both, v); break;
+    case DS_SCMP:    recCmdSetStencilCompareMask(g.cmd, both, v); break;
+    case DS_SWRITE:  recCmdSetStencilWriteMask(g.cmd, both, v); break;
+    case DS_SREF:    recCmdSetStencilReference(g.cmd, both, v); break;
     }
 }
 
 static void dyn_blend(const float c[4])
 {
     if (!dyn_same(DS_BLEND, g.dyn.blend, c, sizeof g.dyn.blend))
-        vkCmdSetBlendConstants(g.cmd, c);
+        recCmdSetBlendConstants(g.cmd, c);
 }
 
 static void dyn_bias(float constant, float clamp, float slope)
@@ -5678,7 +5675,7 @@ static void dyn_bias(float constant, float clamp, float slope)
     float b[3] = { constant, clamp, slope };
 
     if (!dyn_same(DS_BIAS, g.dyn.bias, b, sizeof b))
-        vkCmdSetDepthBias(g.cmd, constant, clamp, slope);
+        recCmdSetDepthBias(g.cmd, constant, clamp, slope);
 }
 
 /* Before the masks and the reference (QUIRK_STENCIL_MASKS). */
@@ -5706,9 +5703,7 @@ static void dyn_output(uint64_t key)
     e.srcColorBlendFactor = e.srcAlphaBlendFactor = (VkBlendFactor)(key >> KEY_BLEND_SRC & 0x3F);
     e.dstColorBlendFactor = e.dstAlphaBlendFactor = (VkBlendFactor)(key >> KEY_BLEND_DST & 0x3F);
     e.colorBlendOp = e.alphaBlendOp = (VkBlendOp)(key >> KEY_BLEND_OP & 7);
-    vkCmdSetColorBlendEnableEXT(g.cmd, 0, 1, &on);
-    vkCmdSetColorBlendEquationEXT(g.cmd, 0, 1, &e);
-    vkCmdSetColorWriteMaskEXT(g.cmd, 0, 1, &mask);
+    recCmdSetColorBlend(g.cmd, on, &e, mask);
 }
 
 /* The state fixed.vert branches on, for the draw at hand, in its constants' order. What
@@ -5797,14 +5792,14 @@ static int submit(const GpuDraw *d, uint32_t verts, uint32_t vertex, uint32_t in
     }
     begin_rendering();
     if (g.bound_pipe != pipe) {
-        vkCmdBindPipeline(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        recCmdBindPipeline(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         g.bound_pipe = pipe;
         if (quirk(QUIRK_CULL_AT_BIND) && (g.dyn.known & DS_CULL))
-            vkCmdSetCullMode(g.cmd, g.dyn.cull);
+            recCmdSetCullMode(g.cmd, g.dyn.cull);
     }
     dyn_output(key);
     if (!dyn_same(DS_SCISSOR, &g.dyn.scissor, &clip, sizeof clip))
-        vkCmdSetScissor(g.cmd, 0, 1, &clip);
+        recCmdSetScissor(g.cmd, 0, 1, &clip);
     push[0] = g.last_index;
     push[1] = vertex;
     push[2] = s_constants.at / 4;
@@ -5813,28 +5808,28 @@ static int submit(const GpuDraw *d, uint32_t verts, uint32_t vertex, uint32_t in
     } else if (verts && g.own_buffers) {
         VkDeviceSize zero = 0;
 
-        vkCmdBindVertexBuffers(g.cmd, 0, 1, &g.stream, &zero);
+        recCmdBindVertexBuffers(g.cmd, 0, 1, &g.stream, &zero);
         g.own_buffers = 0;
     }
-    vkCmdPushConstants(g.cmd, g.layout,
+    recCmdPushConstants(g.cmd, g.layout,
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                        sizeof push, push);
     /* The whole stream once; each draw's indices by where they start. */
     if (!(g.dyn.known & DS_INDEX)) {
-        vkCmdBindIndexBuffer(g.cmd, g.stream, 0, VK_INDEX_TYPE_UINT32);
+        recCmdBindIndexBuffer(g.cmd, g.stream, 0, VK_INDEX_TYPE_UINT32);
         g.dyn.known |= DS_INDEX;
     }
     count = instead && g.f->shaded && g.f->shaded_count < SHADED;
     if (count) {
         g.f->shaded_for[g.f->shaded_count] = instead;
-        vkCmdBeginQuery(g.cmd, g.f->shaded, g.f->shaded_count, 0);
+        recCmdBeginQuery(g.cmd, g.f->shaded, g.f->shaded_count, 0);
     }
     if (s_passes.now && s_passes.n)
         s_passes.m[s_passes.n - 1].draws++;
-    vkCmdDrawIndexed(g.cmd, indices, 1, (uint32_t)(iat / 4),
+    recCmdDrawIndexed(g.cmd, indices, 1, (uint32_t)(iat / 4),
                      verts ? (int32_t)(vat / sizeof(Nv2aVshOutput)) : 0, 0);
     if (count)
-        vkCmdEndQuery(g.cmd, g.f->shaded, g.f->shaded_count++);
+        recCmdEndQuery(g.cmd, g.f->shaded, g.f->shaded_count++);
     return 1;
 }
 
@@ -6440,7 +6435,7 @@ static uint32_t surface_before(const VkRect2D *part)
     c.extent.width = r.extent.width;
     c.extent.height = r.extent.height;
     c.extent.depth = 1;
-    vkCmdCopyImage(g.cmd, g.surf->img.image, g.surf->layout, s_before[i].img.image,
+    recCmdCopyImage(g.cmd, g.surf->img.image, g.surf->layout, s_before[i].img.image,
                    s_before[i].layout, 1, &c);
     to_layout(&s_before[i].img, COLOR_BIT, &s_before[i].layout,
               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -6594,7 +6589,7 @@ static int draw(const Nv2aRawBatch *b)
     draw_open(b, &plan, indices, fill, key);
     batch_state(b);
     if (draws_lines(topo, fill))
-        vkCmdSetLineWidth(g.cmd, line_width(b));
+        recCmdSetLineWidth(g.cmd, line_width(b));
     if (!draw_upload(b, gpu, &plan, part, &vertex))
         return 1;
     if (s_edges.count) {
@@ -6864,7 +6859,7 @@ static int clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aRawCl
 
         larger.rect = scaled_rect(&cr.rect);
         begin_rendering();
-        vkCmdClearAttachments(g.cmd, n, at, 1, &larger);
+        recCmdClearAttachments(g.cmd, n, at, 1, &larger);
     }
     if (color == 0xF0) {
         if (tracked(g.surf))
@@ -6963,7 +6958,7 @@ static void report(void)
         faults = now;
     }
     {
-        static const char *const names[NV2A_VK_SLOW_KINDS] = { "lock", "submit", "wait", "pipeline" };
+        static const char *const names[NV2A_VK_SLOW_KINDS] = { "submit", "wait", "pipeline" };
         int k;
 
         xbox_HostLog("[NV2A-VK] slow calls a frame (count, ms, kickoff pending after):");
@@ -6976,6 +6971,20 @@ static void report(void)
                      (s_stats.rhythm_age - was.rhythm_age) / n,
                      (s_stats.rhythm_draws - was.rhythm_draws) / n,
                      100.0 * (s_stats.rhythm_capped - was.rhythm_capped) / n);
+    }
+    if (nv2a_vk_record_ring()) {
+        static Nv2aVkRecordStats before;
+        Nv2aVkRecordStats now;
+
+        nv2a_vk_record_stats(&now);
+        xbox_HostLog("[NV2A-VK] Vulkan commands a frame: %.0f KB, their thread at work %.2f ms;"
+                     " waited for it %.1f times, for room %.1f, %.2f ms\n",
+                     (double)(now.bytes - before.bytes) / n / 1024.0,
+                     (double)(now.busy_ns - before.busy_ns) / n / 1e6,
+                     (double)(now.waited - before.waited) / n,
+                     (double)(now.full - before.full) / n,
+                     (double)(now.wait_ns - before.wait_ns) / n / 1e6);
+        before = now;
     }
     was = s_stats;
 }
@@ -7053,10 +7062,10 @@ static int picture_copy(uint32_t va, uint32_t pitch, uint32_t aa_sy, uint32_t *s
     up.bufferOffset = at;
     up.imageExtent = c.extent;
     if (s)
-        vkCmdCopyImage(g.cmd, s->img.image, s->layout, image,
+        recCmdCopyImage(g.cmd, s->img.image, s->layout, image,
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
     else
-        vkCmdCopyBufferToImage(g.cmd, g.stream, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        recCmdCopyBufferToImage(g.cmd, g.stream, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                1, &up);
     image_barrier(g.cmd, image, COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, TRANSFER,
@@ -7079,11 +7088,9 @@ static void present_picture(const Nv2aPresent *p)
             submit_frame();
         frame_end();
     }
-    if (picture >= 0 && g.lost)
-        nv2a_vk_present_drop(picture);
-    else if (picture >= 0)
-        nv2a_vk_present_show(picture, g.submits, 480 * p->aa_sy * scale,
-                             nv2a_perf_frame_open());
+    if (picture >= 0)
+        nv2a_vk_record_show(picture, g.submits, 480 * p->aa_sy * scale,
+                            nv2a_perf_frame_open());
 }
 
 /* What was drawn where no page can be guarded. */
@@ -7340,6 +7347,17 @@ static void touched(const GuestTouch *t)
 
 static int vk_touched(const GuestTouch *t);
 
+/* RECOMP_NV2A_VK_RECORD_THREAD: the Vulkan commands on a thread of their own
+ * (nv2a_vk_record.h). ON: with copy-back never only, as every copy back waits for it. */
+enum { RECORD_HERE, RECORD_ON, RECORD_ALWAYS };
+static int s_record_thread = RECORD_ON;
+
+static void recording_settle(void)
+{
+    nv2a_vk_record_use(s_record_thread == RECORD_ALWAYS
+                       || (s_record_thread == RECORD_ON && g.mode == NV2A_VK_COPYBACK_NEVER));
+}
+
 /* The mode as asked for: what is guarded, and what is known of it. */
 static void mode_settle(void)
 {
@@ -7353,6 +7371,7 @@ static void mode_settle(void)
         }
     }
     g.mode = g.copyback;
+    recording_settle();
     written_settle();
     for (i = 0; i < MAX_SURFACES; i++)
         if (g.mode != NV2A_VK_COPYBACK_TOUCH)
@@ -7566,7 +7585,7 @@ static int blit_on_card(const Nv2aBlit *b, uint64_t sbytes, uint64_t dbytes, uns
     c.extent.width = s->w * g.scale;
     c.extent.height = b->h * g.scale;
     c.extent.depth = 1;
-    vkCmdCopyImage(g.cmd, s->img.image, s->layout, d->img.image, d->layout, 1, &c);
+    recCmdCopyImage(g.cmd, s->img.image, s->layout, d->img.image, d->layout, 1, &c);
     /* Guest memory is as it was: what the title writes there from now on is
      * told by the shadow, as for a surface drawn into. */
     memcpy(d->shadow, guest(d->va), d->bytes);
@@ -7736,7 +7755,7 @@ uint8_t *nv2a_vk_read_scaled(uint32_t va, uint32_t *w, uint32_t *h, uint32_t *by
         c.imageExtent.width = s->w * g.scale;
         c.imageExtent.height = s->h * g.scale;
         c.imageExtent.depth = 1;
-        vkCmdCopyImageToBuffer(g.cmd, s->img.image, s->layout, g.back, 1, &c);
+        recCmdCopyImageToBuffer(g.cmd, s->img.image, s->layout, g.back, 1, &c);
         back_wait();
         memcpy(out, g.back_map, (size_t)size);
         *w = s->w * g.scale;
@@ -7748,9 +7767,13 @@ uint8_t *nv2a_vk_read_scaled(uint32_t va, uint32_t *w, uint32_t *h, uint32_t *by
     return out;
 }
 
+static int s_one_queue;
+void nv2a_vk_test_one_queue(int one) { s_one_queue = one; }
+
 void nv2a_vk_wait(void)
 {
     flush();
+    nv2a_vk_record_drain();
     nv2a_vk_present_wait();
     nv2a_vk_present_lock(1);
     vkDeviceWaitIdle(g.dev);
@@ -8048,7 +8071,7 @@ static int create_device(void)
         ext[exts++] = more[i];
     q = 32;
     vkGetPhysicalDeviceQueueFamilyProperties(g.phys, &q, fam);
-    if (fam[g.family].queueCount > 1)
+    if (fam[g.family].queueCount > 1 && !s_one_queue)
         queues = 2;
     qi.queueCount = queues;
     qi.pQueuePriorities = one;
@@ -8483,6 +8506,10 @@ static const char *start(void)
         xbox_HostLog("[NV2A-VK] no copy-back mode %s: always, touch or never\n", e);
     else if (nv2a_capture_on())
         nv2a_vk_capture_copyback(1);
+    e = getenv("RECOMP_NV2A_VK_RECORD_THREAD");
+    if (e && *e)
+        s_record_thread = strcmp(e, "always") == 0 ? RECORD_ALWAYS : strcmp(e, "0") != 0;
+    recording_settle();
     e = getenv("RECOMP_NV2A_VK_WRITTEN");
     if (e && *e)
         s_written = strcmp(e, "check") == 0 ? WRITTEN_CHECK : strcmp(e, "0") != 0;

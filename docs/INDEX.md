@@ -51,6 +51,7 @@ One per stage, in the order you run them.
 - [Pushbuffer Executor](technical/pushbuffer-executor.md) — Executing a statically linked XDK D3D title's pushbuffer: DMA-engine walk, answering the title, fixed-function transform and lighting, anti-aliased surfaces, render back ends
 - [A Vulkan Rasteriser for the Pushbuffer Executor](technical/nv2a-vulkan.md) — Drawing the executor's batches with Vulkan: licensing, the batch hand-off, steps and performance rules (design)
 - [Vulkan Rasteriser: Surfaces, Textures and Waiting](technical/nv2a-vulkan-sync.md) — Which copy of a picture is newer, when it is copied back to guest memory, and when the GPU is waited for (design)
+- [Vulkan Rasteriser: The Vulkan Calls on a Thread of Their Own](technical/nv2a-vulkan-thread.md) — The ring of commands between the executor and the thread that makes them, where the two meet, what it saves and costs
 - [Vulkan Rasteriser: One Rule for Overlapping Surfaces](technical/nv2a-vulkan-overlaps.md) — Placing one surface's pixels into another's shape on the card, instead of a rule per case (design, built)
 - [Replaying a Captured Frame](technical/nv2a-replay.md) — `nv2a-replay`: a captured frame again on Vulkan or the CPU, its pictures, timing, and the draws behind a pixel
 

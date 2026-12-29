@@ -21,6 +21,7 @@
 #include "nv2a_vk_pipeline_cache.h"
 #include "nv2a_vk_pipelines.h"
 #include "nv2a_vk_present.h"
+#include "nv2a_vk_record.h"
 #include "nv2a_vk_settings.h"
 #include "nv2a_vk_smooth.h"
 #include "nv2a_vk_tex.h"
@@ -8662,6 +8663,13 @@ int main(int argc, char **argv)
         return 1;
     }
     nv2a_vk_exact_depth(0);
+    {
+        /* A small ring, whose thread stops now and then: always full, or behind. */
+        const char *ring = getenv("TEST_RECORD_RING"), *seed = getenv("TEST_RECORD_SEED");
+
+        nv2a_vk_record_test(ring ? (uint32_t)atoi(ring) : 0, seed ? (uint32_t)atoi(seed) : 0);
+        nv2a_vk_test_one_queue(getenv("TEST_ONE_QUEUE") != NULL);
+    }
 #if defined(_WIN32)
     if (argc > 1 && strcmp(argv[1], "present") == 0)
         return present_main();
@@ -8672,7 +8680,9 @@ int main(int argc, char **argv)
         return prepare_main();
     if (argc > 1)
         s_only = argv[1];
-    if (!getenv("RECOMP_NV2A_VK_WRITTEN"))          /* nv2a-vk-written.* have it */
+    if (!getenv("RECOMP_NV2A_VK_RECORD_THREAD"))    /* nv2a-vk-recorded.* have it */
+        _putenv_s("RECOMP_NV2A_VK_RECORD_THREAD", "0");
+    if (!getenv("RECOMP_NV2A_VK_WRITTEN"))          /* and nv2a-vk-written.* this */
         _putenv_s("RECOMP_NV2A_VK_WRITTEN", "0");
     {
         /* Every test runs with the submit switches off (0), answering each

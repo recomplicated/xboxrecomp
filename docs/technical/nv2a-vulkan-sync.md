@@ -218,8 +218,8 @@ So:
   rasteriser's.
 - **The pacing of flips** is the title's own (`flip-completion.md`) and
   does not change.
-- **A render thread** is not planned yet. Recording is about 4 to 5 ms; decide
-  after step 5, from a measurement.
+- **A render thread**: since 2026-12-29 the Vulkan calls have
+  [a thread of their own](nv2a-vulkan-thread.md).
 
 ### 6. Showing the picture
 

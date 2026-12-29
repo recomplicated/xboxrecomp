@@ -178,6 +178,9 @@ Nv2aVkAspect nv2a_vk_aspect_is(void);
 /* Waits until everything drawn is done and every picture handed over: for
  * tools, on the executor's thread. */
 void nv2a_vk_wait(void);
+/* Before nv2a_vk_init(), for the tests: the window shares the queue, as on a card that
+ * has one. */
+void nv2a_vk_test_one_queue(int one);
 
 /* Everything drawn, into guest memory. On the executor's thread. */
 void nv2a_vk_store(void);
@@ -254,8 +257,7 @@ enum {
 
 /* Slow calls the executor's thread makes (Nv2aVkStats.slow). */
 enum {
-    NV2A_VK_SLOW_LOCK,          /* the queue, shared with the present */
-    NV2A_VK_SLOW_SUBMIT,        /* vkQueueSubmit */
+    NV2A_VK_SLOW_SUBMIT,        /* vkQueueSubmit, with the window's use of the queue */
     NV2A_VK_SLOW_WAIT,          /* for the card to finish a frame */
     NV2A_VK_SLOW_PIPELINE,      /* a pipeline made while drawing */
     NV2A_VK_SLOW_KINDS
