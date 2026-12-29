@@ -160,6 +160,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_HEADLESS` | off | No window and a dummy audio driver. | `host_window_sdl.c`, `apu_sdl2.c` |
 | `RECOMP_CLOSE_KEEPS_RUNNING=1` | off | Closing the window only closes it instead of exiting the process. | `host_window.c` |
 | `RECOMP_PRESENT_VSYNC=mailbox\|fifo\|adaptive\|immediate` | fifo | How the Vulkan window waits for the display ([which](../technical/nv2a-vulkan.md#the-window)); `immediate` does not wait. The SDL presenter knows only `immediate` (vsync off) and the rest (on). | `host_window_sdl.c`, `nv2a_vk_present.c` |
+| `RECOMP_PRESENT_DRAW=0\|1` | 1 on Android, else 0 | The Vulkan window's picture is drawn into its image, scaled and through the display palette at once, in place of a pass, a clear and a blit ([why](../technical/nv2a-vulkan.md#the-window)). | `nv2a_vk_present.c` |
 | `RECOMP_PRESENT_FILTER=point\|linear` | linear | How the Vulkan window scales a picture to its size. | `nv2a_vk_present.c` |
 | `RECOMP_PRESENT_SIZE=picture\|window` | picture | Android: `picture` gives the system an image only as large as the title's picture needs, at least half the screen each way, and the system enlarges it; `window` fills the screen itself, to compare. Always `window` with `RECOMP_PRESENT_FILTER=point`. | `nv2a_vk_present.c` |
 | `RECOMP_PRESENT_SMOOTHING=off\|fxaa\|smaa` | off | Smooths the edges of the finished picture, text too ([how](../technical/nv2a-vulkan.md#the-window)). Also in the settings menu (Esc), as Edge smoothing. | `nv2a_vk_smooth.c` |

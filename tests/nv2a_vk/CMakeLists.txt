@@ -152,6 +152,9 @@ if(XBOXRECOMP_NV2A_VK)
     if(WIN32)                           # opens a window, off the screen
         add_test(NAME nv2a-vk-present COMMAND nv2a-vk-draw-test present)
         set_tests_properties(nv2a-vk-present PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit})
+        add_test(NAME nv2a-vk-present.draw COMMAND nv2a-vk-draw-test present)   # Android's way
+        set_tests_properties(nv2a-vk-present.draw PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
+            ENVIRONMENT "RECOMP_PRESENT_DRAW=1")
     endif()
 endif()
 if(MSVC)

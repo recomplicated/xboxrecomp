@@ -16,6 +16,7 @@
 
 #include "nv2a_vk_present.h"
 #include "nv2a_vk_smooth.h"
+#include "nv2a_vk_window_draw.h"
 #include "nv2a_vk_settings.h"
 #include "nv2a_capture.h"
 
@@ -277,6 +278,7 @@ static struct {
     VkExtent2D window_size;     /* and of what they are shown in: as large, or larger */
     uint32_t last_w, last_h, last_rows; /* of the newest picture */
     int whole;                  /* RECOMP_PRESENT_SIZE=window */
+    int draws;                  /* pictures are drawn into it, not copied (nv2a_vk_window_draw.h) */
     VkImage image[IMAGES];
     VkImageView view[IMAGES];   /* for the panel */
     VkSemaphore done[IMAGES];   /* the picture is in that image */
@@ -601,7 +603,8 @@ static int chain_make(void)
     ci.imageColorSpace = p.format.colorSpace;
     ci.imageExtent = size;
     ci.imageArrayLayers = 1;
-    ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                  | (p.draws ? 0 : VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     p.can_read = (c.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
     if (p.can_read)
         ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -676,9 +679,27 @@ static void barrier(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkIm
     vkCmdPipelineBarrier2(cmd, &d);
 }
 
-#if defined(XBOXRECOMP_IMGUI)
 #define DRAWN (VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT)
 
+/* A pass over image i, in COLOR_ATTACHMENT_OPTIMAL. */
+static void pass_begin(VkCommandBuffer cmd, uint32_t i, VkAttachmentLoadOp load)
+{
+    VkRenderingAttachmentInfo a = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+
+    a.imageView = p.view[i];
+    a.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    a.loadOp = load;
+    a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    a.clearValue.color.float32[3] = 1.0f;
+    ri.renderArea.extent = p.size;
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &a;
+    vkCmdBeginRendering(cmd, &ri);
+}
+
+#if defined(XBOXRECOMP_IMGUI)
 #define MENU 0x100
 
 /* the menu or a note: drawn again every MENU_MS */
@@ -689,11 +710,9 @@ static int panel_mode(void)
             || nv2a_vk_menu_hint() || nv2a_vk_capture_hint() ? MENU : 0);
 }
 
-/* Over the image, left in COLOR_ATTACHMENT_OPTIMAL. */
-static void panel_record(VkCommandBuffer cmd, uint32_t i, VkImageLayout now, VkAccessFlags2 wrote)
+/* In a pass. */
+static void panel_draw(VkCommandBuffer cmd)
 {
-    VkRenderingAttachmentInfo a = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-    VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
     Nv2aVkPanel panel;
 
     panel.instance = p.instance;
@@ -708,18 +727,7 @@ static void panel_record(VkCommandBuffer cmd, uint32_t i, VkImageLayout now, VkA
 #else
     panel.scale = 1.0f;
 #endif
-    barrier(cmd, p.image[i], now, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, wrote, DRAWN);
-    a.imageView = p.view[i];
-    a.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    a.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    ri.renderArea.extent = p.size;
-    ri.layerCount = 1;
-    ri.colorAttachmentCount = 1;
-    ri.pColorAttachments = &a;
-    vkCmdBeginRendering(cmd, &ri);
     nv2a_vk_panel_draw(&panel, cmd, p.size.width, p.size.height);
-    vkCmdEndRendering(cmd);
 }
 
 static void panel_stop(void)
@@ -730,15 +738,11 @@ static void panel_stop(void)
     nv2a_vk_panel_stop();
 }
 #else
-#define DRAWN 0
-#define MENU  0
+#define MENU 0
 
 static int panel_mode(void) { return 0; }
 static unsigned nv2a_vk_panel_ms(void) { return 500u; }
-static void panel_record(VkCommandBuffer cmd, uint32_t i, VkImageLayout now, VkAccessFlags2 wrote)
-{
-    (void)cmd; (void)i; (void)now; (void)wrote;
-}
+static void panel_draw(VkCommandBuffer cmd) { (void)cmd; }
 static void panel_stop(void) {}
 #endif
 
@@ -1136,9 +1140,28 @@ static int palette_target(uint32_t w, uint32_t h)
     return 1;
 }
 
-/* The display palette into the slot, for this picture, when a title has set
- * one that changes anything. 0: the picture goes out as drawn. After the
- * slot's fence. */
+/* The display palette, when a title has set one that changes anything. */
+static int palette_is(uint8_t rgb[256 * 3])
+{
+    int i;
+
+    if (!nv2a_hook_palette_snapshot(rgb))
+        return 0;
+    for (i = 0; i < 256 * 3 && rgb[i] == i / 3; i++)
+        ;
+    return i < 256 * 3;
+}
+
+static void palette_said(void)
+{
+    static int said;
+
+    if (!said++)
+        xbox_HostLog("[NV2A-VK] the title set a display palette: applied\n");
+}
+
+/* The display palette into the slot, for this picture. 0: the picture goes out
+ * as drawn. After the slot's fence. */
 static int palette_now(Slot *s, const Picture *pic)
 {
     uint8_t rgb[256 * 3];
@@ -1151,12 +1174,8 @@ static int palette_now(Slot *s, const Picture *pic)
     if (s->from)
         vkDestroyImageView(p.dev, s->from, NULL);
     s->from = VK_NULL_HANDLE;
-    if (p.pal_made < 0 || !nv2a_hook_palette_snapshot(rgb))
-        return 0;
-    for (i = 0; i < 256 * 3 && rgb[i] == i / 3; i++)
-        ;
-    if (i == 256 * 3 || !can_sample(pic->format) || !palette_make() || !palette_slot(s)
-        || !palette_target(pic->w, pic->h))
+    if (p.pal_made < 0 || !palette_is(rgb) || !can_sample(pic->format) || !palette_make()
+        || !palette_slot(s) || !palette_target(pic->w, pic->h))
         return 0;
     for (i = 0; i < 256; i++)
         s->rgb[i] = rgb[i * 3] | (uint32_t)rgb[i * 3 + 1] << 8 | (uint32_t)rgb[i * 3 + 2] << 16;
@@ -1189,10 +1208,7 @@ static int palette_now(Slot *s, const Picture *pic)
     w[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     w[2].pBufferInfo = &buf;
     vkUpdateDescriptorSets(p.dev, 3, w, 0, NULL);
-    if (p.pal_made == 1) {
-        p.pal_made = 2;
-        xbox_HostLog("[NV2A-VK] the title set a display palette: applied\n");
-    }
+    palette_said();
     return 1;
 }
 
@@ -1229,36 +1245,17 @@ static int smooth_now(Slot *s, const Picture *pic, int pal)
                                   pic->w, pic->h, slots_wait);
 }
 
-static void record(Slot *s, const Picture *pic, uint32_t image, int panel, Read *read, int pal,
-                   int smooth)
+/* The picture, or `from`, what the smoothing made of it, into the image by a clear and a
+ * blit, with the panel over it. */
+static void blit_record(Slot *s, const Picture *pic, VkImage from, uint32_t image, int panel)
 {
+    const VkImageLayout now = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    const VkAccessFlags2 wrote = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     VkImage to = p.image[image];
     static const VkClearColorValue black = { { 0, 0, 0, 1 } };
-    VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     VkImageSubresourceRange all = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-    VkImageLayout now = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    VkAccessFlags2 wrote = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    VkImage from = pal ? p.pal_out.image : pic->image;
     VkImageBlit b;
 
-    vkResetCommandPool(p.dev, s->pool, 0);
-    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(s->cmd, &bi);
-    if (pic == &p.over) {
-        VkBufferImageCopy c;
-
-        barrier(s->cmd, pic->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_ACCESS_2_TRANSFER_READ_BIT, wrote);
-        over_copy(&c);
-        vkCmdCopyBufferToImage(s->cmd, p.over_buffer, pic->image,
-                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-        barrier(s->cmd, pic->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, wrote, VK_ACCESS_2_TRANSFER_READ_BIT);
-    }
-    if (pal)
-        palette_record(s, pic);
-    if (smooth)
-        from = nv2a_vk_smooth_record((unsigned)(s - p.slot), s->cmd);
     barrier(s->cmd, to, VK_IMAGE_LAYOUT_UNDEFINED, now, 0, wrote);
     vkCmdClearColorImage(s->cmd, to, now, &black, 1, &all);
     barrier(s->cmd, to, now, now, wrote, wrote);
@@ -1271,10 +1268,76 @@ static void record(Slot *s, const Picture *pic, uint32_t image, int panel, Read 
         vkCmdBlitImage(s->cmd, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, now, 1, &b,
                        nv2a_vk_present_filter_is() ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
     if (panel) {
-        panel_record(s->cmd, image, now, wrote);
-        now = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        wrote = DRAWN;
+        barrier(s->cmd, to, now, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, wrote, DRAWN);
+        pass_begin(s->cmd, image, VK_ATTACHMENT_LOAD_OP_LOAD);
+        panel_draw(s->cmd);
+        vkCmdEndRendering(s->cmd);
     }
+}
+
+/* The same in one pass, through the display palette too. */
+static void draw_record(Slot *s, const Picture *pic, VkImage from, uint32_t image, int panel)
+{
+    const unsigned slot = (unsigned)(s - p.slot);
+    uint8_t rgb[256 * 3];
+    VkOffset3D at[2], part[2];
+    int pal = palette_is(rgb), ok;
+
+    if (pal)
+        palette_said();
+    ok = nv2a_vk_window_draw_prepare(slot, s->cmd, from,
+                                     from == pic->image ? pic->format : NV2A_VK_SMOOTH_FORMAT,
+                                     pal ? rgb : NULL, p.format.format);
+    /* From DRAWN: the stage show() waits for the image in. */
+    barrier(s->cmd, p.image[image], VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, DRAWN, DRAWN);
+    pass_begin(s->cmd, image, VK_ATTACHMENT_LOAD_OP_CLEAR);
+    if (ok) {
+        nv2a_vk_present_fit(p.size.width, p.size.height, aspect_now(), pic->w, pic->h, pic->rows,
+                            nv2a_vk_present_overscan_is(), at, part);
+        nv2a_vk_window_draw(slot, s->cmd, at, part, pic->w, pic->h, nv2a_vk_present_filter_is());
+    }
+    if (panel)
+        panel_draw(s->cmd);
+    vkCmdEndRendering(s->cmd);
+    if (ok)
+        nv2a_vk_window_draw_done(slot, s->cmd);
+}
+
+static void record(Slot *s, const Picture *pic, uint32_t image, int panel, Read *read, int pal,
+                   int smooth)
+{
+    const int drawn = p.draws || panel;
+    VkImage to = p.image[image];
+    VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    VkImageLayout now = drawn ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                              : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    VkAccessFlags2 wrote = drawn ? DRAWN : VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    VkImage from = pal ? p.pal_out.image : pic->image;
+
+    vkResetCommandPool(p.dev, s->pool, 0);
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(s->cmd, &bi);
+    if (pic == &p.over) {
+        VkBufferImageCopy c;
+
+        barrier(s->cmd, pic->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_ACCESS_2_TRANSFER_READ_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        over_copy(&c);
+        vkCmdCopyBufferToImage(s->cmd, p.over_buffer, pic->image,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+        barrier(s->cmd, pic->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK_ACCESS_2_TRANSFER_READ_BIT);
+    }
+    if (pal)
+        palette_record(s, pic);
+    if (smooth)
+        from = nv2a_vk_smooth_record((unsigned)(s - p.slot), s->cmd);
+    if (p.draws)
+        draw_record(s, pic, from, image, panel);
+    else
+        blit_record(s, pic, from, image, panel);
     if (read) {
         VkBufferImageCopy c = {0};
 
@@ -1337,10 +1400,14 @@ static int show(Picture *pic, int panel, int overlay, int watched)
     step(STEP_ACQUIRE);
     note_fill();
     reading = watched && p.can_read && read_make(&read);
-    pal = palette_now(s, from);
+    pal = !p.draws && palette_now(s, from);     /* else in the draw */
     smooth = smooth_now(s, from, pal);
     if (pal || smooth)                  /* a pass reads the picture */
         stages[1] |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    if (p.draws) {
+        stages[0] = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        stages[1] |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    }
     vkResetFences(p.dev, 1, &s->fence);
     record(s, from, i, panel, reading ? &read : NULL, pal, smooth);
     waits[0] = s->acquired;
@@ -1583,6 +1650,7 @@ void nv2a_vk_present_start(VkInstance instance, VkPhysicalDevice phys, VkDevice 
     p.timeline = timeline;
     vkGetPhysicalDeviceMemoryProperties(phys, &p.mem);
     nv2a_vk_smooth_start(phys, dev, family);
+    nv2a_vk_window_draw_start(phys, dev);
     if (getenv("RECOMP_NV2A_VK_PRESENT_DUMP"))
         nv2a_vk_present_watch(dump, 120);
     s_shot.file = getenv("RECOMP_NV2A_VK_SHOT");
@@ -1657,9 +1725,10 @@ static const char *choose(void)
     if (!p.format.format)
         return "the window has no 8-bit format";
     if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(p.phys, p.surface, &c) != VK_SUCCESS
-        || !(c.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+        || !(c.supportedUsageFlags & (p.draws ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                                              : VK_IMAGE_USAGE_TRANSFER_DST_BIT))
         || !alpha_of(&c))
-        return "the window cannot be copied to";
+        return "the window cannot be drawn or copied to";
     choose_mode();
     return NULL;
 }
@@ -1832,7 +1901,7 @@ static const char *open_window(void)
 {
     VkSemaphoreCreateInfo si = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
     VkSemaphoreTypeCreateInfo ti = { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };
-    const char *why, *size;
+    const char *why, *size, *draws;
     uint32_t i;
     HANDLE th;
 
@@ -1844,6 +1913,12 @@ static const char *open_window(void)
         return "no " #name;
     CHAIN_INSTANCE(NEED_I)
     CHAIN_DEVICE(NEED_D)
+    draws = getenv("RECOMP_PRESENT_DRAW");
+#if defined(__ANDROID__)
+    p.draws = !draws || strcmp(draws, "0");
+#else
+    p.draws = draws && !strcmp(draws, "1");
+#endif
     why = surface_make();
     if (why)
         return why;

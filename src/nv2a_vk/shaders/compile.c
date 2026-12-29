@@ -201,6 +201,8 @@ int main(int argc, char **argv)
     one(out, argv[1], "smaa_weights.comp", "nv2a_vk_smaa_weights_comp_spv",
         GLSLANG_STAGE_COMPUTE, "");
     one(out, argv[1], "smaa_blend.comp", "nv2a_vk_smaa_blend_comp_spv", GLSLANG_STAGE_COMPUTE, "");
+    one(out, argv[1], "window.vert", "nv2a_vk_window_vert_spv", GLSLANG_STAGE_VERTEX, "");
+    one(out, argv[1], "window.frag", "nv2a_vk_window_frag_spv", GLSLANG_STAGE_FRAGMENT, "");
     if (fclose(out) != 0)
         return 1;
     /* The network that makes textures larger (tools/texture_upscale). */

@@ -907,6 +907,14 @@ tools and the tests draw without a window.
   Filling 2560x1600 kept a Mali-G68 at its top clock: a race at 2x ran at 48-57 fps, and
   at 52-60 without. The images are made again when the picture's size changes.
   `RECOMP_PRESENT_SIZE=window` fills the screen, as `RECOMP_PRESENT_FILTER=point` does.
+- **Drawn, not copied, on Android** (`nv2a_vk_window_draw.c`): one draw scales the picture
+  and looks its colours up in the display palette, in a pass that also clears the bars and
+  holds the panel. Elsewhere those are a compute pass, a clear, a blit and a pass for the
+  panel, which a phone's GPU pays for in memory traffic. Two things differ: the palette comes
+  after the scaling, and after the edge smoothing. `RECOMP_PRESENT_DRAW=1` does it on any
+  card, `=0` turns it off. Its barriers name the compute stage too: relying on the
+  smoothing's own barriers, to and from the transfer stage, a Mali-G68 showed blocks of the
+  next picture in this one.
 - **Edge smoothing** (`RECOMP_PRESENT_SMOOTHING=fxaa|smaa`, off by default;
   `nv2a_vk_smooth.c`): FXAA 3.11, one compute pass, or SMAA 1x, three, over the
   finished picture at the size it was drawn, after the display palette and before it
