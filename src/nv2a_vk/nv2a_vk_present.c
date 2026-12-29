@@ -123,7 +123,8 @@ int nv2a_vk_present_smooth_is(void) { return s_smooth; }
 
 #define PICTURES 6
 #define SLOTS    2              /* of the thread's, in flight */
-#define IMAGES   8              /* of the swap chain, at most */
+#define IMAGES   64             /* of the swap chain, at most: the driver chooses, and
+                                 * Android's queue of them has no more */
 #define QUIET_MS 8u             /* looks for the video overlay's frames */
 #define OVER_W   640u           /* what that is drawn over */
 #define OVER_H   480u
@@ -538,8 +539,12 @@ static int chain_make(void)
         p.chain = VK_NULL_HANDLE;
         return failed(r);
     }
-    if (vkGetSwapchainImagesKHR(p.dev, p.chain, &n, p.image) != VK_SUCCESS)
-        return -1;                      /* more than IMAGES, too */
+    r = vkGetSwapchainImagesKHR(p.dev, p.chain, &n, p.image);
+    if (r != VK_SUCCESS) {
+        xbox_HostLog("[NV2A-VK] window: no images (%d)%s\n", (int)r,
+                     r == VK_INCOMPLETE ? ", the driver has too many" : "");
+        return -1;
+    }
     p.images = n;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vi.format = p.format.format;
