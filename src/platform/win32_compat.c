@@ -1952,10 +1952,12 @@ LRESULT DispatchMessageA(const MSG *m) { (void)m; return 0; }
 DWORD XInputGetState(DWORD idx, XINPUT_STATE *state)
 { (void)idx; if (state) memset(state, 0, sizeof(*state)); return ERROR_DEVICE_NOT_CONNECTED; }
 
+/* Only this process. As on Windows nothing is torn down on the way: exit()'s destructors run
+ * under the other threads, which crashed Android's sound library in one of them. */
 BOOL TerminateProcess(HANDLE process, UINT exitCode)
 {
     (void)process;
-    exit((int)exitCode);
+    _exit((int)exitCode);
 }
 
 VOID OutputDebugStringW(LPCWSTR str)
