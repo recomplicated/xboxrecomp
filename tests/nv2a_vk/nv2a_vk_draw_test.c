@@ -6310,7 +6310,7 @@ static void test_aspects(void)
     CHECK(nv2a_vk_present_fill(1280, 960) == 2 && nv2a_vk_present_fill(3840, 2160) == 5);
 }
 
-static const char *s_ini = "nv2a-vk-draw-test.ini";
+static char s_ini[64];                  /* this process's own: tests run side by side */
 
 /* The renderer's section of the test's settings.ini. */
 static void ini_write(const char *text)
@@ -8586,6 +8586,7 @@ int main(int argc, char **argv)
 {
     Nv2aVkStats st;
 
+    snprintf(s_ini, sizeof s_ini, "nv2a-vk-draw-test-%lu.ini", (unsigned long)GetCurrentProcessId());
     /* On unless a game turns it off before the renderer starts; the tests were
      * written for it off, and its own turn it on. */
     if (nv2a_vk_exact_depth_is() != 1) {
