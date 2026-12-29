@@ -5,6 +5,8 @@
  */
 #if defined(_WIN32)
 #include <windows.h>
+#else
+#include "platform/xbox_winnt.h"
 #endif
 #include <stdint.h>
 #include <stdio.h>
@@ -59,6 +61,29 @@ void nv2a_vk_present_fit(uint32_t win_w, uint32_t win_h, Nv2aVkAspect aspect, ui
     to[1].z = 1;
 }
 
+void nv2a_vk_present_size(uint32_t *win_w, uint32_t *win_h, Nv2aVkAspect aspect, uint32_t pic_w,
+                          uint32_t h, uint32_t rows, unsigned crop)
+{
+    const uint64_t w = *win_w, full = *win_h;
+    VkOffset3D to[2], from[2];
+    uint64_t n = 1, d = 2, a, b;        /* what is needed of the window: n / d */
+    int i;
+
+    nv2a_vk_present_fit(*win_w, *win_h, aspect, pic_w, h, rows, crop, to, from);
+    for (i = 0; i < 2; i++) {
+        a = (uint64_t)(i ? from[1].y - from[0].y : from[1].x - from[0].x);
+        b = (uint64_t)(i ? to[1].y - to[0].y : to[1].x - to[0].x);
+        if (b && a * d > n * b) {
+            n = a;
+            d = b;
+        }
+    }
+    if (n < d) {
+        *win_w = (uint32_t)((w * n + d - 1) / d);
+        *win_h = (uint32_t)((full * n + d - 1) / d);
+    }
+}
+
 int nv2a_vk_present_fill(uint32_t w, uint32_t h)
 {
     uint32_t n = w / 640 + (w % 640 != 0), m = h / 480 + (h % 480 != 0);
@@ -101,9 +126,21 @@ void nv2a_vk_present_smooth(int how)
 
 int nv2a_vk_present_smooth_is(void) { return s_smooth; }
 
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__ANDROID__)
 
+#if defined(_WIN32)
 #include <vulkan/vulkan_win32.h>
+#define SURFACE_EXTENSION VK_KHR_WIN32_SURFACE_EXTENSION_NAME
+#define CHAIN_WINDOW(F) F(vkCreateWin32SurfaceKHR)
+#else
+#include <android/native_window.h>
+#include <vulkan/vulkan_android.h>
+#define SURFACE_EXTENSION VK_KHR_ANDROID_SURFACE_EXTENSION_NAME
+#define CHAIN_WINDOW(F) F(vkCreateAndroidSurfaceKHR)
+#define _fseeki64 fseeko
+#define __stat64 stat
+#define _stat64 stat
+#endif
 #include "kernel.h"
 #include "nv2a_perf.h"
 #include "nv2a_late.h"
@@ -133,7 +170,7 @@ int nv2a_vk_present_smooth_is(void) { return s_smooth; }
 #define STILL_MS 100u           /* the menu alone, after so long with no picture from the title */
 
 #define CHAIN_INSTANCE(F) \
-    F(vkCreateWin32SurfaceKHR) F(vkDestroySurfaceKHR) F(vkGetPhysicalDeviceSurfaceSupportKHR) \
+    CHAIN_WINDOW(F) F(vkDestroySurfaceKHR) F(vkGetPhysicalDeviceSurfaceSupportKHR) \
     F(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) F(vkGetPhysicalDeviceSurfaceFormatsKHR) \
     F(vkGetPhysicalDeviceSurfacePresentModesKHR)
 #define CHAIN_DEVICE(F) \
@@ -225,14 +262,21 @@ static struct {
     VkSemaphore timeline;
     VkPhysicalDeviceMemoryProperties mem;
 
+#if defined(_WIN32)
     HWND window;
+#else
+    ANativeWindow *window;      /* the surface's, ours to release */
+#endif
     VkSurfaceKHR surface;
     int lost;                   /* the surface is: surface_again() */
     VkSurfaceFormatKHR format;
     VkPresentModeKHR mode;
     int vsync;                  /* what the mode was chosen for */
     VkSwapchainKHR chain;
-    VkExtent2D size;
+    VkExtent2D size;            /* of its images */
+    VkExtent2D window_size;     /* and of what they are shown in: as large, or larger */
+    uint32_t last_w, last_h, last_rows; /* of the newest picture */
+    int whole;                  /* RECOMP_PRESENT_SIZE=window */
     VkImage image[IMAGES];
     VkImageView view[IMAGES];   /* for the panel */
     VkSemaphore done[IMAGES];   /* the picture is in that image */
@@ -278,17 +322,22 @@ int nv2a_vk_present_possible(void) { return 1; }
 
 int nv2a_vk_present_can(VkInstance instance, VkPhysicalDevice phys, uint32_t family)
 {
+#if defined(__ANDROID__)            /* every queue can: VK_KHR_android_surface */
+    (void)instance; (void)phys; (void)family;
+    return 1;
+#else
     PFN_vkGetPhysicalDeviceWin32PresentationSupportKHR can =
         (PFN_vkGetPhysicalDeviceWin32PresentationSupportKHR)
             vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceWin32PresentationSupportKHR");
 
     return can && can(phys, family);
+#endif
 }
 
 const char *const *nv2a_vk_present_instance_extensions(uint32_t *n)
 {
     static const char *const list[] = { VK_KHR_SURFACE_EXTENSION_NAME,
-                                        VK_KHR_WIN32_SURFACE_EXTENSION_NAME };
+                                        SURFACE_EXTENSION };
     *n = 2;
     return list;
 }
@@ -354,7 +403,11 @@ static void write_bmp(const char *name, const uint32_t *px, uint32_t w, uint32_t
     fwrite(head, 4, 13, f);
     fwrite(px, 4, (size_t)w * h, f);
     if (fclose(f) == 0)
+#if defined(_WIN32)
         MoveFileExA(part, name, MOVEFILE_REPLACE_EXISTING);
+#else
+        rename(part, name);
+#endif
 }
 
 static void dump(const uint32_t *px, uint32_t w, uint32_t h)
@@ -462,8 +515,9 @@ static int failed(VkResult r)
 }
 
 static int surface_again(void);
+static Nv2aVkAspect aspect_now(void);
 
-/* The window's size now; 0 when there is nothing to show in. */
+/* The size to show in now, p.window_size or less; 0 when there is nothing to show in. */
 static int window_size(VkSurfaceCapabilitiesKHR *c, VkExtent2D *size)
 {
     int tries, ok;
@@ -471,6 +525,9 @@ static int window_size(VkSurfaceCapabilitiesKHR *c, VkExtent2D *size)
     for (tries = 0;; tries++) {
         VkResult r;
 
+#if defined(__ANDROID__)
+        p.lost |= !xbox_AndroidWindowIs(p.window);
+#endif
         if (p.lost && (ok = surface_again()) <= 0)
             return ok;
         r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(p.phys, p.surface, c);
@@ -482,13 +539,35 @@ static int window_size(VkSurfaceCapabilitiesKHR *c, VkExtent2D *size)
     }
     *size = c->currentExtent;
     if (size->width == UINT32_MAX) {
+#if defined(_WIN32)
         RECT r;
 
         GetClientRect(p.window, &r);
         size->width = (uint32_t)(r.right - r.left);
         size->height = (uint32_t)(r.bottom - r.top);
+#else
+        size->width = (uint32_t)ANativeWindow_getWidth(p.window);
+        size->height = (uint32_t)ANativeWindow_getHeight(p.window);
+#endif
     }
+    p.window_size = *size;
+#if defined(__ANDROID__)
+    /* A tablet's GPU takes milliseconds to fill its screen: the system enlarges. Not a
+     * picture in whole blocks, which has to be exact. */
+    if (size->width && size->height && !p.whole && !s_filter)
+        nv2a_vk_present_size(&size->width, &size->height, aspect_now(), p.last_w, p.last_h,
+                             p.last_rows, nv2a_vk_present_overscan_is());
+#endif
     return size->width && size->height;
+}
+
+/* Opaque, or as the window is (Android's windows may offer only that). 0: neither. */
+static VkCompositeAlphaFlagBitsKHR alpha_of(const VkSurfaceCapabilitiesKHR *c)
+{
+    return c->supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+         ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+         : c->supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
+         ? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR : 0;
 }
 
 /* One of the window's size. 0: none now (minimised). -1: not at all. */
@@ -526,8 +605,10 @@ static int chain_make(void)
     p.can_read = (c.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
     if (p.can_read)
         ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-    ci.preTransform = c.currentTransform;
-    ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    /* A panel mounted sideways is the system's to turn, not ours. */
+    ci.preTransform = c.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+                    ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : c.currentTransform;
+    ci.compositeAlpha = alpha_of(&c);
     ci.presentMode = p.mode;
     ci.clipped = VK_TRUE;
     ci.oldSwapchain = old;
@@ -919,7 +1000,7 @@ static void note_fill(void)
     VkOffset3D to[2], from[2];
 
     /* The whole picture's size, of which the crop leaves out a part. */
-    nv2a_vk_present_fit(p.size.width, p.size.height, aspect_now(), 640, 480, 480,
+    nv2a_vk_present_fit(p.window_size.width, p.window_size.height, aspect_now(), 640, 480, 480,
                         nv2a_vk_present_overscan_is(), to, from);
     InterlockedExchange(&s_fill, nv2a_vk_present_fill(
         (uint32_t)((int64_t)(to[1].x - to[0].x) * 640 / (from[1].x - from[0].x)),
@@ -1388,6 +1469,9 @@ static DWORD WINAPI present_thread(LPVOID unused)
         if (pic) {
             s_step_at = pic->queued;
             step(STEP_WAKE);
+            p.last_w = pic->w;
+            p.last_h = pic->h;
+            p.last_rows = pic->rows;
         }
         ok = xbox_FramebufferWindowHandle() ? window_size(&c, &size) : -1;
         panel = panel_mode();
@@ -1574,7 +1658,7 @@ static const char *choose(void)
         return "the window has no 8-bit format";
     if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(p.phys, p.surface, &c) != VK_SUCCESS
         || !(c.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)
-        || !(c.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR))
+        || !alpha_of(&c))
         return "the window cannot be copied to";
     choose_mode();
     return NULL;
@@ -1582,12 +1666,25 @@ static const char *choose(void)
 
 static const char *surface_make(void)
 {
-    VkWin32SurfaceCreateInfoKHR wi = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
     VkBool32 can = VK_FALSE;
+#if defined(_WIN32)
+    VkWin32SurfaceCreateInfoKHR wi = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
 
     wi.hinstance = GetModuleHandleA(NULL);
     wi.hwnd = p.window;
     if (vkCreateWin32SurfaceKHR(p.instance, &wi, NULL, &p.surface) != VK_SUCCESS) {
+#else
+    VkAndroidSurfaceCreateInfoKHR wi = { VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR };
+
+    if (p.window)
+        ANativeWindow_release(p.window);
+    p.window = xbox_AndroidWindowAcquire();
+    p.surface = VK_NULL_HANDLE;
+    if (!p.window)
+        return "the app has no window now";
+    wi.window = p.window;
+    if (vkCreateAndroidSurfaceKHR(p.instance, &wi, NULL, &p.surface) != VK_SUCCESS) {
+#endif
         p.surface = VK_NULL_HANDLE;
         return "the window has no surface";
     }
@@ -1698,21 +1795,29 @@ static int key_pressed(unsigned key)
 static int pad_menu(void)
 {
     nv2a_vk_menu_by_pad();
+#if defined(_WIN32)
     return PostMessageA(p.window, WM_KEYDOWN, VK_ESCAPE, 0);
+#else
+    return xbox_AndroidWindowPress(VK_ESCAPE);
+#endif
 }
 #endif
 
 void nv2a_vk_present_close(void)
 {
+#if defined(_WIN32)
     if (p.window)
         PostMessageA(p.window, WM_CLOSE, 0, 0);
+#elif defined(__ANDROID__)
+    xbox_AndroidWindowClose();
+#endif
 }
 
 static const char *open_window(void)
 {
     VkSemaphoreCreateInfo si = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
     VkSemaphoreTypeCreateInfo ti = { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };
-    const char *why;
+    const char *why, *size;
     uint32_t i;
     HANDLE th;
 
@@ -1736,6 +1841,10 @@ static const char *open_window(void)
     si.pNext = &ti;
     if (vkCreateSemaphore(p.dev, &si, NULL, &p.blits) != VK_SUCCESS)
         return "no semaphore";
+    size = getenv("RECOMP_PRESENT_SIZE");
+    p.whole = size && !strcmp(size, "window");
+    p.last_w = 640;
+    p.last_h = p.last_rows = 480;
     if (chain_make() < 0)
         return "no swap chain";
     p.ready = CreateEventA(NULL, FALSE, FALSE, NULL);
@@ -1782,7 +1891,11 @@ static void window_opened(void *hwnd)
 
     if (InterlockedCompareExchange(&s_opening, 1, 0) != 0)
         return;
+#if defined(_WIN32)
     p.window = (HWND)hwnd;
+#else
+    (void)hwnd;                         /* surface_make takes the one there is */
+#endif
     th = CreateThread(NULL, 0, open_thread, NULL, 0, NULL);
     if (!th) {
         stop("no thread to open the window with");

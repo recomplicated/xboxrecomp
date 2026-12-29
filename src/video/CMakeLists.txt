@@ -10,7 +10,14 @@ target_include_directories(xbox_video PUBLIC
 # xbox_input: the windows record keys in its key table (keyboard.c).
 # xbox_nv2a: the window scans out the PVIDEO overlay (nv2a_mmio_hook.c).
 target_link_libraries(xbox_video PUBLIC xbox_input xbox_nv2a xr_settings)
-if(NOT WIN32)
+if(ANDROID)
+    # The activity's window, its events and android_main (host_window_android.c).
+    target_sources(xbox_video PRIVATE host_window_android.c
+        ${CMAKE_ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c)
+    target_include_directories(xbox_video PRIVATE
+        ${CMAKE_ANDROID_NDK}/sources/android/native_app_glue)
+    target_link_libraries(xbox_video PUBLIC android log)
+elseif(NOT WIN32)
     # The framebuffer window on POSIX hosts: SDL2, on the process main thread
     # (host_window_sdl.c), which then also pumps the events the game
     # controllers are read from.

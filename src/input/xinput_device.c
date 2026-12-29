@@ -7,7 +7,8 @@
  * (digital face buttons, trigger axes).
  *
  *   _WIN32 -> Windows XInput
- *   POSIX  -> SDL2 GameController
+ *   Android -> what the window's thread reports (xbox_InputPadSet)
+ *   other POSIX -> SDL2 GameController
  */
 
 #include "xinput_xbox.h"
@@ -95,6 +96,23 @@ static void title_pad(DWORD port, XBOX_GAMEPAD *pad)
     pad->wButtons = xbox_PadHoldApply(port, pad->wButtons, GetTickCount64());
     xbox_PadGate(&gate[port], pad, xbox_InputOverlay() == XBOX_OVERLAY_ALL);
 }
+
+#if defined(_WIN32) || defined(__ANDROID__)
+/* Another pad's, for xbox_InputMenuPad(): whichever is held more. */
+static void menu_pad_add(XBOX_GAMEPAD *out, const XBOX_GAMEPAD *pad)
+{
+    int i;
+
+    out->wButtons |= pad->wButtons;
+    for (i = 0; i < 8; i++)
+        if (pad->bAnalogButtons[i] > out->bAnalogButtons[i])
+            out->bAnalogButtons[i] = pad->bAnalogButtons[i];
+    if (abs(pad->sThumbLX) > abs(out->sThumbLX)) out->sThumbLX = pad->sThumbLX;
+    if (abs(pad->sThumbLY) > abs(out->sThumbLY)) out->sThumbLY = pad->sThumbLY;
+    if (abs(pad->sThumbRX) > abs(out->sThumbRX)) out->sThumbRX = pad->sThumbRX;
+    if (abs(pad->sThumbRY) > abs(out->sThumbRY)) out->sThumbRY = pad->sThumbRY;
+}
+#endif
 
 /* ======================================================================== */
 #if defined(_WIN32)
@@ -237,7 +255,7 @@ BOOL xbox_InputIsConnected(DWORD dwPort)
 int xbox_InputMenuPad(XBOX_GAMEPAD *out, int shut)
 {
     static XboxPadGate gate;
-    int any = 0, i;
+    int any = 0;
     DWORD port;
 
     memset(out, 0, sizeof *out);
@@ -250,14 +268,7 @@ int xbox_InputMenuPad(XBOX_GAMEPAD *out, int shut)
             continue;
         any = 1;
         from_xinput(&xi.Gamepad, &pad);
-        out->wButtons |= pad.wButtons;
-        for (i = 0; i < 8; i++)
-            if (pad.bAnalogButtons[i] > out->bAnalogButtons[i])
-                out->bAnalogButtons[i] = pad.bAnalogButtons[i];
-        if (abs(pad.sThumbLX) > abs(out->sThumbLX)) out->sThumbLX = pad.sThumbLX;
-        if (abs(pad.sThumbLY) > abs(out->sThumbLY)) out->sThumbLY = pad.sThumbLY;
-        if (abs(pad.sThumbRX) > abs(out->sThumbRX)) out->sThumbRX = pad.sThumbRX;
-        if (abs(pad.sThumbRY) > abs(out->sThumbRY)) out->sThumbRY = pad.sThumbRY;
+        menu_pad_add(out, &pad);
     }
     xbox_PadGate(&gate, out, shut);
     return any;
@@ -282,7 +293,96 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
 }
 
 /* ======================================================================== */
-#else /* !_WIN32 */
+#elif defined(__ANDROID__)
+/* ====================  Android  ========================================= */
+/* ======================================================================== */
+
+static SRWLOCK s_pad_lock = SRWLOCK_INIT;
+static XBOX_GAMEPAD s_pad[XBOX_MAX_CONTROLLERS];
+static int s_pad_there[XBOX_MAX_CONTROLLERS];
+static DWORD s_packet[XBOX_MAX_CONTROLLERS];
+
+void xbox_InputPadSet(DWORD dwPort, const XBOX_GAMEPAD *pad)
+{
+    if (dwPort >= XBOX_MAX_CONTROLLERS)
+        return;
+    AcquireSRWLockExclusive(&s_pad_lock);
+    s_pad_there[dwPort] = pad != NULL;
+    if (pad)
+        s_pad[dwPort] = *pad;
+    s_packet[dwPort]++;
+    ReleaseSRWLockExclusive(&s_pad_lock);
+}
+
+void xbox_InputInit(void) {}
+
+BOOL xbox_InputIsConnected(DWORD dwPort)
+{
+    return dwPort < XBOX_MAX_CONTROLLERS && s_pad_there[dwPort];
+}
+
+DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+{
+    if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
+        return ERROR_DEVICE_NOT_CONNECTED;
+    if (!s_pad_there[dwPort]) {
+        xbox_PadHoldReset(dwPort);
+        if (dwPort == 0 && xbox_InputKeyboardPoll(pState))
+            return ERROR_SUCCESS;
+        return ERROR_DEVICE_NOT_CONNECTED;
+    }
+    memset(pState, 0, sizeof *pState);
+    AcquireSRWLockShared(&s_pad_lock);
+    pState->Gamepad = s_pad[dwPort];
+    pState->dwPacketNumber = s_packet[dwPort];
+    ReleaseSRWLockShared(&s_pad_lock);
+    title_pad(dwPort, &pState->Gamepad);
+    if (dwPort == 0)
+        keyboard_merge(pState);
+    return ERROR_SUCCESS;
+}
+
+int xbox_InputMenuPad(XBOX_GAMEPAD *out, int shut)
+{
+    static XboxPadGate gate;
+    int any = 0;
+    DWORD port;
+
+    memset(out, 0, sizeof *out);
+    AcquireSRWLockShared(&s_pad_lock);
+    for (port = 0; port < XBOX_MAX_CONTROLLERS; port++)
+        if (s_pad_there[port]) {
+            any = 1;
+            menu_pad_add(out, &s_pad[port]);
+        }
+    ReleaseSRWLockShared(&s_pad_lock);
+    xbox_PadGate(&gate, out, shut);
+    return any;
+}
+
+/* No rumble yet. */
+DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
+{
+    XBOX_VIBRATION v;
+
+    if (!pVibration || !xbox_InputIsConnected(dwPort))
+        return ERROR_DEVICE_NOT_CONNECTED;
+    xbox_RumbleMapApply(dwPort, pVibration, &v);
+    return ERROR_SUCCESS;
+}
+
+DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILITIES *pCaps)
+{
+    (void)dwFlags;
+    if (!pCaps || !xbox_InputIsConnected(dwPort))
+        return ERROR_DEVICE_NOT_CONNECTED;
+    memset(pCaps, 0, sizeof *pCaps);
+    pCaps->Type = pCaps->SubType = 1;       /* a gamepad */
+    return ERROR_SUCCESS;
+}
+
+/* ======================================================================== */
+#else /* other POSIX hosts */
 /* ====================  SDL2 GameController backend  ===================== */
 /* ======================================================================== */
 

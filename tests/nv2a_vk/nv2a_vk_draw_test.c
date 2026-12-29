@@ -117,6 +117,10 @@ int xbox_FramebufferWindowFullscreen(int on)
 void xbox_HostSleepNs(uint64_t ns) { (void)ns; Sleep(1); }
 static void *s_window;
 void *xbox_FramebufferWindowHandle(void) { return s_window; }
+#if defined(__ANDROID__)
+struct ANativeWindow *xbox_AndroidWindowAcquire(void) { return NULL; }
+int xbox_AndroidWindowIs(struct ANativeWindow *w) { (void)w; return 0; }
+#endif
 void xbox_FramebufferWindowSetExternal(int on) { s_external = on; }
 /* As host_window.c: at once when the window is open, else when it opens. */
 static void (*volatile s_on_open)(void *hwnd);
@@ -6249,6 +6253,19 @@ static void crops(uint32_t pic_w, uint32_t h, uint32_t rows, unsigned crop, int 
     CHECK(to[0].x == 0 && to[0].y == 0 && to[1].x == 1280 && to[1].y == y1);
 }
 
+/* What a 2560x1600 screen is given of a picture this large, 16:9. */
+static void sized(uint32_t pic_w, uint32_t rows, uint32_t want_w, uint32_t want_h)
+{
+    uint32_t w = 2560, h = 1600;
+    VkOffset3D to[2], from[2];
+
+    nv2a_vk_present_size(&w, &h, NV2A_VK_ASPECT_16_9, pic_w, rows, rows, 0);
+    CHECK(w == want_w && h == want_h);
+    nv2a_vk_present_fit(w, h, NV2A_VK_ASPECT_16_9, pic_w, rows, rows, 0, to, from);
+    CHECK(w == 2560 || (to[1].x - to[0].x >= (int32_t)pic_w
+                        && to[1].y - to[0].y >= (int32_t)rows));
+}
+
 static void test_aspects(void)
 {
     unsigned i;
@@ -6268,6 +6285,10 @@ static void test_aspects(void)
     crops(1280, 960, 960, 50, 64, 48, 1216, 912, 960);
     crops(640, 400, 480, 50, 32, 24, 608, 400, 835);    /* ends early: 376 rows of 432 */
     crops(640, 480, 480, 500, 32, 24, 608, 456, 960);   /* no more than 5% */
+    sized(640, 480, 1280, 800);         /* half */
+    sized(1280, 960, 1707, 1067);
+    sized(1920, 1440, 2560, 1600);
+    sized(2560, 1920, 2560, 1600);      /* no more than the screen */
     CHECK(nv2a_vk_present_fill(0, 0) == 1 && nv2a_vk_present_fill(640, 480) == 1);
     CHECK(nv2a_vk_present_fill(641, 480) == 2 && nv2a_vk_present_fill(640, 481) == 2);
     CHECK(nv2a_vk_present_fill(1920, 1080) == 3 && nv2a_vk_present_fill(1440, 1080) == 3);

@@ -62,7 +62,18 @@ void  xbox_FramebufferOverlay(uint32_t *rgb);
  * window's thread, a moment later). */
 int   xbox_FramebufferWindowFullscreen(int on);
 
-#if !defined(_WIN32)
+#if defined(__ANDROID__)
+/* Android's window comes and goes with the app: the one there is now, to be
+ * released (ANativeWindow_release), or NULL; and whether this is still it.
+ * xbox_FramebufferWindowHandle then only says that there has been one. */
+struct ANativeWindow;
+struct ANativeWindow *xbox_AndroidWindowAcquire(void);
+int xbox_AndroidWindowIs(struct ANativeWindow *w);
+/* From any thread: a key for xbox_FramebufferWindowOnKey's function, on the window's
+ * thread (0: there is no window); and the app is closed. */
+int  xbox_AndroidWindowPress(unsigned key);
+void xbox_AndroidWindowClose(void);
+#elif !defined(_WIN32)
 /* POSIX hosts: the framebuffer window needs the process main thread (AppKit
  * on macOS), so a title that wants it calls this from main() with its boot
  * sequence. With RECOMP_FB_WINDOW set it opens the window, runs guest_main on

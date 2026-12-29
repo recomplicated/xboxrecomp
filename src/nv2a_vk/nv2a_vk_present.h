@@ -88,6 +88,11 @@ void nv2a_vk_present_fit(uint32_t win_w, uint32_t win_h, Nv2aVkAspect aspect, ui
                          uint32_t h, uint32_t rows, unsigned crop, VkOffset3D to[2],
                          VkOffset3D from[2]);
 
+/* Of a window's size, the least in its shape that does not shrink a picture, and half the
+ * window at least: what the images shown are where the system enlarges them (Android). */
+void nv2a_vk_present_size(uint32_t *win_w, uint32_t *win_h, Nv2aVkAspect aspect, uint32_t pic_w,
+                          uint32_t h, uint32_t rows, unsigned crop);
+
 /* The overscan crop, per mille at each edge (RECOMP_NV2A_VK_OVERSCAN, in percent). */
 void     nv2a_vk_present_overscan(unsigned per_mille);
 unsigned nv2a_vk_present_overscan_is(void);

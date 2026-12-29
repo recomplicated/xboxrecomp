@@ -39,7 +39,10 @@ function(nv2a_vk_add_to target)
             ${NV2A_VK_DIR}/../platform/xr_settings.c)
     endif()
     target_compile_definitions(${target} PRIVATE XBOXRECOMP_NV2A_VK)
-    if(WIN32 AND XBOXRECOMP_IMGUI)
+    if(ANDROID)
+        target_link_libraries(${target} PRIVATE android)
+    endif()
+    if((WIN32 OR ANDROID) AND XBOXRECOMP_IMGUI)
         target_sources(${target} PRIVATE ${NV2A_VK_DIR}/nv2a_vk_panel.cpp
             ${NV2A_VK_DIR}/nv2a_vk_menu.cpp ${NV2A_VK_DIR}/nv2a_vk_audio.cpp
             ${NV2A_VK_DIR}/nv2a_vk_rumble.cpp
