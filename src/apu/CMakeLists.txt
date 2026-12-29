@@ -13,6 +13,7 @@ add_library(xbox_apu STATIC
     apu_mmio_hook.c
     apu_xaudio2.c
     apu_sdl2.c
+    apu_aaudio.c
     apu_wav.c
     apu_stats.c
     apu_mixcap.c
@@ -45,6 +46,8 @@ if(WIN32)
     # target to actually call into the APU failed at link with an undefined
     # XAudio2Create rather than at build time here.
     target_link_libraries(xbox_apu PRIVATE platform xr_settings kernel32 winmm xaudio2_8 ole32)
+elseif(ANDROID)
+    target_link_libraries(xbox_apu PRIVATE platform xr_settings aaudio m)
 else()
     # POSIX (macOS, Linux): platform layer (Win32 primitives on POSIX),
     # SDL2 for the audio device (apu_sdl2.c) and libm

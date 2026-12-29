@@ -7,9 +7,12 @@
 #include <stdint.h>
 
 /* The device backend behind these functions: XAudio2 on Windows
- * (apu_xaudio2.c), SDL2 on POSIX hosts (apu_sdl2.c). Same contract. */
+ * (apu_xaudio2.c), AAudio on Android (apu_aaudio.c), SDL2 on other POSIX
+ * hosts (apu_sdl2.c). Same contract. */
 #if defined(_WIN32)
 #define XA2_BACKEND_NAME "XAudio2"
+#elif defined(__ANDROID__)
+#define XA2_BACKEND_NAME "AAudio"
 #else
 #define XA2_BACKEND_NAME "SDL2"
 #endif

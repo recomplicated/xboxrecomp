@@ -16,6 +16,7 @@
 #define __STDC_WANT_LIB_EXT1__ 1
 
 #include "win32_compat.h"
+#include "host_log.h"
 
 #include <pthread.h>
 #include <stdlib.h>
@@ -39,6 +40,26 @@
 #include <mach/mach_vm.h>
 #else
 #include <sys/sysinfo.h>
+#endif
+
+#if defined(__ANDROID__)
+/* What its libc has not. */
+static int android_getaffinity(pthread_t t, size_t n, cpu_set_t *set)
+{
+    return sched_getaffinity(pthread_gettid_np(t), n, set);
+}
+static int android_setaffinity(pthread_t t, size_t n, const cpu_set_t *set)
+{
+    return sched_setaffinity(pthread_gettid_np(t), n, set);
+}
+static void android_bzero(void *p, size_t n)
+{
+    memset(p, 0, n);
+    __asm__ volatile("" : : "r"(p) : "memory");     /* kept, though nothing reads it */
+}
+#define pthread_getaffinity_np android_getaffinity
+#define pthread_setaffinity_np android_setaffinity
+#define explicit_bzero         android_bzero
 #endif
 
 /* ===================================================================== */
@@ -1222,7 +1243,12 @@ BOOL TerminateThread(HANDLE h, DWORD exitCode)
 {
     w32_object *o = obj_from_handle(h);
     if (!o || o->kind != K_THREAD) return FALSE;
+#if defined(__ANDROID__)                /* has no way to end another thread */
+    xbox_HostLog("[W32] TerminateThread: not on Android, the thread goes on\n");
+    return FALSE;
+#else
     pthread_cancel(o->thread);
+#endif
     pthread_mutex_lock(&o->lock);
     o->exit_code = exitCode;
     o->exited    = 1;

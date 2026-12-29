@@ -23,7 +23,7 @@
 #include "platform/host_log.h"
 #include "apu_stats.h"
 
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__ANDROID__)
 
 #include <SDL.h>
 #include <time.h>
@@ -274,4 +274,4 @@ uint64_t xa2_samples_played(void)
     return g_samples_queued > queued ? g_samples_queued - queued : 0;
 }
 
-#endif /* !_WIN32 */
+#endif /* !_WIN32 && !__ANDROID__ */

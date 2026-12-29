@@ -344,6 +344,7 @@ int   MessageBoxA(HWND hwnd, LPCSTR text, LPCSTR caption, UINT type);
 #define VK_F5        0x74
 #define VK_F7        0x76
 #define VK_F8        0x77
+#define VK_F10       0x79
 #define VK_F12       0x7B
 #define VK_OEM_PLUS  0xBB
 #define VK_OEM_COMMA 0xBC
@@ -365,6 +366,17 @@ typedef struct tagMSG {
 #define WM_KEYDOWN   0x0100
 #define WM_KEYUP     0x0101
 #define WM_CHAR      0x0102
+#define WM_KILLFOCUS 0x0008
+#define WM_MOUSEMOVE 0x0200         /* and the buttons, for a window's own events */
+#define WM_LBUTTONDOWN 0x0201
+#define WM_LBUTTONUP 0x0202
+#define WM_RBUTTONDOWN 0x0204
+#define WM_RBUTTONUP 0x0205
+#define WM_MBUTTONDOWN 0x0207
+#define WM_MBUTTONUP 0x0208
+#define WM_MOUSEWHEEL 0x020A
+#define WHEEL_DELTA  120
+#define GET_WHEEL_DELTA_WPARAM(w) ((SHORT)HIWORD(w))
 BOOL    PeekMessageA(LPMSG msg, HWND wnd, UINT min, UINT max, UINT flags);
 BOOL    TranslateMessage(const MSG *msg);
 LRESULT DispatchMessageA(const MSG *msg);
