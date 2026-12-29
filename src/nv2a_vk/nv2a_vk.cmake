@@ -2,7 +2,7 @@
 # executor and the executor calls it, so it is not a library of its own.
 #   XBOXRECOMP_NV2A_VK          build it (then RECOMP_NV2A_VK=1 turns it on)
 #   XBOXRECOMP_VULKAN_INCLUDE   folder with vulkan/vulkan_core.h
-#   XBOXRECOMP_IMGUI            on Windows, the performance panel and the menu too:
+#   XBOXRECOMP_IMGUI            on Windows and Android, the performance panel and the menu too:
 #                               Dear ImGui's folder (1.92 or later). It is C++, so
 #                               the project that links the toolkit enables that too.
 option(XBOXRECOMP_NV2A_VK "Build the Vulkan rasteriser for the pushbuffer executor" OFF)
@@ -15,7 +15,7 @@ if(XBOXRECOMP_NV2A_VK)
         message(FATAL_ERROR "XBOXRECOMP_NV2A_VK: set XBOXRECOMP_VULKAN_INCLUDE to the "
                             "folder that holds vulkan/vulkan_core.h (Vulkan-Headers)")
     endif()
-    if(WIN32 AND XBOXRECOMP_IMGUI)
+    if((WIN32 OR ANDROID) AND XBOXRECOMP_IMGUI)
         enable_language(CXX)
     endif()
 endif()

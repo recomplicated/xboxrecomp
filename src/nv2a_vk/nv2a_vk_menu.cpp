@@ -12,7 +12,11 @@
 #include "imgui.h"
 #include "imgui_internal.h"     // NavInitWindow, SetKeyOwner, RenderArrow
 #include <cmath>
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "platform/xbox_winnt.h"
+#endif
 #include <atomic>
 #include <cfloat>
 #include <cstdio>
@@ -23,6 +27,15 @@
 #include "../input/keyboard.h"
 #include "../input/pad_hold.h"
 #include "../input/xinput_xbox.h"
+
+// The menus are the same everywhere; what opens one and what captures a frame are not.
+#if defined(__ANDROID__)
+#define MENU_KEY "Back"
+#define CAPTURE_KEY "A touch"
+#else
+#define MENU_KEY "Esc"
+#define CAPTURE_KEY "F8"
+#endif
 
 namespace {
 
@@ -191,6 +204,10 @@ int stepper(const char *name, bool marked, float left, const char *value, bool l
 // Why a setting can do nothing here, or null.
 const char *unsupported(int which)
 {
+#if defined(__ANDROID__)
+    if (which == NV2A_VK_SET_FULLSCREEN)
+        return "Always, on this device.";
+#endif
     if (which == NV2A_VK_SET_EXACT_DEPTH && !nv2a_vk_exact_depth_can())
         return "Not supported by this graphics card or its driver.";
     if (which == NV2A_VK_SET_TEXTURE_UPSCALE && !nv2a_vk_texture_upscale_can())
@@ -209,7 +226,8 @@ void setting_unsupported(int which, float left)
     for (ImGuiCol c : bars)
         ImGui::PushStyleColor(c, ImVec4(0.25f, 0.25f, 0.25f, 1.0f));     // selected: readable
     stepper(nv2a_vk_setting_label(which), false, left,
-            which == NV2A_VK_SET_TEXTURE_UPSCALE ? "Not created" : "Not supported", false, false, &round);
+            which == NV2A_VK_SET_TEXTURE_UPSCALE ? "Not created"
+            : which == NV2A_VK_SET_FULLSCREEN ? "Always" : "Not supported", false, false, &round);
     ImGui::PopStyleColor(4);
     help_is(unsupported(which), nullptr);
     ImGui::PopID();
@@ -271,7 +289,7 @@ void status(void)
 }
 
 const char kCaptureHelp[] =
-    "On: F8, or Capture now, saves frames for nv2a-replay, from the next one, into "
+    "On: " CAPTURE_KEY ", or Capture now, saves frames for nv2a-replay, from the next one, into "
     "%s-<n>.nvcap. The game stops for a moment as a capture starts. Game data: never share "
     "the files.\n"
     "Not kept for the next start.";
@@ -302,11 +320,11 @@ void capture_status(void)
     int busy;
 
     if (!nv2a_capture_on()) {
-        ImGui::TextDisabled("F8 captures once Frame capture is on.");
+        ImGui::TextDisabled(CAPTURE_KEY " captures once Frame capture is on.");
         return;
     }
     busy = nv2a_capture_last(name, sizeof name);
-    if (action("Capture now", "Saves the frames set above, from the next one, as F8 does.")
+    if (action("Capture now", "Saves the frames set above, from the next one.")
         && !busy)
         nv2a_capture_request();
     base = std::strrchr(name, '\\');
@@ -320,7 +338,7 @@ void capture_status(void)
     {
         int n = nv2a_capture_frames(), k = nv2a_capture_every(), over = (n - 1) * k + 1;
 
-        ImGui::TextDisabled("F8: %d frame%s over %d (%.1f s at 30 fps, %.1f s at 60)", n,
+        ImGui::TextDisabled(CAPTURE_KEY ": %d frame%s over %d (%.1f s at 30 fps, %.1f s at 60)", n,
                             n == 1 ? "" : "s", over, over / 30.0, over / 60.0);
     }
     if (*name)
@@ -390,6 +408,8 @@ void basic(float left)
             gap();
         if (const char *why = unsupported(which)) {
             setting_unsupported(which, left);
+            if (which == kDrafted[0])
+                ImGui::SetItemDefaultFocus();
             high = ImMax(high, ImGui::CalcTextSize(why, nullptr, false, wrap).y);
             continue;
         }
@@ -682,7 +702,7 @@ void window(int which)
     ImGui::SetNextWindowPos(ImVec2(em, em), ImGuiCond_Once);
     ImGui::SetNextWindowSize(ImVec2(wide, 0.0f));       // as high as what is in it
     ImGui::SetNextWindowBgAlpha(0.9f);
-    if (ImGui::Begin(settings ? "Settings (Esc)###settings" : "Developer options (F1)###debug",
+    if (ImGui::Begin(settings ? "Settings (" MENU_KEY ")###settings" : "Developer options (F1)###debug",
                      &open, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse)) {
         status();
         if (settings)
@@ -816,14 +836,23 @@ bool tell(int by)
     static int told = -1;
     char t[8] = "";
 
+#if defined(_WIN32)
     if (told < 0)
         told = GetEnvironmentVariableA(kTold, t, sizeof t) ? atoi(t) : 0;
+#else
+    if (told < 0)
+        told = getenv(kTold) ? atoi(getenv(kTold)) : 0;
+#endif
     if (nv2a_vk_setting_is(NV2A_VK_SET_MENU_OPENED) >= by || (told & by)
         || !(by == BY_PAD ? xbox_PadHoldMs() && xbox_InputPadUsed() : s_key_used.load()))
         return false;
     told |= by;
     snprintf(t, sizeof t, "%d", told);
+#if defined(_WIN32)
     SetEnvironmentVariableA(kTold, t);
+#else
+    setenv(kTold, t, 1);
+#endif
     return true;
 }
 
@@ -896,12 +925,56 @@ void nv2a_vk_menu_hint_draw(void)
             ImGui::SameLine();
             ImGui::TextUnformatted("Back / View for settings");
         } else {
-            ImGui::TextUnformatted("Press Esc for settings");
+            ImGui::TextUnformatted("Press " MENU_KEY " for settings");
         }
     }
     ImGui::End();
     ImGui::PopStyleVar();
     ImGui::PopFont();
+}
+
+int nv2a_vk_capture_hint(void)
+{
+#ifdef __ANDROID__
+    return nv2a_capture_on() && !s_open;
+#else
+    return 0;
+#endif
+}
+
+int nv2a_vk_capture_touch(void)
+{
+    char name[1024];
+
+    if (!nv2a_vk_capture_hint())
+        return 0;
+    if (!nv2a_capture_last(name, sizeof name))
+        nv2a_capture_request();
+    return 1;
+}
+
+void nv2a_vk_capture_hint_draw(void)
+{
+    const ImGuiViewport *view = ImGui::GetMainViewport();
+    char name[1024];
+    int busy = nv2a_capture_last(name, sizeof name);
+    const char *base = std::strrchr(name, '/');
+
+    base = base ? base + 1 : name;
+    ImGui::SetNextWindowPos(ImVec2(view->Size.x * 0.5f, 0.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+    ImGui::SetNextWindowBgAlpha(0.6f);
+    if (ImGui::Begin("###capture-hint", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs
+                     | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing
+                     | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings)) {
+        if (busy)
+            ImGui::Text("Capturing into %s", base);
+        else if (*base)
+            ImGui::Text("Touch the screen to capture. Saved: %s", base);
+        else
+            ImGui::TextUnformatted("Touch the screen to capture");
+    }
+    ImGui::End();
 }
 
 void nv2a_vk_menu_by_pad(void) { s_by_pad = true; }
@@ -925,6 +998,9 @@ void nv2a_vk_menu_input(void)
         io.ConfigFlags |= nav;
     else
         io.ConfigFlags &= ~nav;
+#ifdef __ANDROID__
+    io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);   // or a quick tap is lost
+#endif
     for (i = 0; i < n; i++) {
         switch (e[i].message) {
         case WM_KEYDOWN:

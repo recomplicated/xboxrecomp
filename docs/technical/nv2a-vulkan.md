@@ -861,7 +861,13 @@ for one run.
   A button pressed on a pad without the focus, which nobody gets
   (`src/input/input_focus.h`), is answered there too.
 - **Text** is 14 pixels high whatever the window's size, and more only on displays
-  higher than 1440: the menu and the panel cover a part of the picture.
+  higher than 1440: the menu and the panel cover a part of the picture. On Android it
+  is a fiftieth of the screen's height.
+- **On Android** the system's Back, as Esc, opens and closes the settings
+  (`host_window_android.c`), a touch is the mouse with its left button, and with frame
+  capture on and no menu a touch is F8. The menus have the same tabs and rows; Fullscreen's is
+  gray. The defaults are as built in: 1x, no smoothing, the title's
+  anisotropy.
 
 `tests/nv2a_vk` does all of it, the menu by key and mouse messages, in a window
 off the screen.

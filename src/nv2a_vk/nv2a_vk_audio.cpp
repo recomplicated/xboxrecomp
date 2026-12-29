@@ -6,7 +6,11 @@
 #include "nv2a_vk_standin.h"
 #include "nv2a_vk_audio.h"
 #include "imgui.h"
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "platform/xbox_winnt.h"
+#endif
 #include <atomic>
 #include <cstdint>
 #include <cstdio>

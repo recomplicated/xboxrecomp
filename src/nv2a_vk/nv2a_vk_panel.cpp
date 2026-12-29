@@ -20,7 +20,11 @@
 #include "../platform/host_log.h"
 #include "imgui.h"
 #include "backends/imgui_impl_vulkan.h"
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "platform/xbox_winnt.h"
+#endif
 #include <atomic>
 #include <cfloat>
 #include <cmath>
@@ -39,6 +43,15 @@ const ImU32 kGreen = IM_COL32(0x4c, 0xc2, 0x3a, 255), kViolet = IM_COL32(0x90, 0
 const ImU32 kRed = IM_COL32(0xe6, 0x67, 0x67, 255);
 const ImU32 kGround = IM_COL32(0x14, 0x14, 0x14, 225), kInk = IM_COL32(0xf0, 0xf0, 0xf0, 255);
 const ImU32 kDim = IM_COL32(0xa0, 0xa0, 0xa0, 255), kLine = IM_COL32(255, 255, 255, 80);
+
+// A small screen with many pixels, and fingers: larger, as a share of its height.
+#if defined(__ANDROID__)
+const bool kHandheld = true;
+#else
+const bool kHandheld = false;
+#endif
+const float kHandheldRows = 50.0f;
+uint32_t s_scaled_for;
 
 std::atomic<int> s_mode{ -1 };
 std::atomic<bool> s_fresh;          // the numbers are another mode's
@@ -513,14 +526,16 @@ void nv2a_vk_panel_draw(const Nv2aVkPanel *p, VkCommandBuffer cmd, uint32_t w, u
     ImGuiContext *was = ImGui::GetCurrentContext();     // a title's renderer may have its own
     int mode = nv2a_vk_panel_mode(), menu = nv2a_vk_menu_open();
     int notice = nv2a_vk_audio_notice(), compiling = nv2a_vk_compile_notice();
-    int hint = nv2a_vk_menu_hint();
+    int hint = nv2a_vk_menu_hint(), capture = nv2a_vk_capture_hint();
     LARGE_INTEGER now, hz;
     float size;
 
-    if ((mode == NV2A_VK_PANEL_OFF && !menu && !notice && !compiling && !hint) || !w || !h)
+    if ((mode == NV2A_VK_PANEL_OFF && !menu && !notice && !compiling && !hint
+         && !capture) || !w || !h)
         return;
     if (!s_ctx) {
         s_ctx = ImGui::CreateContext();
+        s_scaled_for = 0;
         ImGui::SetCurrentContext(s_ctx);
         ImGui::GetIO().IniFilename = nullptr;
         ImGui::GetIO().LogFilename = nullptr;
@@ -549,6 +564,14 @@ void nv2a_vk_panel_draw(const Nv2aVkPanel *p, VkCommandBuffer cmd, uint32_t w, u
     s_last = now;
     size = float(h) / 100.0f / p->scale;        // the same in a window and on a whole screen
     size = size < 14.0f ? 14.0f : size > 24.0f ? 24.0f : size;
+    if (kHandheld)
+        size = float(h) / kHandheldRows / p->scale;
+    if (kHandheld && s_scaled_for != h) {       // the images' size follows the picture's
+        ImGuiStyle style;
+        style.ScaleAllSizes(float(h) / kHandheldRows / 16.0f);
+        ImGui::GetStyle() = style;
+        s_scaled_for = h;
+    }
     ImGui::GetStyle().FontSizeBase = std::round(size * p->scale);
     ImGui_ImplVulkan_NewFrame();
     if (menu)
@@ -564,6 +587,8 @@ void nv2a_vk_panel_draw(const Nv2aVkPanel *p, VkCommandBuffer cmd, uint32_t w, u
         compile_notice();
     if (hint)
         nv2a_vk_menu_hint_draw();
+    if (capture)
+        nv2a_vk_capture_hint_draw();
     ImGui::Render();
     draw(ImGui::GetDrawData(), cmd);
     ImGui::SetCurrentContext(was);

@@ -686,7 +686,7 @@ static int panel_mode(void)
 {
     return nv2a_vk_panel_mode()
          | (nv2a_vk_menu_open() || nv2a_vk_audio_notice() || nv2a_vk_compile_notice()
-            || nv2a_vk_menu_hint() ? MENU : 0);
+            || nv2a_vk_menu_hint() || nv2a_vk_capture_hint() ? MENU : 0);
 }
 
 /* Over the image, left in COLOR_ATTACHMENT_OPTIMAL. */
@@ -1803,6 +1803,21 @@ static int pad_menu(void)
 }
 #endif
 
+#if defined(__ANDROID__) && defined(XBOXRECOMP_IMGUI)
+/* A touch: a frame capture, or in the window's pixels, to the menu's. */
+static int touched(unsigned message, uintptr_t w, intptr_t l)
+{
+    const VkExtent2D from = p.window_size, to = p.size;
+
+    if (message == WM_LBUTTONDOWN && nv2a_vk_capture_touch())
+        return 1;
+    if (message >= WM_MOUSEMOVE && message <= WM_LBUTTONUP && from.width && from.height)
+        l = MAKELONG((uint32_t)(short)LOWORD(l) * to.width / from.width,
+                     (uint32_t)(short)HIWORD(l) * to.height / from.height);
+    return nv2a_vk_menu_message(message, w, l);
+}
+#endif
+
 void nv2a_vk_present_close(void)
 {
 #if defined(_WIN32)
@@ -1855,7 +1870,11 @@ static const char *open_window(void)
     CloseHandle(th);
     xbox_FramebufferWindowOnKey(key_pressed);
 #if defined(XBOXRECOMP_IMGUI)
+#if defined(__ANDROID__)
+    xbox_FramebufferWindowOnInput(touched);
+#else
     xbox_FramebufferWindowOnInput(nv2a_vk_menu_message);
+#endif
     xbox_PadHoldHandler(pad_menu);
 #endif
     nv2a_vk_settings_window();

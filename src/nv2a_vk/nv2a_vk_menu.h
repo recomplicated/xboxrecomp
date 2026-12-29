@@ -35,6 +35,12 @@ void nv2a_vk_menu_draw(void);
  * focus, that the window has to have it. That thread's too; the first, whether it is up. */
 int  nv2a_vk_menu_hint(void);
 void nv2a_vk_menu_hint_draw(void);
+/* On Android, with frame capture on and no menu: a touch anywhere captures, so that it
+ * can be done while driving. _touch: a finger went down; 1 if it was for this. The other
+ * two: whether the note about it is up, at the top, and drawing it. */
+int  nv2a_vk_capture_touch(void);
+int  nv2a_vk_capture_hint(void);
+void nv2a_vk_capture_hint_draw(void);
 
 #ifdef __cplusplus
 }

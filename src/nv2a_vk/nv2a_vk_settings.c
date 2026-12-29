@@ -13,7 +13,7 @@
 #include "nv2a_backend_services.h"
 #include "platform/host_log.h"
 #include "platform/xr_settings.h"
-#if defined(_WIN32) && defined(XBOXRECOMP_IMGUI)
+#if defined(XBOXRECOMP_IMGUI)
 #include "nv2a_vk_panel.h"
 #endif
 
@@ -71,7 +71,7 @@ static void overscan_set(int v)  { nv2a_vk_present_overscan((unsigned)v); }
 static int  interval_is(void)    { return (int)nv2a_pb_flip_interval(); }
 static void interval_set(int v)  { nv2a_pb_flip_interval_set((unsigned)v); }
 
-#if defined(_WIN32) && defined(XBOXRECOMP_IMGUI)
+#if defined(XBOXRECOMP_IMGUI)
 static int  panel_is(void)       { return nv2a_vk_panel_mode(); }
 static void panel_set(int v)     { nv2a_vk_panel_set(v); }
 #else
@@ -177,6 +177,14 @@ static const char *const kOpened[] = {
  * capture). Either way only the words above. */
 enum { ENV_HERE = 1, ENV_RUNTIME = 2 };
 
+/* A player's default, where it is not what is built in; a mobile GPU keeps to the
+ * console's picture. */
+#if defined(__ANDROID__)
+#define PLAYER(v) 0
+#else
+#define PLAYER(v) ((v) + 1)
+#endif
+
 static const struct {
     const char *name, *env;
     int where;                          /* ENV_* */
@@ -189,7 +197,7 @@ static const struct {
     const char *label, *tip;
 } k[NV2A_VK_SETTINGS] = {
     { "scale", "RECOMP_NV2A_VK_SCALE", ENV_HERE, kScale, kScaleSays, scale_is, scale_set,
-      3 + 1, 1u << 0, 1,                /* 3x; fit the window is not offered */
+      PLAYER(3), 1u << 0, 1,            /* 3x; fit the window is not offered */
       "Internal resolution",
       "How many times as wide and high as the game's own its pictures are drawn." },
     { "antialiasing", "RECOMP_NV2A_VK_AA", ENV_HERE, kAa, kAaSays, aa_is, aa_set,
@@ -207,7 +215,7 @@ static const struct {
       "Alpha to coverage, sharp: an edge a pixel wide, where the game's test has it.\n"
       "Per sample: the game's test for each sample." },
     { "anisotropy", "RECOMP_NV2A_VK_ANISO", ENV_HERE, kAniso, kAnisoSays, aniso_is, aniso_set,
-      4 + 1, 0, 1,                      /* 16x */
+      PLAYER(4), 0, 1,                  /* 16x */
       "Anisotropic filtering",
       "Keeps textures sharp at a slant. Off: as the game asks for." },
     { "aspect", "RECOMP_NV2A_VK_ASPECT", ENV_HERE, kAspect, kAspectSays, aspect_is, aspect_set,
@@ -262,7 +270,7 @@ static const struct {
       "At a scale of 2 or more, removes the faint lines that letters and icons pick up at "
       "their edges from their neighbours in the game's picture." },
     { "edge_smoothing", "RECOMP_PRESENT_SMOOTHING", ENV_HERE, kSmooth, kSmoothSays,
-      nv2a_vk_present_smooth_is, nv2a_vk_present_smooth, 1 + 1, 0, 0,     /* fxaa */
+      nv2a_vk_present_smooth_is, nv2a_vk_present_smooth, PLAYER(1), 0, 0, /* fxaa */
       "Edge smoothing",
       "Of the finished picture, text and menus too, before it is fitted to the window; with "
       "any antialiasing or none. It only sees the pixels: much cheaper than MSAA, but thin "
