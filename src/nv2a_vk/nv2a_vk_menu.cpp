@@ -442,6 +442,10 @@ void advanced(float left)
         for (int which : nv2a_vk_advanced_rows)
             nv2a_vk_setting_default(which);
     ImGui::Separator();
+    if (action("Developer options", "The F1 menu, for finding faults: sound, rumble, frame capture. "
+                                    "By mouse or touch only; the game goes on."))
+        nv2a_vk_menu_show(NV2A_VK_MENU_DEBUG);
+    ImGui::Separator();
     help_area(high);
 }
 

@@ -6920,7 +6920,7 @@ static void click(int x, int y)
  * anisotropic filtering and, on a card that can do it, exact depth. Then a line
  * and three below them. Advanced's (ADV()) are aspect, overscan crop, scaling to the
  * window, upscaled textures, edge bleeding, a gap, the performance panel, then
- * Defaults. */
+ * Defaults and the developer options. */
 #define ROWS    (7 + (nv2a_vk_exact_depth_can() ? 1 : 0))
 #define ROW(n)  (122 + 31 * (n))
 #define AT(n)   (ROW(n) + 15 * (((n) >= 3) + ((n) >= 6)))
@@ -6934,6 +6934,7 @@ static void click(int x, int y)
 #define A_UPSCALE 3
 #define A_PANEL  5
 #define A_DEFAULTS 6
+#define A_DEVELOPER 7
 #define F1_FRAMES 215                   /* the developer options' last tab */
 #define APPLY   (AT(ROWS) + 6)
 #define CANCEL  (AT(ROWS + 1) + 6)
@@ -7241,6 +7242,16 @@ static void test_menu(void)
     click(250, ROW(1) + 15);
     CHECK(!nv2a_capture_on() && !nv2a_late_recording());
     CHECK(s_on_key(VK_F1) && !nv2a_vk_menu_open() && s_input_overlay == 0);
+    /* From the settings too, by the Advanced tab's last row. */
+    CHECK(s_on_key(VK_ESCAPE));
+    menu_pictures();
+    first_row();
+    press_pad(PAD_RB);
+    for (i = 0; i < A_DEVELOPER; i++)
+        press_pad(PAD_DOWN);
+    press_pad(PAD_A);
+    CHECK(nv2a_vk_menu_open() == NV2A_VK_MENU_DEBUG && s_input_overlay == 2);
+    CHECK(s_on_key(VK_ESCAPE) && !nv2a_vk_menu_open());
     CHECK(s_on_key(VK_F1) && s_on_key(VK_ESCAPE) && !nv2a_vk_menu_open());
     CHECK(s_on_key(VK_ESCAPE) && nv2a_vk_menu_open() == NV2A_VK_MENU_SETTINGS);
     menu_pictures();
