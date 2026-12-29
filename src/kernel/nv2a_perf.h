@@ -78,6 +78,13 @@ uint64_t nv2a_perf_flip_ns(void);
 /* GPU time of a frame, once known, on that thread; it adds up. */
 void nv2a_perf_gpu(uint32_t frame, double ms);
 
+/* How long the GPU was busy with `n` submissions, in its clock's ticks: `t` is when
+ * each began and ended, in the order they were submitted, and `clocked` where the
+ * last one counted ended, 0 at first. One that began before the one ahead of it
+ * ended did not have the GPU to itself: that part counts once. The clock may start
+ * again from 0 when the GPU was switched off for being idle (Adreno). */
+uint64_t nv2a_perf_gpu_ticks(const uint64_t *t, uint32_t n, uint64_t *clocked);
+
 /* A picture is in the window: that of the frame that was open at its flip, 0
  * if none. For presenters that know; one thread. */
 void nv2a_perf_shown(uint32_t frame);

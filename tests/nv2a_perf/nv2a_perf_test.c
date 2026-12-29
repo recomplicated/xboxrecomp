@@ -395,6 +395,19 @@ static int test_log(void)
     return s_bad != 0;
 }
 
+static void test_gpu_ticks(void)
+{
+    const uint64_t apart[] = { 100, 150, 200, 260 }, over[] = { 250, 300, 280, 320 };
+    const uint64_t again[] = { 5, 25 }, across[] = { 900, 1000, 10, 40 };
+    uint64_t clocked = 0;
+
+    CHECK(nv2a_perf_gpu_ticks(apart, 2, &clocked) == 110 && clocked == 260);
+    CHECK(nv2a_perf_gpu_ticks(over, 2, &clocked) == 60 && clocked == 320);  /* once */
+    CHECK(nv2a_perf_gpu_ticks(again, 1, &clocked) == 20 && clocked == 25);  /* from 0 */
+    CHECK(nv2a_perf_gpu_ticks(across, 2, &clocked) == 130 && clocked == 40);
+    CHECK(nv2a_perf_gpu_ticks(across, 0, &clocked) == 0 && clocked == 40);
+}
+
 int main(int argc, char **argv)
 {
     (void)argv;
@@ -404,6 +417,7 @@ int main(int argc, char **argv)
     test_phases();
     test_parts();
     test_gpu();
+    test_gpu_ticks();
     test_pace();
     test_shown();
     test_sent();

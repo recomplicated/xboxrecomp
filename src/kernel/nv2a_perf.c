@@ -148,14 +148,18 @@ static void log_line(void)
     xbox_HostLog("[PERF] %.1f fps over %.1f s: %.2f ms [%.2f %.2f], jitter %.2f, %u over"
                  " 1.5 x %.2f; work %.2f: commands %.2f, draws %.2f, vertices %.2f, textures %.2f;"
                  " once only: pipelines %.2f, new textures %.2f, worst %.2f, %u frames over 1 ms;"
-                 " waits: title %.2f, flip stall %.2f, gpu %.2f, copying back %.2f, interrupt %.2f; gpu %.2f",
+                 " waits: title %.2f, flip stall %.2f, gpu %.2f, copying back %.2f, interrupt %.2f; gpu ",
                  1000.0 / s.avg, s.ms / 1000.0, s.avg, s.lo, s.hi, s.jitter, s.hitches, s.target,
                  s.phase[NV2A_PERF_WORK], s.part[NV2A_PERF_COMMANDS], s.part[NV2A_PERF_DRAWS],
                  s.part[NV2A_PERF_VERTICES], s.part[NV2A_PERF_TEXTURES],
                  s.phase[NV2A_PERF_PIPELINES], s.phase[NV2A_PERF_NEW_TEXTURES], s.once_worst,
                  s.once_frames, s.phase[NV2A_PERF_TITLE], s.phase[NV2A_PERF_HOLD],
                  s.phase[NV2A_PERF_GPU], s.phase[NV2A_PERF_BACK],
-                 s.phase[NV2A_PERF_TRAP], s.gpu);
+                 s.phase[NV2A_PERF_TRAP]);
+    if (s.gpu_frames)
+        xbox_HostLog("%.2f", s.gpu);
+    else
+        xbox_HostLog("not known");
     if (s.shown.n)
         xbox_HostLog("; shown: %.2f ms [%.2f %.2f], jitter %.2f, %u over 1.5 x %.2f,"
                      " %u skipped", s.shown.avg, s.shown.lo, s.shown.hi, s.shown.jitter,
@@ -227,6 +231,24 @@ void nv2a_perf_gpu(uint32_t frame, double ms)
     to = frame == s_count + 1 ? &s_gpu : &s_rec[(frame - 1) % KEPT].gpu;
     *to = (*to < 0.0f ? 0.0f : *to) + (float)ms;
     unlock();
+}
+
+uint64_t nv2a_perf_gpu_ticks(const uint64_t *t, uint32_t n, uint64_t *clocked)
+{
+    uint64_t ticks = 0;
+    uint32_t i;
+
+    for (i = 0; i < n; i++, t += 2) {
+        uint64_t from;
+
+        if (t[1] < *clocked)            /* they end in order: the clock started again */
+            *clocked = 0;
+        from = t[0] > *clocked ? t[0] : *clocked;
+        if (t[1] > from)
+            ticks += t[1] - from;
+        *clocked = t[1];
+    }
+    return ticks;
 }
 
 void nv2a_perf_shown(uint32_t frame)

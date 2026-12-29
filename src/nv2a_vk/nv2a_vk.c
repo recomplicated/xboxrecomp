@@ -994,27 +994,18 @@ static void submit_commands(int last)
 static void submit_frame(void) { submit_commands(1); }
 
 /* The GPU's time for a frame it is done with; called in the order they were
- * submitted. A submission that began before the one ahead of it ended did not
- * have the GPU to itself: that part counts once. */
+ * submitted. */
 static void frame_clock(Frame *f)
 {
-    uint64_t t[2 * FRAME_SUBMITS], ticks = 0;
+    uint64_t t[2 * FRAME_SUBMITS];
     double ms;
-    uint32_t i;
 
     if (!f->clock || !f->used
         || vkGetQueryPoolResults(g.dev, f->clock, 0, 2 * f->used, sizeof t, t, sizeof t[0],
                                  VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
         return;
-    for (i = 0; i < f->used; i++) {
-        uint64_t from = t[2 * i] > g.clocked ? t[2 * i] : g.clocked;
-
-        if (t[2 * i + 1] > from) {
-            ticks += t[2 * i + 1] - from;
-            g.clocked = t[2 * i + 1];
-        }
-    }
-    ms = (double)ticks * (double)g.props.limits.timestampPeriod / 1e6;
+    ms = (double)nv2a_perf_gpu_ticks(t, f->used, &g.clocked)
+       * (double)g.props.limits.timestampPeriod / 1e6;
     s_stats.gpu_ms += ms;
     nv2a_perf_gpu(f->perf, ms);
 }
