@@ -25,6 +25,9 @@ void xbox_HostFrameDone(const HostFrame *f);
  * set): the window shows it as it is written until the first frame is done,
  * and opens if it is not open. */
 void xbox_HostFrameDrawing(const HostFrame *f);
+/* Opens the window now, if the run has one, not at the title's first surface.
+ * Android's comes from the system, POSIX's from xbox_HostWindowMain: nothing. */
+void xbox_HostWindowOpen(void);
 int  xbox_FramebufferDumpBmp(const char *path);
 /* Title bar: "<XBE title> | FPS: n | draws: n". The name is the certificate's
  * UTF-16 title (40 chars max); the stats come from each flip. */

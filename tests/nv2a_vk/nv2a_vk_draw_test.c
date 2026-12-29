@@ -7861,7 +7861,6 @@ static void test_present(void)
 static int present_main(void)
 {
     HANDLE opened = CreateEventA(NULL, TRUE, FALSE, NULL);
-    int i;
 
     _putenv_s("RECOMP_NV2A_VK_PIPELINE_CACHE", "0");
 #if defined(XBOXRECOMP_IMGUI)
@@ -7877,6 +7876,9 @@ static int present_main(void)
         return 77;
     }
     CHECK(!nv2a_vk_present_on() && s_external == 3);    /* no window yet, and ours */
+    CHECK(!nv2a_vk_window_wait(0));                     /* nor is one asked for */
+    _putenv_s("RECOMP_FB_WINDOW", "1");
+    CHECK(nv2a_vk_window_wait(1) && !nv2a_vk_present_on());
     s_instance_proc = vkGetInstanceProcAddr;
     s_device_proc = vkGetDeviceProcAddr;
     vkGetInstanceProcAddr = lose_instance;
@@ -7885,9 +7887,8 @@ static int present_main(void)
     WaitForSingleObject(opened, 5000);
     CHECK(GetForegroundWindow() != (HWND)s_window);
     /* The swap chain is made on a thread of its own once the window is open. */
-    for (i = 0; i < 1000 && !nv2a_vk_present_on(); i++)
-        Sleep(5);
-    CHECK(nv2a_vk_present_on());
+    CHECK(!nv2a_vk_window_wait(5000) && nv2a_vk_present_on());
+    _putenv_s("RECOMP_FB_WINDOW", "");
     test_present();
     if (!s_fail)
         puts("NV2A Vulkan window output: ok");

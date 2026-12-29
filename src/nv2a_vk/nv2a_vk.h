@@ -19,6 +19,11 @@ int nv2a_vk_init(void);
  * cannot, or cannot show the pictures. */
 void nv2a_vk_init_from_env(void);
 
+/* Before the title starts, after xbox_HostWindowOpen (../video/host_window.h):
+ * waits at most `ms` until its pictures can be shown. NULL: they can, or the run
+ * has no window or another renderer; else why not, and the caller ends the run. */
+const char *nv2a_vk_window_wait(unsigned ms);
+
 /* Nonzero: what the GPU drew is sampled by way of guest memory, to compare with.
  * Slow. For tests. */
 void nv2a_vk_textures_via_ram(int on);

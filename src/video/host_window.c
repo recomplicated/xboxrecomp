@@ -800,4 +800,6 @@ void xbox_HostFrameDrawing(const HostFrame *f)
     fb_start();
 }
 
+void xbox_HostWindowOpen(void) { fb_start(); }
+
 #endif /* _WIN32: POSIX hosts get the SDL2 window in host_window_sdl.c */

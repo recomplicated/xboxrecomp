@@ -1897,6 +1897,24 @@ void nv2a_vk_present_close(void)
 #endif
 }
 
+/* The first one. Android may have taken the window back already (its user left, the screen
+ * is locked): then the next one, for as long as nv2a_vk_window_wait's caller lets it. */
+static const char *surface_first(void)
+{
+    const char *why = surface_make();
+
+#if defined(__ANDROID__)
+    while (why && !xbox_AndroidWindowIs(p.window)) {
+        if (p.surface)
+            vkDestroySurfaceKHR(p.instance, p.surface, NULL);
+        p.surface = VK_NULL_HANDLE;
+        Sleep(20);
+        why = surface_make();
+    }
+#endif
+    return why;
+}
+
 static const char *open_window(void)
 {
     VkSemaphoreCreateInfo si = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
@@ -1919,7 +1937,7 @@ static const char *open_window(void)
 #else
     p.draws = draws && !strcmp(draws, "1");
 #endif
-    why = surface_make();
+    why = surface_first();
     if (why)
         return why;
     for (i = 0; i < SLOTS; i++) {
@@ -1958,8 +1976,10 @@ static const char *open_window(void)
     return NULL;
 }
 
-/* 0: not started, 1: opening, 2: open (or closed since). */
+/* 0: not started, 1: opening, 2: open (or closed since), 3: it failed. */
 static volatile LONG s_opening;
+static const char *s_why;               /* 3's */
+static volatile LONG s_waited;          /* by nv2a_vk_window_wait, which says it */
 
 static DWORD WINAPI open_thread(LPVOID unused)
 {
@@ -1968,9 +1988,10 @@ static DWORD WINAPI open_thread(LPVOID unused)
     (void)unused;
     p.opened = 1;                       /* before the present thread starts */
     why = open_window();
-    if (why)
+    s_why = why;
+    InterlockedExchange(&s_opening, why ? 3 : 2);
+    if (why && !s_waited)
         stop(why);
-    InterlockedExchange(&s_opening, 2);
     return 0;
 }
 
@@ -1996,6 +2017,22 @@ static void window_opened(void *hwnd)
         return;
     }
     CloseHandle(th);
+}
+
+const char *nv2a_vk_window_wait(unsigned ms)
+{
+    ULONGLONG from = GetTickCount64();
+    LONG now;
+
+    if (!p.dev || !getenv("RECOMP_FB_WINDOW"))
+        return NULL;
+    InterlockedExchange(&s_waited, 1);
+    while ((now = InterlockedCompareExchange(&s_opening, 0, 0)) < 2) {
+        if (GetTickCount64() - from >= ms)
+            return "no window in time";
+        Sleep(1);
+    }
+    return now == 3 ? s_why : NULL;
 }
 
 int nv2a_vk_present_on(void)
@@ -2171,6 +2208,7 @@ void nv2a_vk_present_start(VkInstance instance, VkPhysicalDevice phys, VkDevice 
 void nv2a_vk_present_lock(int always) { (void)always; }
 void nv2a_vk_present_unlock(int always) { (void)always; }
 int nv2a_vk_present_on(void) { return 0; }
+const char *nv2a_vk_window_wait(unsigned ms) { (void)ms; return NULL; }
 int nv2a_vk_present_take(VkFormat format, uint32_t w, uint32_t h, VkImage *image)
 {
     (void)format; (void)w; (void)h; (void)image;

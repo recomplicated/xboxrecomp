@@ -125,6 +125,7 @@ void xbox_FramebufferWindowSetTitle(const uint16_t *name, int max_chars) { (void
 int  xbox_FramebufferDumpBmp(const char *path) { (void)path; return -1; }
 void xbox_HostFrameDone(const HostFrame *f) { (void)f; }
 void xbox_HostFrameDrawing(const HostFrame *f) { (void)f; }
+void xbox_HostWindowOpen(void) {}
 
 /* ---- the pads ------------------------------------------------------------- */
 
