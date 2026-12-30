@@ -5,6 +5,7 @@
 #include "nv2a_vk_present.h"
 #include "nv2a_vk_settings.h"
 #include "nv2a_capture.h"
+#include "missing_calls.h"
 #include "nv2a_late.h"
 #include "nv2a_vk_audio.h"
 #include "nv2a_vk_mods.h"
@@ -518,6 +519,34 @@ void frames_tab(float left)
     help_area(high);
 }
 
+// The Calls tab: calls the game made to code that has no function (missing_calls.h).
+void calls_tab(void)
+{
+    MissingCall calls[64];
+    int n = xbox_MissingCalls(calls, 64);
+
+    ImGui::TextWrapped("Calls to missing functions. The game goes on without them, "
+                       "and something may be missing or crash later.");
+    if (n && ImGui::BeginTable("calls", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+        ImGui::TableSetupColumn("Address");
+        ImGui::TableSetupColumn("Calls");
+        ImGui::TableHeadersRow();
+        for (int i = n - 1; i >= 0 && i >= n - 16; i--) {       // the latest first
+            ImGui::TableNextColumn();
+            ImGui::Text("0x%08X", calls[i].va);
+            ImGui::TableNextColumn();
+            ImGui::Text("%llu", (unsigned long long)calls[i].calls);
+        }
+        ImGui::EndTable();
+    }
+    if (n)
+        ImGui::TextDisabled("%d in this run", n);
+    else
+        ImGui::TextDisabled("None in this run");
+    ImGui::Separator();
+    ImGui::TextWrapped("Saved to %s", xbox_MissingCallsFile());
+}
+
 // The Mods tab (nv2a_vk_mods.h): each mod that is on, and its values.
 const char *number(char (&t)[32], double v, bool whole)
 {
@@ -979,6 +1008,10 @@ void developer(void)
             }
             if (ImGui::BeginTabItem("Frames")) {
                 frames_tab(left);
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Calls")) {
+                calls_tab();
                 ImGui::EndTabItem();
             }
             ImGui::EndTabBar();
