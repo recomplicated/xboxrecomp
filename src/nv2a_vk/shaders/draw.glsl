@@ -44,11 +44,10 @@ struct Draw {
     uint shadow_func;
     vec2 range;         // of w
     float offset;       // what is added to depths
-    float offset_factor;    // times the depth's largest slope (exact depth)
     uint fade_image;    // faded(): the surface before this, among the 2D ones
     uint fade_by;       // what it is taken times, R8G8B8; bit 24: six bits of green
     uint limits;        // where its rectangles' are, in vec4s: one a stage
-    uint unused;
+    uint unused[2];
     Stage stage[4];
 };
 

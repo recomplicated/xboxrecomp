@@ -60,8 +60,6 @@ static int  filter_is(void)      { return !nv2a_vk_present_filter_is(); }
 static void filter_set(int v)    { nv2a_vk_present_filter(!v); }
 static int  aniso_is(void)       { return log2_of(nv2a_vk_anisotropy_is()); }
 static void aniso_set(int v)     { nv2a_vk_anisotropy(1 << v); }
-static int  exact_depth_is(void)  { return nv2a_vk_exact_depth_is(); }
-static void exact_depth_set(int v) { nv2a_vk_exact_depth(v); }
 static int  edge_bleeding_is(void) { return nv2a_vk_fix_edge_bleeding_is(); }
 static void edge_bleeding_set(int v) { nv2a_vk_fix_edge_bleeding(v); }
 static int  upscale_is(void)     { return nv2a_vk_texture_upscale_is(); }
@@ -257,13 +255,6 @@ static const struct {
       "console for: 60 fps runs a game that asks for 30 at up to 60, 30 fps one that asks "
       "for 60 at up to 30. A game that times itself by counting frames then runs fast or "
       "slow.\nNot kept for the next start." },
-    { "exact_depth", "RECOMP_NV2A_VK_EXACT_DEPTH", ENV_HERE, kOff, kOffSays, exact_depth_is,
-      exact_depth_set, 0, 0, 0,
-      "Exact depth",
-      "Works out depth in double precision, for surfaces so close together that the "
-      "graphics card's own precision makes them flicker through each other. Costs GPU time."
-      "\nOnly on cards, and drivers, with double precision and fragment shader barycentrics."
-      " Without them this changes nothing." },
     { "fix_edge_bleeding", "RECOMP_NV2A_VK_FIX_EDGE_BLEEDING", ENV_HERE, kOff, kOffSays,
       edge_bleeding_is, edge_bleeding_set, 0, 0, 0,
       "Fix edge bleeding",
@@ -331,7 +322,7 @@ int nv2a_vk_setting_offered(int which, int value)
 const int nv2a_vk_basic_rows[NV2A_VK_BASIC_ROWS] = {
     NV2A_VK_SET_FULLSCREEN, NV2A_VK_SET_WIDESCREEN, NV2A_VK_SET_VSYNC,
     NV2A_VK_SET_SCALE, NV2A_VK_SET_AA, NV2A_VK_SET_ALPHA_TEST_AA, NV2A_VK_SET_SMOOTH,
-    NV2A_VK_SET_ANISO, NV2A_VK_SET_EXACT_DEPTH };
+    NV2A_VK_SET_ANISO };
 
 const int nv2a_vk_advanced_rows[NV2A_VK_ADVANCED_ROWS] = {
     NV2A_VK_SET_ASPECT, NV2A_VK_SET_OVERSCAN, NV2A_VK_SET_FILTER, NV2A_VK_SET_TEXTURE_UPSCALE,

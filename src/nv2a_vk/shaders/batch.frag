@@ -15,13 +15,6 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_EXT_demote_to_helper_invocation : require
 #extension GL_EXT_samplerless_texture_functions : require
-#ifdef EXACT_DEPTH
-#ifdef AMD_CORNERS      // a driver without the other: Mesa's before RDNA 2
-#extension GL_AMD_shader_explicit_vertex_parameter : require
-#else
-#extension GL_EXT_fragment_shader_barycentric : require
-#endif
-#endif
 #include "draw.glsl"
 #include "state.glsl"
 
@@ -51,29 +44,6 @@ layout(location = 11) flat in vec4 flat_b0;
 layout(location = 12) flat in vec4 flat_b1;
 layout(location = 17) flat in uint rectangle;
 layout(std430, set = 0, binding = 5) readonly buffer Limits { vec4 limits[]; };
-#ifdef EXACT_DEPTH
-// Each corner's depth in the title's units as (hi, lo), and the scale to 0..1
-// (vertex.glsl); 0: the GPU's depth.
-#ifdef AMD_CORNERS
-layout(location = 13) __explicitInterpAMD in float i_zv;
-layout(location = 14) flat in float zscale;
-layout(location = 15) __explicitInterpAMD in float i_zlo;
-layout(location = 16) __explicitInterpAMD in float i_znear;
-#define CORNERS(of) float[3](interpolateAtVertexAMD(of, 0u), interpolateAtVertexAMD(of, 1u), \
-                             interpolateAtVertexAMD(of, 2u))
-#ifdef EACH         // the first corner's share is not used
-#define SHARES vec3(0.0, gl_BaryCoordNoPerspSampleAMD)
-#else
-#define SHARES vec3(0.0, gl_BaryCoordNoPerspAMD)
-#endif
-#else
-#define SHARES gl_BaryCoordNoPerspEXT
-layout(location = 13) pervertexEXT in float zv[3];
-layout(location = 14) flat in float zscale;
-layout(location = 15) pervertexEXT in float zlo[3];
-layout(location = 16) pervertexEXT in float znear[3];   // all 1: the exact depth
-#endif
-#endif
 
 layout(location = 0) out vec4 color;
 
@@ -651,42 +621,6 @@ vec3 faded(vec3 c)
     return vec3(min((new >> cut) + (old >> cut), most)) / vec3(most);
 }
 
-#ifdef EXACT_DEPTH
-// A number as the sum of two floats (hi, lo), and the steps that keep it so
-// exactly: Knuth's TwoSum, Dekker's product.
-vec2 ff_two_sum(float a, float b)
-{
-    precise float s = a + b, bb = s - a, e = (a - (s - bb)) + (b - bb);
-
-    return vec2(s, e);
-}
-
-vec2 ff_two_prod(float a, float b)
-{
-    precise float p = a * b, ca = 4097.0 * a, ah = ca - (ca - a), al = a - ah,
-                  cb = 4097.0 * b, bh = cb - (cb - b), bl = b - bh,
-                  e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
-
-    return vec2(p, e);
-}
-
-vec2 ff_add(vec2 a, vec2 b)
-{
-    precise vec2 s = ff_two_sum(a.x, b.x);
-    precise float e = s.y + (a.y + b.y);
-
-    return ff_two_sum(s.x, e);
-}
-
-vec2 ff_mul(vec2 a, float b)
-{
-    precise vec2 p = ff_two_prod(a.x, b);
-    precise float e = p.y + a.y * b;
-
-    return ff_two_sum(p.x, e);
-}
-#endif
-
 // colour, from the inputs.
 void shade()
 {
@@ -712,33 +646,7 @@ void shade()
 
 void main()
 {
-#ifdef EXACT_DEPTH
-    // From the corners' own depths, only the differences interpolated, rounded
-    // once at the end. Only where every corner is near the screen (vertex.glsl).
-    // The barycentrics' slopes outside the branch, where every pixel has them.
-#ifdef AMD_CORNERS
-    float zv[3] = CORNERS(i_zv), zlo[3] = CORNERS(i_zlo), znear[3] = CORNERS(i_znear);
-#endif
-    vec4 slopes = vec4(dFdx(SHARES.yz), dFdy(SHARES.yz));
-    if (zscale > 0.0 && znear[0] > 0.0 && znear[1] > 0.0 && znear[2] > 0.0) {
-        precise vec3 b = SHARES;
-        precise vec2 z0 = vec2(zv[0], zlo[0]), z1 = vec2(zv[1], zlo[1]), z2 = vec2(zv[2], zlo[2]);
-        precise vec2 d1 = ff_add(z1, -z0), d2 = ff_add(z2, -z0);
-        precise vec2 zz = ff_add(z0, ff_add(ff_mul(d1, b.y), ff_mul(d2, b.z)));
-        // A polygon offset as the console adds it: factor times the larger of
-        // the depth's slopes across a pixel of the title's, plus units, in
-        // whole steps of the depth (Z24 and Z16 alike) before it is stored.
-        float units = draws[push.index].offset, factor = draws[push.index].offset_factor;
-        if (units != 0.0 || factor != 0.0) {
-            float larger = float(max(draws[push.index].flags >> 16 & 0xFFu, 1u));
-            float dx = d1.x * slopes.x + d2.x * slopes.y, dy = d1.x * slopes.z + d2.x * slopes.w;
-            zz = ff_add(zz, vec2(factor * max(abs(dx), abs(dy)) * larger + units, 0.0));
-        }
-        precise vec2 r = ff_mul(zz, zscale);
-        gl_FragDepth = clamp(r.x + r.y, 0.0, 1.0);
-    } else
-        gl_FragDepth = gl_FragCoord.z;
-#elif defined(DEPTH_REPLACE)
+#ifdef DEPTH_REPLACE
     gl_FragDepth = gl_FragCoord.z;
 #endif
 #ifdef EACH

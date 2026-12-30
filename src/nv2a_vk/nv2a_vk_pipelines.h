@@ -34,8 +34,8 @@ typedef struct {
     uint32_t dot_mapping;
     float    eye[3];
     uint32_t shadow_func;
-    float    range[2], offset, offset_factor;
-    uint32_t fade_image, fade_by, limits, unused;
+    float    range[2], offset;
+    uint32_t fade_image, fade_by, limits, unused[2];
     GpuStage stage[4];
 } GpuDraw;
 typedef char gpu_draw_is_512_bytes[sizeof(GpuDraw) == 512 ? 1 : -1];
@@ -77,7 +77,6 @@ enum { TOPO_TRIANGLES, TOPO_LINES, TOPO_POINTS };
 #define KEY_NOTHING (1ull << 43)                /* no colour surface */
 #define KEY_RECIPROCAL (1ull << 44)             /* the depths drawn are 1 over the title's */
 #define KEY_FIXED  (1ull << 45)                 /* with KEY_PROGRAM: fixed.vert, not program.vert */
-#define KEY_EXACT  (1ull << 46)                 /* the shaders with the exact depth */
 #define KEYS_BLENDED (KEY_BLEND | 0x3Full << KEY_BLEND_SRC | 0x3Full << KEY_BLEND_DST \
                       | 7ull << KEY_BLEND_OP)
 /* Set at each draw, so that no pipeline has them, where the card can (has_blend_at_draw). */
@@ -97,7 +96,7 @@ static inline uint32_t log2_of(uint32_t v)
 }
 
 /* Of the settings, those that choose shaders. */
-typedef struct { uint32_t samples; LONG each, alpha, exact; } Nv2aVkQuality;
+typedef struct { uint32_t samples; LONG each, alpha; } Nv2aVkQuality;
 int nv2a_vk_quality_same(const Nv2aVkQuality *a, const Nv2aVkQuality *b);
 
 /* ---- the pipelines -------------------------------------------------------- */
@@ -107,8 +106,6 @@ typedef struct {
     VkShaderModule vert, prog, fixed, w_vert, w_prog, w_fixed;
     VkShaderModule frag, depth_frag, cutout_frag;
     VkShaderModule each_frag, each_depth_frag;      /* run for each sample */
-    VkShaderModule x_vert, x_prog, x_fixed, x_frag, x_depth_frag, x_cutout_frag;
-    VkShaderModule x_each_frag, x_each_depth_frag;  /* with the exact depth */
 } Nv2aVkShaders;
 
 /* The state fixed.vert branches on, in the order of its constants with OWN_STATE (the first
@@ -124,13 +121,12 @@ typedef struct {
     VkPipelineLayout layout;
     VkFormat formats[CLASSES];
     Nv2aVkShaders sh;
-    Nv2aVkCode code[10];        /* of the fragment shaders in sh */
-    Nv2aVkCode own_fixed, w_own_fixed, x_own_fixed; /* fixed.vert with OWN_STATE: no modules */
+    Nv2aVkCode code[5];        /* of the fragment shaders in sh */
+    Nv2aVkCode own_fixed, w_own_fixed;  /* fixed.vert with OWN_STATE: no modules */
     int quick;                  /* the general ones are compiled without optimising */
     int shrinks;                /* a state's own are made smaller first (nv2a_vk_shrink.h) */
     int has_parts;              /* pipelines can be made of them */
     int has_blend_at_draw;      /* else each way to blend is a pipeline of its own */
-    int has_exact_depth;
     int counts_pixels;          /* _shaded() will be called */
     int log_slow;               /* those that take from 100 ms */
     Nv2aVkStats *stats;

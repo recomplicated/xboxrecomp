@@ -210,7 +210,7 @@ without `fixed.vert` cut down one with it took 1.1 s there.
   spot, not 58, and a state's own took it a second each. Cut down, most take 0.2 s, and the
   general ones are soon out of the picture: in 8 minutes of play from empty caches many draws
   waited for their own in 2 of 383 stretches of 1.3 s. The first start, 57 pipelines at 3x
-  with the exact depth, took 11 s, not 65; the next one 0.03. `RECOMP_NV2A_VK_GENERAL=optimized`
+  (with the exact depth there was then), took 11 s, not 65; the next one 0.03. `RECOMP_NV2A_VK_GENERAL=optimized`
   is as before.
 - A state drawn later whose program was compiled in the same run takes that card 10 ms.
   Where the program came from the cache's file it took 8 s, once: the title waits for it,
@@ -226,11 +226,11 @@ without `fixed.vert` cut down one with it took 1.1 s there.
 - Where fragment shaders are not shared (no `VK_EXT_graphics_pipeline_library`) the list
   also has what ten titles drew with in play, on recorded routes and in 60 captured frames:
   lines, points, surfaces of one and two channels, pictures without a depth buffer and
-  scenes of 16 bits. That is 35 pipelines, or 124 with antialiasing and the exact depth.
+  scenes of 16 bits. That is 35 pipelines, or more with antialiasing.
 - To see what a title lacks: `RECOMP_NV2A_VK_STATS=1` writes each kind of pipeline it draws
   with once, and whether it was on the list. On a card with that extension add
   `RECOMP_NV2A_VK_PARTS=0`, or most are missing as they are not needed there.
-- A change of antialiasing, alpha test or exact depth is compiled behind the title.
+- A change of antialiasing or alpha test is compiled behind the title.
   Then the title's draws are looked up as the new setting will draw them (`next_draw()`),
   and what they lack is compiled, their own pipelines too. The change is drawn once
   15 frames lack nothing, or after 30 s of a scene that never settles.
@@ -801,7 +801,6 @@ renderer has no w-buffer.
 ## Settings
 
 `src/nv2a_vk/nv2a_vk_settings.c`: scale, antialiasing, cut-outs, anisotropy,
-exact depth,
 the picture's aspect ratio, the console's widescreen setting, the window's filter
 and vsync, fullscreen, and the performance panel's mode, in the `[video]` section
 of `settings.ini` beside the executable (`src/platform/xr_settings.h`, which keeps
@@ -822,20 +821,6 @@ for one run.
 - **Anisotropy** is the title's, or at least the chosen one for a texture with
   mip levels, linear in and between texels, whose levels the title does not
   clamp to the first. What is nearest (text, pixel art, depths) stays so.
-- **Exact depth** (`exact_depth`, on by default where the card can, and gray in the
-  menu where not) draws triangles with their own
-  shaders: the vertex program in double, its depth passed to the fragment shader as
-  two floats per corner and interpolated there from the corners' differences
-  (fragment shader barycentrics, or on an AMD driver without them, as Mesa's on an RX 480,
-  `VK_AMD_shader_explicit_vertex_parameter`; float-float sums), written as `gl_FragDepth`.
-  Surfaces one to four steps of a 24-bit depth buffer apart otherwise swap where
-  the GPU interpolates in float. A polygon offset is added there as a console
-  adds it (measured on one): the factor times the larger of the depth's slopes
-  across one of the title's pixels, plus the units, in steps of the depth.
-  Draws with an offset on a float depth, or on one side only, keep the plain
-  path and Vulkan's depth bias. Not for a w-buffer, lines or points. A game
-  may turn it off before
-  the renderer starts (`nv2a_vk_exact_depth()`); the file and the variable win.
 - **The menus** (`nv2a_vk_menu.cpp`, in a build with `XBOXRECOMP_IMGUI`): the
   settings, Basic and Advanced, with Esc or a pad's Back held for
   `RECOMP_PAD_MENU_MS`; and the developer options, Glitches, DSP, Rumble and Frames (the

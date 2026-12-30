@@ -2352,40 +2352,14 @@ static void depth_plane(float z0, uint32_t argb)
     drawn_as(8, 4);
 }
 
-/* Whether a plane `behind` the drawn one in depth steps, drawn with LESS and
- * a polygon offset, covers it. */
-static int offset_wins(float behind, float factor, float units)
-{
-    const uint32_t red = 0xFFFF0000u, green = 0xFF00FF00u;
-
-    clear(0xFF000000u);
-    method(0x0354, 0x203);                       /* less or equal */
-    depth_plane(1000.0f, red);
-    method(0x0354, 0x201);                       /* less */
-    method(0x0338, 1);
-    method_float(0x0384, factor);
-    method_float(0x0388, units);
-    depth_plane(1000.0f + behind, green);
-    method(0x0338, 0);
-    method_float(0x0384, 0.0f);
-    method_float(0x0388, 0.0f);
-    flip();
-    return pixel(20, 4) == green && pixel(40, 4) == green;
-}
-
 /* Each corner's own depth goes to that corner: a slope both ways, no two corners
  * alike, against a flat plane that cuts it, and then one or two steps from itself. */
-static void test_exact_depth_corners(void)
+static void test_depth_corners(void)
 {
     static const float x[4] = { 0, W, W, 0 }, y[4] = { 0, 0, 8, 8 };
     const uint32_t red = 0xFFFF0000u, green = 0xFF00FF00u;
     unsigned px, py, i, steps, wrong = 0, seen[2] = { 0, 0 };
 
-    if (!nv2a_vk_exact_depth_can()) {
-        printf("no exact depth on this card\n");
-        return;
-    }
-    nv2a_vk_exact_depth(1);
     method(0x030C, 1);
     method(0x035C, 1);
     clear(0xFF000000u);
@@ -2426,30 +2400,6 @@ static void test_exact_depth_corners(void)
     method(0x030C, 0);
     method(0x035C, 0);
     method(0x0354, 0x207);
-    nv2a_vk_exact_depth(0);
-}
-
-/* Exact depth adds a polygon offset as the console does: factor times the
- * depth's largest slope across a pixel, plus units, in steps of the depth. */
-static void test_exact_depth_offset(void)
-{
-    if (!nv2a_vk_exact_depth_can()) {
-        printf("no exact depth on this card\n");
-        return;
-    }
-    nv2a_vk_exact_depth(1);
-    method(0x030C, 1);
-    method(0x035C, 1);
-    CHECK(!offset_wins(0.0f, 0.0f, 0.0f));
-    CHECK(!offset_wins(250.0f, -2.0f, 0.0f));    /* 200 of 250 */
-    CHECK(offset_wins(250.0f, -3.0f, 0.0f));     /* 300 */
-    CHECK(offset_wins(250.0f, -2.0f, -60.0f));   /* 260 */
-    CHECK(!offset_wins(3.0f, 0.0f, -2.0f));      /* units in steps */
-    CHECK(offset_wins(3.0f, 0.0f, -4.0f));
-    method(0x030C, 0);
-    method(0x035C, 0);
-    method(0x0354, 0x207);
-    nv2a_vk_exact_depth(0);
 }
 
 static void index16(uint32_t a, uint32_t b) { method(0x1800, a | b << 16); }
@@ -5104,7 +5054,6 @@ static void letters(float at, float wide, uint32_t *last, uint32_t *stroke)
 static void test_flat_edges(void)
 {
     uint32_t x, y, last, stroke, white = 0xFFFFFFFFu, black = 0xFF000000u;
-    int exact;
 
     setup();
     for (y = 0; y < 16; y++)
@@ -5115,29 +5064,25 @@ static void test_flat_edges(void)
     pass(8);
     method(0x1E70, 1);
     nv2a_vk_scale(2);        /* at 3 what is read back is each pixel's middle, the same either way */
-    for (exact = 0; exact <= nv2a_vk_exact_depth_can(); exact++) {
-        nv2a_vk_exact_depth(exact);
-        flip();
-        nv2a_vk_fix_edge_bleeding(0);
-        letters(0, 8, &last, &stroke);
-        CHECK(last > 0x10 && stroke < 0xE0);
-        nv2a_vk_fix_edge_bleeding(1);
-        letters(0, 8, &last, &stroke);
-        CHECK(last == 0 && stroke > 0x80 && stroke < 0xE0);     /* still smooth */
-        letters(0, 8, &last, &stroke);       /* from what is remembered */
-        CHECK(last == 0);
-        letters(2, 8, &last, &stroke);       /* the same memory, moved */
-        CHECK(last == 0 && stroke > 0x80);
-        letters(0, 10, &last, &stroke);      /* stretched: left alone */
-        CHECK(last > 0x10);
-        method(0x030C, 1);                   /* in the world: left alone */
-        method(0x035C, 1);
-        letters(0, 8, &last, &stroke);
-        CHECK(last > 0x10);
-        method(0x030C, 0);
-        method(0x035C, 0);
-    }
-    nv2a_vk_exact_depth(0);
+    flip();
+    nv2a_vk_fix_edge_bleeding(0);
+    letters(0, 8, &last, &stroke);
+    CHECK(last > 0x10 && stroke < 0xE0);
+    nv2a_vk_fix_edge_bleeding(1);
+    letters(0, 8, &last, &stroke);
+    CHECK(last == 0 && stroke > 0x80 && stroke < 0xE0);     /* still smooth */
+    letters(0, 8, &last, &stroke);       /* from what is remembered */
+    CHECK(last == 0);
+    letters(2, 8, &last, &stroke);       /* the same memory, moved */
+    CHECK(last == 0 && stroke > 0x80);
+    letters(0, 10, &last, &stroke);      /* stretched: left alone */
+    CHECK(last > 0x10);
+    method(0x030C, 1);                   /* in the world: left alone */
+    method(0x035C, 1);
+    letters(0, 8, &last, &stroke);
+    CHECK(last > 0x10);
+    method(0x030C, 0);
+    method(0x035C, 0);
     nv2a_vk_scale(1);
     method(0x1E70, 0);
     flip();
@@ -5359,7 +5304,7 @@ static void random_fixed_state(void)
 }
 
 /* Each state is drawn by the shader for any, then by the one made of it. */
-static void fixed_states(void)
+static void test_fixed_states(void)
 {
     static uint32_t one[W * H];
     uint32_t round, i, bad = 0, drawn = 0;
@@ -5401,16 +5346,6 @@ static void fixed_states(void)
     method(0x0328, 0);
     method(0x17C4, 0);
     setup();
-}
-
-static void test_fixed_states(void)
-{
-    fixed_states();
-    if (nv2a_vk_exact_depth_can()) {
-        nv2a_vk_exact_depth(1);
-        fixed_states();
-        nv2a_vk_exact_depth(0);
-    }
 }
 
 /* Several samples of a pixel: in a surface with a depth buffer as large as a
@@ -5743,9 +5678,6 @@ static void drawn_over(uint32_t n)
 {
     uint32_t run, each, how, i, px, wrong;
 
-    if (!nv2a_vk_exact_depth_can())
-        return;
-    nv2a_vk_exact_depth(1);
     for (run = 0; run < 4; run++)
         for (how = 0; how < NV2A_VK_ALPHA_TEST_AA_MODES; how++) {
             const float right = run & 2 ? 2000.0f : 32.0f;
@@ -5781,7 +5713,6 @@ static void drawn_over(uint32_t n)
         }
     nv2a_vk_shade_samples(0);
     nv2a_vk_alpha_test_aa(NV2A_VK_ALPHA_TEST_AA_SHARP);
-    nv2a_vk_exact_depth(0);
 }
 
 /* 16x16 texels on 4x4 pixels, of a picture's or of something at a distance. */
@@ -6232,8 +6163,7 @@ static void test_all(void)
     RUN(test_vertex_formats);
     RUN(test_fixed_states);
     RUN(test_fog);
-    RUN(test_exact_depth_offset);
-    RUN(test_exact_depth_corners);
+    RUN(test_depth_corners);
     RUN(test_vertex_sources);
     RUN(test_vertex_paths);
     RUN(test_program_corners);
@@ -6999,11 +6929,10 @@ static void click(int x, int y)
 /* The Basic tab's rows are 31 apart from y 122, in three groups with a gap of 15
  * before each but the first: fullscreen, widescreen, vsync; internal resolution
  * (R_SCALE), antialiasing, edge smoothing (no cut-out edges here);
- * anisotropic filtering and, on a card that can do it, exact depth. Then a line
- * and three below them. Advanced's (ADV()) are aspect, overscan crop, scaling to the
- * window, upscaled textures, edge bleeding, a gap, the performance panel, then
+ * anisotropic filtering. Then a line and three below them. Advanced's (ADV()) are
+ * aspect, overscan crop, scaling to the window, upscaled textures, edge bleeding, a gap, the performance panel, then
  * Defaults and the developer options. */
-#define ROWS    (7 + (nv2a_vk_exact_depth_can() ? 1 : 0))
+#define ROWS    7
 #define ROW(n)  (122 + 31 * (n))
 #define AT(n)   (ROW(n) + 15 * (((n) >= 3) + ((n) >= 6)))
 #define ADV(n)  (ROW(n) + 15 * ((n) >= 5))
@@ -8105,9 +8034,9 @@ static int prepare_main(void)
     flip();
     nv2a_vk_samples(2);
     CHECK(until_drawn(next_scene));
-    nv2a_vk_exact_depth(1);
+    nv2a_vk_shade_samples(1);
     nv2a_vk_stats(&was);
-    CHECK(until_drawn(next_scene) || !nv2a_vk_exact_depth_can());
+    CHECK(until_drawn(next_scene));
     nv2a_vk_stats(&st);
     CHECK(st.waits == was.waits);
     was = st;
@@ -8116,7 +8045,7 @@ static int prepare_main(void)
     nv2a_vk_stats(&st);
     CHECK(st.waits == was.waits && st.draws - was.draws == 2);
     CHECK(st.specialized_draws - was.specialized_draws == 2);
-    nv2a_vk_exact_depth(0);                     /* there already */
+    nv2a_vk_shade_samples(0);                   /* there already */
     CHECK(!until_drawn(next_scene));
     nv2a_vk_samples(4);                         /* a state's own are for as many samples */
     until_drawn(next_scene_many);
@@ -8656,13 +8585,6 @@ int main(int argc, char **argv)
     Nv2aVkStats st;
 
     snprintf(s_ini, sizeof s_ini, "nv2a-vk-draw-test-%lu.ini", (unsigned long)GetCurrentProcessId());
-    /* On unless a game turns it off before the renderer starts; the tests were
-     * written for it off, and its own turn it on. */
-    if (nv2a_vk_exact_depth_is() != 1) {
-        printf("FAIL: exact depth is not on by default\n");
-        return 1;
-    }
-    nv2a_vk_exact_depth(0);
     {
         /* A small ring, whose thread stops now and then: always full, or behind. */
         const char *ring = getenv("TEST_RECORD_RING"), *seed = getenv("TEST_RECORD_SEED");

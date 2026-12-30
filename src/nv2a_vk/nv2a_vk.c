@@ -249,8 +249,6 @@ static struct {
     VkShaderModule rearrange_vert, place_frag, depths_frag;
     VkShaderModule zeta_frag;           /* with stencils, if has_stencil_export */
     int has_stencil_export;
-    int has_exact_depth;                /* the card can (double, the triangle's corners) */
-    int amd_corners;                    /* and AMD's extension is the way to those */
     int textures_via_ram;
     uint32_t scale;                     /* what is drawn is larger than the title's:
                                          * images by this, all other sizes not */
@@ -294,10 +292,9 @@ static uint32_t s_scale_most = NV2A_VK_SCALES;  /* what the images so far have r
 static volatile LONG s_aniso = 1;       /* likewise */
 static volatile LONG s_samples = 1, s_shade_samples;
 static volatile LONG s_alpha_test_aa = NV2A_VK_ALPHA_TEST_AA_SHARP;
-static volatile LONG s_exact_depth = 1;    /* as asked for; on where the card can */
 /* Of those, what chooses shaders, as drawn now: what is asked for, once its shaders are
  * there in a title's run. The samples are g.samples. */
-static Nv2aVkQuality s_now = { 1, 0, NV2A_VK_ALPHA_TEST_AA_SHARP, 0 };
+static Nv2aVkQuality s_now = { 1, 0, NV2A_VK_ALPHA_TEST_AA_SHARP };
 static volatile LONG s_upscale;         /* nv2a_vk_texture_upscale() */
 static volatile LONG s_upscaled;        /* how many files there are for it (larger_open()) */
 static volatile LONG s_fix_edge_bleeding = 1;    /* likewise */
@@ -5241,7 +5238,7 @@ static struct { uint32_t revision, round, at; } s_constants;
 
 /* ---- a vertex program as a shader of its own (nv2a_vk_vsh.h) ---- */
 
-/* RECOMP_NV2A_VK_OWN_PROGRAMS, else QUIRK_GENERAL_SHADERS. Without the exact depth. */
+/* RECOMP_NV2A_VK_OWN_PROGRAMS, else QUIRK_GENERAL_SHADERS. */
 static int s_own_programs;
 
 #define OWN_PROGRAMS 1024u
@@ -6266,32 +6263,6 @@ static DrawDepth depth_state(const Nv2aRawBatch *b, const uint32_t fill[2], cons
     return z;
 }
 
-/* The key's depth shaders: 1 over the depth, the exact depth or neither. */
-static uint64_t depth_key(const Nv2aRawBatch *b, uint32_t topo, const uint32_t fill[2],
-                          const DrawDepth *z, const DrawnAs *as, GpuDraw *d)
-{
-    uint32_t front = b->regs[offset_on[fill[0]] / 4] & 1;
-    uint32_t back = b->regs[offset_on[fill[1]] / 4] & 1;
-    uint64_t key = z->replace ? KEY_DEPTH_REPLACE : 0;
-
-    if (as->q.exact && !g.has_exact_depth)
-        say_once(21, "the driver has no double or barycentrics: no exact depth", 0);
-    if (z->reciprocal)
-        return key | KEY_RECIPROCAL;
-    /* Vulkan's depth bias is lost with the depth the fragment shader writes, so
-     * batch.frag adds a polygon offset itself, in steps of a fixed-point depth:
-     * not on float depths, nor when only one side is offset. With no depth buffer
-     * nothing keeps the depth. */
-    if (!as->q.exact || !g.has_exact_depth || !as->zeta || topo != TOPO_TRIANGLES
-        || front != back || (front && depth_is_float(b->regs)))
-        return key;
-    if (front) {
-        d->offset = as_float(b->regs[0x0388 / 4]);           /* _BIAS: units */
-        d->offset_factor = as_float(b->regs[0x0384 / 4]);    /* _SCALE_FACTOR */
-    }
-    return key | KEY_EXACT;
-}
-
 /* The key's samples: each shaded, and alpha as coverage; and the logic op. */
 static uint64_t output_key(const Nv2aRawBatch *b, uint32_t topo, int replace,
                            const DrawnAs *as, GpuDraw *d, uint64_t key)
@@ -6505,7 +6476,7 @@ static uint64_t draw_key(const Nv2aRawBatch *b, int gpu, uint32_t topo, const ui
 
     if (gpu == 2)
         key |= KEY_FIXED;
-    key |= depth_key(b, topo, fill, &z, as, d);
+    key |= (z.replace ? KEY_DEPTH_REPLACE : 0) | (z.reciprocal ? KEY_RECIPROCAL : 0);
     key = output_key(b, topo, z.replace, as, d, key);
     key = fade(b, d, key, topo, fill, scissor, as);
     key = unmasked(key, d->alpha_func);
@@ -6585,7 +6556,7 @@ static int draw(const Nv2aRawBatch *b)
     as.zeta = zeta_used();
     as.ahead = 0;
     key = draw_key(b, gpu, topo, fill, &scissor, &as, &d);
-    s_own = gpu == 1 && s_own_programs && !(key & KEY_EXACT) ? own_program(b, &plan) : NULL;
+    s_own = gpu == 1 && s_own_programs ? own_program(b, &plan) : NULL;
     draw_open(b, &plan, indices, fill, key);
     batch_state(b);
     if (draws_lines(topo, fill))
@@ -7203,7 +7174,6 @@ static Nv2aVkQuality quality_wanted(void)
     q.samples = samples_wanted();
     q.each = s_shade_samples;
     q.alpha = s_alpha_test_aa;
-    q.exact = s_exact_depth;
     return q;
 }
 
@@ -7229,12 +7199,6 @@ void nv2a_vk_anisotropy(int most)
 }
 
 int nv2a_vk_anisotropy_is(void) { return (int)s_aniso; }
-
-void nv2a_vk_exact_depth(int on) { InterlockedExchange(&s_exact_depth, on != 0); }
-
-int nv2a_vk_exact_depth_is(void) { return (int)s_exact_depth; }
-
-int nv2a_vk_exact_depth_can(void) { return g.has_exact_depth; }
 
 void nv2a_vk_texture_upscale(int on) { InterlockedExchange(&s_upscale, on != 0); }
 
@@ -7831,11 +7795,10 @@ typedef struct {
     VkPhysicalDeviceCustomBorderColorFeaturesEXT border;
     VkPhysicalDeviceLineRasterizationFeaturesEXT lines;
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT parts;
-    VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR bary;
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT blend;
 } Features;
 
-typedef struct { int border, smooth_lines, parts, stencil_export, exact, amd_corners, blend, bc; } Extras;
+typedef struct { int border, smooth_lines, parts, stencil_export, blend, bc; } Extras;
 
 /* Phones' and tablets' cards have neither blending set at the draw nor BC textures. A
  * PC's without them is too old: its player is told so (say_unsupported). */
@@ -7862,7 +7825,6 @@ static void features_chain(Features *x)
     x->border.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT;
     x->lines.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT;
     x->parts.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT;
-    x->bary.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR;
     x->blend.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT;
     x->f.pNext = &x->v12;
     x->v12.pNext = &x->v13;
@@ -7894,11 +7856,6 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
         have.parts.pNext = have.v13.pNext;
         have.v13.pNext = &have.parts;
     }
-    extra->exact = has_extension(phys, VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
-    if (extra->exact) {
-        have.bary.pNext = have.v13.pNext;
-        have.v13.pNext = &have.bary;
-    }
     if (extra->blend) {
         have.blend.pNext = have.v13.pNext;
         have.v13.pNext = &have.blend;
@@ -7912,10 +7869,6 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
         return 0;
     extra->blend = extra->blend && !switched_off("RECOMP_NV2A_VK_BLEND_AT_DRAW");
     extra->bc = extra->bc && !switched_off("RECOMP_NV2A_VK_BC");
-    extra->exact = extra->exact && have.bary.fragmentShaderBarycentric;
-    extra->amd_corners = !extra->exact
-        && has_extension(phys, VK_AMD_SHADER_EXPLICIT_VERTEX_PARAMETER_EXTENSION_NAME);
-    extra->exact = (extra->exact || extra->amd_corners) && have.f.features.shaderFloat64;
     extra->parts = extra->parts && have.parts.graphicsPipelineLibrary;
     extra->border = extra->border && have.border.customBorderColors
                   && have.border.customBorderColorWithoutFormat;
@@ -7961,13 +7914,6 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
         want->parts.graphicsPipelineLibrary = VK_TRUE;
         want->parts.pNext = want->v13.pNext;
         want->v13.pNext = &want->parts;
-    }
-    if (extra->exact)
-        want->f.features.shaderFloat64 = VK_TRUE;
-    if (extra->exact && !extra->amd_corners) {
-        want->bary.fragmentShaderBarycentric = VK_TRUE;
-        want->bary.pNext = want->v13.pNext;
-        want->v13.pNext = &want->bary;
     }
     if (extra->blend) {
         want->blend.extendedDynamicState3ColorBlendEnable = VK_TRUE;
@@ -8061,9 +8007,6 @@ static int create_device(void)
     }
     if (extra.stencil_export)
         ext[exts++] = VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME;
-    if (extra.exact)
-        ext[exts++] = extra.amd_corners ? VK_AMD_SHADER_EXPLICIT_VERTEX_PARAMETER_EXTENSION_NAME
-                                        : VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME;
     if (extra.blend)
         ext[exts++] = VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME;
     more =nv2a_vk_present_device_extensions(&n);
@@ -8095,8 +8038,6 @@ static int create_device(void)
     g.has_shaded_counts = chosen.f.features.pipelineStatisticsQuery != 0;
     g.has_logic_ops = chosen.f.features.logicOp;
     g.has_sample_shading = chosen.f.features.sampleRateShading;
-    g.has_exact_depth = extra.exact;
-    g.amd_corners = extra.amd_corners;
     g.has_wide_lines = chosen.f.features.wideLines != 0;
     g.has_fill_modes = chosen.f.features.fillModeNonSolid != 0;
     g.has_aniso = chosen.f.features.samplerAnisotropy != 0;
@@ -8237,20 +8178,6 @@ static int create_descriptors(void)
     return 1;
 }
 
-/* batch.frag with the exact depth, the way the driver gives it the corners. */
-static const Nv2aVkCode *exact_code(void)
-{
-#define CODE(name) { VK_NULL_HANDLE, nv2a_vk_##name##_spv, sizeof nv2a_vk_##name##_spv / 4 }
-    static const Nv2aVkCode standard[5] = { CODE(x_frag), CODE(x_depth_frag), CODE(x_cutout_frag),
-                                            CODE(x_each_frag), CODE(x_each_depth_frag) };
-    static const Nv2aVkCode amd[5] = { CODE(amd_x_frag), CODE(amd_x_depth_frag),
-                                       CODE(amd_x_cutout_frag), CODE(amd_x_each_frag),
-                                       CODE(amd_x_each_depth_frag) };
-#undef CODE
-
-    return g.amd_corners ? amd : standard;
-}
-
 static int create_shaders(void)
 {
     VkShaderModuleCreateInfo ci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
@@ -8300,30 +8227,6 @@ static int create_shaders(void)
         ci.pCode = nv2a_vk_each_depth_frag_spv;
         if (vkCreateShaderModule(g.dev, &ci, NULL, &g.sh.each_depth_frag) != VK_SUCCESS)
             return 0;
-    }
-    if (g.has_exact_depth) {
-        const Nv2aVkCode *x = exact_code();
-        VkShaderModule *to[] = { &g.sh.x_frag, &g.sh.x_depth_frag, &g.sh.x_cutout_frag,
-                                 &g.sh.x_each_frag, &g.sh.x_each_depth_frag };
-        static const struct { const uint32_t *code; size_t size; } v[] = {
-            { nv2a_vk_x_vert_spv, sizeof nv2a_vk_x_vert_spv },
-            { nv2a_vk_x_prog_spv, sizeof nv2a_vk_x_prog_spv },
-            { nv2a_vk_x_fixed_spv, sizeof nv2a_vk_x_fixed_spv } };
-        VkShaderModule *vto[] = { &g.sh.x_vert, &g.sh.x_prog, &g.sh.x_fixed };
-        size_t j;
-
-        for (j = 0; j < 3; j++) {
-            ci.codeSize = v[j].size;
-            ci.pCode = v[j].code;
-            if (vkCreateShaderModule(g.dev, &ci, NULL, vto[j]) != VK_SUCCESS)
-                return 0;
-        }
-        for (j = 0; j < (g.has_sample_shading ? 5u : 2u); j++) {
-            ci.codeSize = x[j].n * sizeof *x[j].words;
-            ci.pCode = x[j].words;
-            if (vkCreateShaderModule(g.dev, &ci, NULL, to[j]) != VK_SUCCESS)
-                return 0;
-        }
     }
     ci.codeSize = sizeof nv2a_vk_rearrange_vert_spv;
     ci.pCode = nv2a_vk_rearrange_vert_spv;
@@ -8415,23 +8318,15 @@ static void pipelines_start(void)
         const Nv2aVkCode code[] = {
             CODE(frag), CODE(depth_frag), CODE(cutout_frag), CODE(each_frag),
             CODE(each_depth_frag) };
-        const VkShaderModule exact[5] = { g.sh.x_frag, g.sh.x_depth_frag, g.sh.x_cutout_frag,
-                                          g.sh.x_each_frag, g.sh.x_each_depth_frag };
 #undef CODE
         memcpy(card.code, code, sizeof code);
-        for (i = 0; i < 5; i++) {
-            card.code[5 + i] = exact_code()[i];
-            card.code[5 + i].module = exact[i];
-        }
 #define CODE(name) { VK_NULL_HANDLE, nv2a_vk_##name##_spv, sizeof nv2a_vk_##name##_spv / 4 }
         card.own_fixed = (Nv2aVkCode)CODE(own_fixed);
         card.w_own_fixed = (Nv2aVkCode)CODE(w_own_fixed);
-        card.x_own_fixed = (Nv2aVkCode)CODE(x_own_fixed);
 #undef CODE
     }
     card.has_parts = g.has_parts;
     card.has_blend_at_draw = g.has_blend_at_draw;
-    card.has_exact_depth = g.has_exact_depth;
     card.counts_pixels = g.f->shaded != VK_NULL_HANDLE;
     card.log_slow = s_draw_clock;
     card.stats = &s_stats;

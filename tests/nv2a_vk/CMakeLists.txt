@@ -87,7 +87,7 @@ if(XBOXRECOMP_NV2A_VK)
     # Shaders cut down to the state: each one is. And whole, to compare.
     foreach(t test_alpha test_dither test_fade test_texture test_border test_combiners
               test_color_sum test_two_sided test_stages test_depth_textures test_depth_kinds
-              test_w_buffer test_fog test_exact_depth_offset test_exact_depth_corners test_lines_and_points test_many
+              test_w_buffer test_fog test_depth_corners test_lines_and_points test_many
               test_formats test_scale test_fixed_states test_vertex_paths)
         add_test(NAME nv2a-vk-shrunk.${t} COMMAND nv2a-vk-draw-test ${t})
         set_tests_properties(nv2a-vk-shrunk.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
@@ -109,7 +109,7 @@ if(XBOXRECOMP_NV2A_VK)
     # was drawn.
     set(tiles ${runs})
     list(FILTER tiles INCLUDE REGEX
-        "test_(whole_clears|clear|depth|float_depth|stencil|sizes|drawn.*|blit.*|late.*|touch.*|many|part_clear|w_buffer|title_over_depth|equal_depths|reports?|report_quiet|scale|present|refused|exact_depth_offset)$")
+        "test_(whole_clears|clear|depth|float_depth|stencil|sizes|drawn.*|blit.*|late.*|touch.*|many|part_clear|w_buffer|title_over_depth|equal_depths|reports?|report_quiet|scale|present|refused|depth_corners)$")
     foreach(t IN LISTS tiles)
         add_test(NAME nv2a-vk-tiles.${t} COMMAND nv2a-vk-draw-test ${t})
         set_tests_properties(nv2a-vk-tiles.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
@@ -139,7 +139,7 @@ if(XBOXRECOMP_NV2A_VK)
     endforeach()
     # The code for every card's quirks at once, on this one. The tests ask TILES what to expect.
     foreach(t test_alpha test_stencil test_depth test_clear test_many test_part_clear test_two_sided
-              test_programs test_fixed_states test_depth_textures test_exact_depth_offset
+              test_programs test_fixed_states test_depth_textures
               test_scale test_reports test_depth_writers)
         add_test(NAME nv2a-vk-quirks.${t} COMMAND nv2a-vk-draw-test ${t})
         set_tests_properties(nv2a-vk-quirks.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
@@ -161,7 +161,7 @@ if(XBOXRECOMP_NV2A_VK)
             set(t ${aa}-${alpha})
             add_test(NAME nv2a-vk-listed.${t} COMMAND nv2a-vk-draw-test listed)
             set_tests_properties(nv2a-vk-listed.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
-                ENVIRONMENT "RECOMP_NV2A_VK=1;RECOMP_NV2A_VK_SHADER_COMPILE=off;RECOMP_NV2A_VK_EXACT_DEPTH=on;RECOMP_NV2A_VK_AA=${aa};RECOMP_NV2A_VK_ALPHA_TEST_AA=${alpha};RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/listed.${t}.cache")
+                ENVIRONMENT "RECOMP_NV2A_VK=1;RECOMP_NV2A_VK_SHADER_COMPILE=off;RECOMP_NV2A_VK_AA=${aa};RECOMP_NV2A_VK_ALPHA_TEST_AA=${alpha};RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/listed.${t}.cache")
         endforeach()
     endforeach()
     # RECOMP_NV2A_VK=1 where no driver is found: one line, and the process ends.

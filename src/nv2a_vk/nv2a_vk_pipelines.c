@@ -194,24 +194,12 @@ static void state_words(const GpuDraw *d, uint32_t *w)
 /* The fragment shader, or the vertex shader, a key draws with. */
 static VkShaderModule shader_for(uint64_t k, int fragment)
 {
-    if (fragment && (k & KEY_EXACT)) {
-        if (k & KEY_EACH)
-            return k & KEY_DEPTH_REPLACE ? s_card.sh.x_each_depth_frag : s_card.sh.x_each_frag;
-        if (k & KEY_DEPTH_REPLACE)
-            return s_card.sh.x_depth_frag;
-        return k & KEY_CUTOUT ? s_card.sh.x_cutout_frag : s_card.sh.x_frag;
-    }
     if (fragment) {
         if (k & KEY_EACH)
             return k & KEY_DEPTH_REPLACE ? s_card.sh.each_depth_frag : s_card.sh.each_frag;
         if (k & KEY_DEPTH_REPLACE)
             return s_card.sh.depth_frag;
         return k & KEY_CUTOUT ? s_card.sh.cutout_frag : s_card.sh.frag;
-    }
-    if (k & KEY_EXACT) {
-        if (k & KEY_FIXED)
-            return s_card.sh.x_fixed;
-        return k & KEY_PROGRAM ? s_card.sh.x_prog : s_card.sh.x_vert;
     }
     if (k & KEY_FIXED)
         return k & KEY_RECIPROCAL ? s_card.sh.w_fixed : s_card.sh.fixed;
@@ -259,8 +247,7 @@ static VkShaderModule fixed_cut_down(uint64_t k, const uint32_t *words)
 
     constants[0] = (k & KEY_TWO_SIDED) != 0;
     memcpy(&constants[1], &words[OWN_WORDS], NV2A_VK_FIXED_WORDS * sizeof *words);
-    return cut_down(k & KEY_EXACT ? &s_card.x_own_fixed
-                    : k & KEY_RECIPROCAL ? &s_card.w_own_fixed : &s_card.own_fixed,
+    return cut_down(k & KEY_RECIPROCAL ? &s_card.w_own_fixed : &s_card.own_fixed,
                     constants, 1 + NV2A_VK_FIXED_WORDS);
 }
 
@@ -459,9 +446,9 @@ static VkPipeline shared_part(uint64_t k, int part)
     /* What of a key pipeline_part() makes each part with. */
     static const uint64_t sees[PART_OUTPUT + 1] = {
         [PART_VERTICES] = 3ull << KEY_TOPO | KEY_DEPTH_CLAMP | KEY_PROGRAM | KEY_TWO_SIDED
-                        | 3ull << KEY_FILL | KEY_SMOOTH | KEY_RECIPROCAL | KEY_FIXED | KEY_EXACT,
+                        | 3ull << KEY_FILL | KEY_SMOOTH | KEY_RECIPROCAL | KEY_FIXED,
         [PART_FRAGMENT] = KEY_TWO_SIDED | 3ull << KEY_SAMPLES | KEY_DEPTH_REPLACE
-                        | KEY_CUTOUT | KEY_EACH | KEY_EXACT,
+                        | KEY_CUTOUT | KEY_EACH,
         [PART_OUTPUT]   = KEY_ZETA | 7ull << KEY_CLASS | 0x1Full << KEY_LOGIC
                         | 3ull << KEY_SAMPLES | KEY_EACH | KEY_NOTHING,
     };
@@ -888,7 +875,7 @@ static Nv2aVkPipeline *find_own(uint64_t key, const GpuDraw *d, const uint32_t *
  * sets is kept. An RX 480 that knows those takes 10 ms for the rest. */
 static uint64_t program_of(uint64_t k)
 {
-    uint64_t of = KEY_PROGRAM | KEY_FIXED | KEY_RECIPROCAL | KEY_EXACT | KEY_TWO_SIDED
+    uint64_t of = KEY_PROGRAM | KEY_FIXED | KEY_RECIPROCAL | KEY_TWO_SIDED
                 | KEY_DEPTH_REPLACE | KEY_CUTOUT | KEY_EACH | 3ull << KEY_SAMPLES;
 
     if (!s_card.has_parts) {
@@ -1047,7 +1034,7 @@ static void ahead(uint64_t k)
         queue(p, GENERAL);
 }
 
-/* Every program output_key() and depth_key() can ask for with these vertices. */
+/* Every program draw_key() can ask for with these vertices. */
 static void ahead_fragments(uint64_t k, const Nv2aVkQuality *q)
 {
     uint64_t many = k | (uint64_t)log2_of(q->samples) << KEY_SAMPLES;
@@ -1104,13 +1091,13 @@ static void quality_list(const Nv2aVkQuality *q)
     const uint64_t any = 1 | KEY_ZETA;  /* and C_8888, which is 0 */
     const uint64_t many = (uint64_t)log2_of(q->samples) << KEY_SAMPLES;
     const uint64_t each = many && q->each && s_card.sh.each_frag ? KEY_EACH : 0;
-    const uint64_t depths[3] = { 0, KEY_RECIPROCAL, KEY_EXACT };
+    const uint64_t depths[2] = { 0, KEY_RECIPROCAL };
     uint32_t fixed, depth, topo;
 
     for (fixed = 0; fixed < 2; fixed++) {
         uint64_t k = any | KEY_PROGRAM | (fixed ? KEY_FIXED : 0);
 
-        for (depth = 0; depth < (q->exact && s_card.has_exact_depth ? 3u : 2u); depth++) {
+        for (depth = 0; depth < 2; depth++) {
             ahead_fragments(k | depths[depth], q);
             ahead_fragments(k | depths[depth] | KEY_TWO_SIDED, q);
             if (s_card.has_parts || depths[depth] == KEY_RECIPROCAL)
@@ -1200,8 +1187,7 @@ static struct {
 
 int nv2a_vk_quality_same(const Nv2aVkQuality *a, const Nv2aVkQuality *b)
 {
-    return a->samples == b->samples && a->each == b->each && a->alpha == b->alpha
-        && a->exact == b->exact;
+    return a->samples == b->samples && a->each == b->each && a->alpha == b->alpha;
 }
 
 const Nv2aVkQuality *nv2a_vk_quality_next(void)
@@ -1259,9 +1245,9 @@ void nv2a_vk_quality_follow(const Nv2aVkQuality *want, Nv2aVkQuality *drawn)
         return;
     *drawn = *want;
     s_next.on = 0;
-    xbox_HostLog("[NV2A-VK] %u samples%s%s from here on: shaders compiled%s\n",
+    xbox_HostLog("[NV2A-VK] %u samples%s from here on: shaders compiled%s\n",
                  want->samples, want->each ? ", each shaded" : "",
-                 want->exact ? ", exact depth" : "", late ? ", but for some of the scene's" : "");
+                 late ? ", but for some of the scene's" : "");
 }
 
 /* ---- for others ------------------------------------------------------------- */

@@ -86,16 +86,6 @@ void nv2a_vk_image_most(uint32_t most);
 void nv2a_vk_anisotropy(int most);
 int nv2a_vk_anisotropy_is(void);
 
-/* Depth worked out in double in the vertex program and interpolated exactly in
- * the fragment shader, for surfaces a few depth steps apart that the GPU's float
- * steps would swap (RECOMP_NV2A_VK_EXACT_DEPTH=off|on). Triangles without a
- * polygon offset or a w-buffer only; slower, and it needs a card with doubles
- * and fragment shader barycentrics (_can). Off by default. Any thread, any
- * time: from the next batch on. */
-void nv2a_vk_exact_depth(int on);
-int nv2a_vk_exact_depth_is(void);
-int nv2a_vk_exact_depth_can(void);
-
 /* Drawn at 2x or more: a flat picture with its texels one to the title's pixel
  * (text, a HUD icon) read no nearer its edges than at 1x, past which a linear
  * filter would take in what lies next to it, a font's next glyph
@@ -154,8 +144,8 @@ typedef enum {
 void nv2a_vk_shader_compile(Nv2aVkShaderCompile how);
 
 /* Whether the shaders that draw until then are being compiled, how many of how many: in
- * a title's run, before it starts, and after the antialiasing, the alpha test's or the
- * exact depth is changed (RECOMP_NV2A_VK_PREPARE=0: each at its first draw, as in tools).
+ * a title's run, before it starts, and after the antialiasing or the alpha test's
+ * is changed (RECOMP_NV2A_VK_PREPARE=0: each at its first draw, as in tools).
  * Any thread. */
 int nv2a_vk_preparing(int *done, int *count);
 /* Whether those settings are drawn as asked for: in a title's run a change waits for its

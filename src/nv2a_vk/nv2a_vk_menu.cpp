@@ -208,8 +208,6 @@ const char *unsupported(int which)
     if (which == NV2A_VK_SET_FULLSCREEN)
         return "Always, on this device.";
 #endif
-    if (which == NV2A_VK_SET_EXACT_DEPTH && !nv2a_vk_exact_depth_can())
-        return "Not supported by this graphics card or its driver.";
     if (which == NV2A_VK_SET_TEXTURE_UPSCALE && !nv2a_vk_texture_upscale_can())
         return "There are none yet. Create them in the launcher, under Textures.";
     return nullptr;
