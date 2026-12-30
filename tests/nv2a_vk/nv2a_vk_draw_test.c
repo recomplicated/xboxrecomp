@@ -2352,6 +2352,27 @@ static void depth_plane(float z0, uint32_t argb)
     drawn_as(8, 4);
 }
 
+/* Whether a plane `behind` the drawn one in depth steps, drawn with LESS and
+ * a polygon offset, covers it. */
+static int offset_wins(float behind, float factor, float units)
+{
+    const uint32_t red = 0xFFFF0000u, green = 0xFF00FF00u;
+
+    clear(0xFF000000u);
+    method(0x0354, 0x203);                       /* less or equal */
+    depth_plane(1000.0f, red);
+    method(0x0354, 0x201);                       /* less */
+    method(0x0338, 1);
+    method_float(0x0384, factor);
+    method_float(0x0388, units);
+    depth_plane(1000.0f + behind, green);
+    method(0x0338, 0);
+    method_float(0x0384, 0.0f);
+    method_float(0x0388, 0.0f);
+    flip();
+    return pixel(20, 4) == green && pixel(40, 4) == green;
+}
+
 /* Each corner's own depth goes to that corner: a slope both ways, no two corners
  * alike, against a flat plane that cuts it, and then one or two steps from itself. */
 static void test_depth_corners(void)
@@ -2397,6 +2418,22 @@ static void test_depth_corners(void)
                 wrong += pixel(px, py) != red;
         CHECK(wrong == 0);
     }
+    method(0x030C, 0);
+    method(0x035C, 0);
+    method(0x0354, 0x207);
+}
+
+/* A polygon offset is the console's: factor times the depth's largest slope across a pixel, plus units, in steps of the depth. */
+static void test_polygon_offset(void)
+{
+    method(0x030C, 1);
+    method(0x035C, 1);
+    CHECK(!offset_wins(0.0f, 0.0f, 0.0f));
+    CHECK(!offset_wins(250.0f, -2.0f, 0.0f));    /* 200 of 250 */
+    CHECK(offset_wins(250.0f, -3.0f, 0.0f));     /* 300 */
+    CHECK(offset_wins(250.0f, -2.0f, -60.0f));   /* 260 */
+    CHECK(!offset_wins(3.0f, 0.0f, -2.0f));      /* units in steps */
+    CHECK(offset_wins(3.0f, 0.0f, -4.0f));
     method(0x030C, 0);
     method(0x035C, 0);
     method(0x0354, 0x207);
@@ -6163,6 +6200,7 @@ static void test_all(void)
     RUN(test_vertex_formats);
     RUN(test_fixed_states);
     RUN(test_fog);
+    RUN(test_polygon_offset);
     RUN(test_depth_corners);
     RUN(test_vertex_sources);
     RUN(test_vertex_paths);

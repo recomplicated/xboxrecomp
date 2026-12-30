@@ -5895,7 +5895,8 @@ static VkCompareOp turned(VkCompareOp op)
          : op == VK_COMPARE_OP_GREATER_OR_EQUAL ? VK_COMPARE_OP_LESS_OR_EQUAL : op;
 }
 
-static void batch_state(const Nv2aRawBatch *b)
+/* `units`: a polygon offset's are the vertex shader's. */
+static void batch_state(const Nv2aRawBatch *b, int units)
 {
     const Nv2aRenderState *r = b->state;
     const int ztest = zeta_used() && r->depth_test_enable;
@@ -5926,7 +5927,7 @@ static void batch_state(const Nv2aRawBatch *b)
         dyn_u32(DS_ZOP, &g.dyn.zop, zop);
         /* SET_POLYGON_OFFSET_*. A unit is one step of the title's depth buffer,
          * about the host's smallest at 24 bits. */
-        dyn_bias(as_float(b->regs[0x0388 / 4])
+        dyn_bias(units ? 0.0f : as_float(b->regs[0x0388 / 4])
                  * (((b->target->format >> 4) & 0xF) == 1
                     ? (depth_is_float(b->regs) ? 2048.0f : 256.0f)
                     : depth_is_float(b->regs) ? 128.0f : 1.0f),
@@ -6246,8 +6247,13 @@ static DrawDepth depth_state(const Nv2aRawBatch *b, const uint32_t fill[2], cons
         d->flags |= 2048;
     z.reciprocal = by_w(b->regs)
                    || (as->zeta && as->zeta->reciprocal && in_depth(b->state));
-    if (!z.reciprocal)
+    /* Of a float depth, or on one side only, it is Vulkan's (batch_state()). */
+    if (!z.reciprocal) {
+        if ((b->regs[offset_on[fill[0]] / 4] & b->regs[offset_on[fill[1]] / 4] & 1)
+            && !depth_is_float(b->regs))
+            d->offset = as_float(b->regs[0x0388 / 4]);
         return z;
+    }
     d->flags |= FLAG_RECIPROCAL;
     if (by_w(b->regs)) {
         /* Fragment by fragment: what is cut at a limit, and has others as
@@ -6558,7 +6564,7 @@ static int draw(const Nv2aRawBatch *b)
     key = draw_key(b, gpu, topo, fill, &scissor, &as, &d);
     s_own = gpu == 1 && s_own_programs ? own_program(b, &plan) : NULL;
     draw_open(b, &plan, indices, fill, key);
-    batch_state(b);
+    batch_state(b, d.offset != 0.0f);
     if (draws_lines(topo, fill))
         recCmdSetLineWidth(g.cmd, line_width(b));
     if (!draw_upload(b, gpu, &plan, part, &vertex))
