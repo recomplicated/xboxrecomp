@@ -79,12 +79,6 @@ float fog_distance(float d)
     return (floatBitsToUint(d) & 0x007FFFFFu) == 0u ? FOG_NONE : FOG_NAN;
 }
 
-// A corrected clip space z. What the title has on the near or far plane is not cut off there.
-float within(float z, float was, float w)
-{
-    return was >= 0.0 && was <= w ? clamp(z, 0.0, w) : z;
-}
-
 // The position is in surface pixels with the clip w left in pos.w, so
 // multiplying by w gives clip space back and the GPU clips and interpolates.
 void emit(vec4 pos, vec4 d0, vec4 d1, vec4 b0, vec4 b1, float size, float fog, vec4 tex[4])
@@ -116,9 +110,27 @@ void emit(vec4 pos, vec4 d0, vec4 d1, vec4 b0, vec4 b1, float size, float fog, v
         z = pos.w / max(pos.z + add, 1.0);
 #else
     float z = pos.z * s.z * ((draws[push.index].flags & 1024u) != 0u ? exp2(-64.0) : 1.0) * pos.w;
+    float was = z;
+
+    // From w alone, by the frame's projection that comes nearest the title's own depth, if
+    // one does within what its floats lose (nv2a_vk_projection.h).
+    if ((draws[push.index].flags & 1u << 29) != 0u && pos.w > 0.0) {
+        vec4 b = vec4(push.projections[0].yw, push.projections[1].yw);
+        precise vec4 less = pos.w * vec4(push.projections[0].xz, push.projections[1].xz) - b;
+        precise vec4 from_w = pos.w - less;
+        vec4 off = abs(from_w - z);
+        float near = min(min(off.x, off.y), min(off.z, off.w));
+
+        if (near <= 8.0 * exp2(-24.0) * pos.w + push.lost)
+            z = near == off.x ? from_w.x : near == off.y ? from_w.y
+              : near == off.z ? from_w.z : from_w.w;
+    }
     // A polygon offset's units: steps of the title's depth buffer. The GPU's are a float's,
     // far smaller near the eye.
-    z = within(z + draws[push.index].offset * s.z * pos.w, z, pos.w);
+    z += push.offset * s.z * pos.w;
+    // What the title has on the near or far plane is not cut off there.
+    if (was >= 0.0 && was <= pos.w)
+        z = clamp(z, 0.0, pos.w);
 #endif
 
     gl_Position = vec4((p.x * s.x - 1.0) * pos.w, (p.y * s.y - 1.0) * pos.w, z, pos.w);

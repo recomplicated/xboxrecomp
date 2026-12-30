@@ -19,6 +19,14 @@ if(NOT WIN32)
 endif()
 add_test(NAME nv2a-vk-shrink COMMAND nv2a-vk-shrink-test)
 
+# A scene's projection from its draws' matrices: no Vulkan needed.
+add_executable(nv2a-vk-projection-test nv2a_vk_projection_test.c ${V}/nv2a_vk_projection.c)
+target_include_directories(nv2a-vk-projection-test PRIVATE ${K} ${V})
+if(NOT WIN32)
+    target_link_libraries(nv2a-vk-projection-test PRIVATE m)
+endif()
+add_test(NAME nv2a-vk-projection COMMAND nv2a-vk-projection-test)
+
 # The larger textures' colours: no Vulkan needed.
 set(U ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/texture_upscale)
 add_executable(texture-colours-test texture_colours_test.c ${U}/colours.c)
@@ -87,7 +95,7 @@ if(XBOXRECOMP_NV2A_VK)
     # Shaders cut down to the state: each one is. And whole, to compare.
     foreach(t test_alpha test_dither test_fade test_texture test_border test_combiners
               test_color_sum test_two_sided test_stages test_depth_textures test_depth_kinds
-              test_w_buffer test_fog test_polygon_offset test_depth_corners test_lines_and_points test_many
+              test_w_buffer test_fog test_polygon_offset test_near_surfaces test_depth_corners test_lines_and_points test_many
               test_formats test_scale test_fixed_states test_vertex_paths)
         add_test(NAME nv2a-vk-shrunk.${t} COMMAND nv2a-vk-draw-test ${t})
         set_tests_properties(nv2a-vk-shrunk.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}

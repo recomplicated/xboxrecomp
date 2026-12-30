@@ -798,6 +798,36 @@ w-buffer, depths of less than 1, the polygon offset's slope by the host's rule, 
 other draws' depths exact only where flat, without their range. The software
 renderer has no w-buffer.
 
+## Surfaces close together
+
+A title's far plane is at the depth 16,777,215, where a float's steps are whole ones. Walls
+and what is painted on them, a step to four apart, then swap from pixel to pixel: each
+object's matrix was rounded, and its depths with it. What a perspective projection draws is
+at `a + b / w`, `a` and `b` the same for a whole scene, so the vertex shader takes the depth
+from `w` alone, in one multiplication and two subtractions (`vertex.glsl`).
+
+- `nv2a_vk_projection.c` finds `a` and `b`: it runs the title's own transform, the program or
+  the fixed function, in double on a few made-up points, for at most 16 draws a frame. Those
+  of one scene are averaged, by how near the eye each object's origin is. Up to four are
+  kept, the same for all of a frame, or the passes over one surface would differ.
+- The one nearest the title's own depth is taken, if it is within eight of a float's steps.
+  Else (2D, an orthographic shadow map, a projection just met) the title's is.
+- A wall placed by the world's origin, thousands away, is off by more: 30 steps and up. Some
+  corners of a sign then had the one depth and some the other, and its letters sank into it.
+  So a draw's first vertex says how far that is, and the limit grows with it. Not one limit for
+  the scene: an object with an origin of its own may be meant to be a little nearer.
+- A depth within the near and far planes stays there: a HUD drawn on the near plane is
+  otherwise cut away.
+- A polygon offset's units are added there too, in steps of the title's depth, as a console
+  does; its factor is Vulkan's. On a float depth, or on one side only, both are Vulkan's.
+- Not for a w-buffer, lines or points.
+
+Until 2026-12-30 depth was worked out in double and interpolated in the fragment shader, a
+setting. That was right for every pixel, but took as long as the rest of a frame, and no
+phone's GPU could do it. In 64 captured frames at 3x, 14,011 pixels differed from it with
+neither, 8,355 with this, of which 1,399 and 39 lay in patches of 3x3 or more; what is left
+is single pixels.
+
 ## Settings
 
 `src/nv2a_vk/nv2a_vk_settings.c`: scale, antialiasing, cut-outs, anisotropy,

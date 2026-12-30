@@ -42,6 +42,7 @@
 #include "nv2a_vk_tex.h"
 #include "nv2a_vk_edges.h"
 #include "nv2a_vk_vtx.h"
+#include "nv2a_vk_projection.h"
 #include "nv2a_vk_vsh.h"
 #include "platform/host_log.h"
 #include "platform/win_dpi.h"
@@ -5753,6 +5754,26 @@ static void fixed_words(const Nv2aRawBatch *b, const Nv2aVkVertices *v, uint32_t
     }
 }
 
+static const Nv2aVkProjections *s_projections;   /* the frame's, for a draw with the flag */
+static float s_lost;                             /* and vertex.glsl's `lost` */
+
+/* What the title's sums for this draw's depths may be off by. Those of a wall placed by the
+ * world's origin, thousands away, by 30 of the depth's steps at a w of 136: twice over is
+ * about four times that. By one vertex, as no other place says it of a draw alone: an object
+ * with an origin of its own may be meant to be that little nearer than what is behind it. */
+static float depth_lost(const Nv2aRawBatch *b)
+{
+    const Nv2aBatchAttr *a = &b->attrs[0];
+    float at[3];
+
+    if (a->type != 2 || a->size < 3)
+        return 0;
+    memcpy(at, (b->inline_data ? (const uint8_t *)b->inline_data + a->offset : guest(a->offset))
+               + (size_t)b->indices[0] * a->stride, sizeof at);
+    return fminf(fabsf(at[0]) + fabsf(at[1]) + fabsf(at[2]), s_projections->sum)
+           * 2 * 0x1p-24f;
+}
+
 /* `scissor` in the title's pixels. */
 static int submit(const GpuDraw *d, uint32_t verts, uint32_t vertex, uint32_t indices,
                   uint64_t key, const VkRect2D *scissor)
@@ -5763,7 +5784,9 @@ static int submit(const GpuDraw *d, uint32_t verts, uint32_t vertex, uint32_t in
     Nv2aVkPipeline *instead;
     VkPipeline pipe = nv2a_vk_pipeline_for(key, d, key & KEY_FIXED ? s_fixed : NULL,
                                            verts ? NULL : s_own, &instead);
-    uint32_t push[3];
+    struct { uint32_t index, vertex, constants; float offset;
+             Nv2aVkProjection projections[NV2A_VK_PROJECTIONS]; float lost; } push;
+    uint32_t pushed = 16;
     uint8_t *map;
     int count;
 
@@ -5797,9 +5820,15 @@ static int submit(const GpuDraw *d, uint32_t verts, uint32_t vertex, uint32_t in
     dyn_output(key);
     if (!dyn_same(DS_SCISSOR, &g.dyn.scissor, &clip, sizeof clip))
         recCmdSetScissor(g.cmd, 0, 1, &clip);
-    push[0] = g.last_index;
-    push[1] = vertex;
-    push[2] = s_constants.at / 4;
+    push.index = g.last_index;
+    push.vertex = vertex;
+    push.constants = s_constants.at / 4;
+    push.offset = d->offset;
+    if (d->flags & FLAG_PROJECTIONS) {
+        memcpy(push.projections, s_projections->use, sizeof push.projections);
+        push.lost = s_lost;
+        pushed = sizeof push;
+    }
     if (!verts && s_own) {
         own_buffers(s_own_plan, vertex);
     } else if (verts && g.own_buffers) {
@@ -5810,7 +5839,7 @@ static int submit(const GpuDraw *d, uint32_t verts, uint32_t vertex, uint32_t in
     }
     recCmdPushConstants(g.cmd, g.layout,
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       sizeof push, push);
+                       pushed, &push);
     /* The whole stream once; each draw's indices by where they start. */
     if (!(g.dyn.known & DS_INDEX)) {
         recCmdBindIndexBuffer(g.cmd, g.stream, 0, VK_INDEX_TYPE_UINT32);
@@ -6569,6 +6598,16 @@ static int draw(const Nv2aRawBatch *b)
         recCmdSetLineWidth(g.cmd, line_width(b));
     if (!draw_upload(b, gpu, &plan, part, &vertex))
         return 1;
+    if (gpu && as.zeta && topo == TOPO_TRIANGLES && !(key & KEY_RECIPROCAL)
+        && !depth_is_float(b->regs)) {
+        Nv2aVkDepth z = depth_of(b->target, b->regs);
+
+        s_projections = nv2a_vk_projections(b, nv2a_vk_depth_most(&z), g.frame);
+        if (s_projections) {
+            d.flags |= FLAG_PROJECTIONS;
+            s_lost = depth_lost(b);
+        }
+    }
     if (s_edges.count) {
         VkDeviceSize at;
         uint8_t *map = stream(s_edges.count * 16u, 16, &at);
@@ -8113,7 +8152,7 @@ static int create_descriptors(void)
     VkDescriptorPoolSize ps[3];
     VkDescriptorPoolCreateInfo pi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
-    VkPushConstantRange push = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32 };
+    VkPushConstantRange push = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 52 };
     VkPipelineLayoutCreateInfo pl = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     VkDescriptorBufferInfo bi;
     VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };

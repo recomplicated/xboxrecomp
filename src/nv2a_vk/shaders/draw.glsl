@@ -34,6 +34,7 @@ struct Draw {
                         // 1 << 25: the depth is w, 1 << 26: no w outside `range`
                         // 1 << 27: added here to the faded surface (faded())
                         // 1 << 28: each sample shaded, but as the pixel
+                        // 1 << 29: push.projections is set
     uint alpha_func;    // 0: no test, else the GL compare function
     uint alpha_ref;
     uint fog_color;
@@ -43,7 +44,7 @@ struct Draw {
     vec3 eye;
     uint shadow_func;
     vec2 range;         // of w
-    float offset;       // what is added to depths
+    float offset;       // push.offset
     uint fade_image;    // faded(): the surface before this, among the 2D ones
     uint fade_by;       // what it is taken times, R8G8B8; bit 24: six bits of green
     uint limits;        // where its rectangles' are, in vec4s: one a stage
@@ -61,6 +62,10 @@ layout(push_constant) uniform Push {
 #ifdef OWN_PROGRAM
     uint constants;     // where the title's are, in fours of words
 #endif
+    // Read for each vertex, so not from a buffer: 2 ms more a frame on an Adreno 740.
+    layout(offset = 12) float offset;           // what is added to depths
+    layout(offset = 16) vec4 projections[2];    // nv2a_vk_projection.h: two in each
+    layout(offset = 48) float lost;
 } push;
 
 // Fog distances past any real one: an infinite distance (W fog on a vertex

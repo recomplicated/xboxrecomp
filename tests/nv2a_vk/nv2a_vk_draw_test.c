@@ -5246,6 +5246,95 @@ static void test_equal_depths(void)
     setup();
 }
 
+/* A wall seen by a camera turned by `turn`, `w` away, as an object of its own: about a
+ * place somewhere else in the level, which its matrix brings to the camera. The near plane
+ * is at 4, that place up to `away` along each axis. `on_near`: on the near plane instead,
+ * straight ahead. */
+static void far_wall(double turn, double w, double away, int on_near)
+{
+    double r[3][4] = { { cos(turn), 0, -sin(turn), 0 }, { 0, 1, 0, 0 }, { sin(turn), 0, cos(turn), 0 } };
+    double at[3] = { 0, 0, 0 }, m[4][4];
+    int i, j;
+
+    if (on_near) {
+        memset(r, 0, sizeof r);
+        r[0][0] = r[1][1] = r[2][2] = 1;
+        w = 4;
+    } else
+        for (i = 0; i < 3; i++)
+            at[i] = away * small_float();
+    for (i = 0; i < 3; i++)
+        r[i][3] = r[i][0] * at[0] + r[i][1] * at[1] + r[i][2] * at[2];
+    for (j = 0; j < 4; j++) {
+        m[0][j] = 200.0 * r[0][j] + 160.0 * r[2][j];
+        m[1][j] = 200.0 * r[1][j] + 100.0 * r[2][j];
+        m[2][j] = 16777215.0 * (r[2][j] - (j == 3 ? 4.0 : 0.0));
+        m[3][j] = r[2][j];
+    }
+    for (i = 0; i < 16; i++)
+        method_float(0x0680 + 4 * i, (float)m[i / 4][i % 4]);
+    for (i = 0; i < 4; i++) {
+        double half = on_near ? 0.1 * w : w;
+        double x = i == 1 || i == 2 ? half : -half, y = i >= 2 ? half : -half;
+
+        for (j = 0; j < 3; j++)
+            put_float(POS_AT + 16 * i + 4 * j,
+                      (float)(r[0][j] * x + r[1][j] * y + r[2][j] * w - at[j]));
+        put_float(POS_AT + 16 * i + 12, 1.0f);
+    }
+    drawn_as(8, 4);
+}
+
+/* Walls two steps of the depth apart, each with a matrix of its own: the nearer one shows,
+ * once a frame has told what the projection is (an RTX 3080 with the title's own depths:
+ * 124,096 pixels wrong). In every other frame they are nearer the eye and their places much
+ * farther: the title's own depths are off by tens of steps there, and the walls 40 apart. And
+ * what is on the near plane. */
+static void test_near_surfaces(void)
+{
+    uint32_t round, i, x, y, wrong[2] = { 0, 0 }, on_near = 0;
+
+    many_surface();
+    method(0x1E94, 4);
+    constant(59, 0.53125f, 0.53125f, 0, 0);
+    method(0x030C, 1);
+    method(0x035C, 1);
+    for (round = 0; round < 20; round++) {
+        int nearer = round & 1;
+        double turn = small_float(), w = (nearer ? 140 : 800) + (nearer ? 10 : 100) * small_float();
+        double away = nearer ? 6000 : 1000, gap = (nearer ? 40 : 2) * w * w / (4 * 16777215.0);
+
+        clear(0xFF000000u);
+        method(0x0354, 0x201);                   /* less */
+        diffuse(0xFF00FF00u);
+        far_wall(turn, w, away, 0);
+        diffuse(0xFFFF0000u);
+        far_wall(turn, w + gap, away, 0);
+        diffuse(0xFF0000FFu);
+        far_wall(0, 0, 0, 1);
+        for (i = 0; i < 20; i++) {               /* and others, unseen, to learn from */
+            method(0x0354, 0x200);
+            far_wall(turn, w, away, 0);
+        }
+        flip();
+        for (y = 0; y < MANY_H; y++)
+            for (x = 0; x < MANY_W; x++) {
+                uint32_t c = word(MANY_AT + (y * MANY_W + x) * 4) & 0xFFFFFFu;
+
+                wrong[round >= 2] += c != 0x00FF00u && c != 0x0000FFu;
+                on_near += round >= 2 && c == 0x0000FFu;
+            }
+    }
+    printf("near surfaces: %u wrong in the first two frames, then %u; %u on the near plane\n",
+           wrong[0], wrong[1], on_near);
+    CHECK(wrong[1] == 0 && on_near >= 18u * 1000u);
+    method(0x030C, 0);
+    method(0x035C, 0);
+    method(0x0354, 0x207);
+    method(0x1E94, 2);
+    setup();
+}
+
 /* ---- the fixed function -------------------------------------------------- */
 
 #define ARRAYS_AT 0x52000u
@@ -6201,6 +6290,7 @@ static void test_all(void)
     RUN(test_fixed_states);
     RUN(test_fog);
     RUN(test_polygon_offset);
+    RUN(test_near_surfaces);
     RUN(test_depth_corners);
     RUN(test_vertex_sources);
     RUN(test_vertex_paths);
