@@ -34,32 +34,19 @@ g_icall_trace[3]  = 0x00156F00   ; (this was before the garbage call)
 
 The garbage VA tells you what the code *tried* to call. The preceding valid VAs tell you the execution context -- what was happening right before the crash.
 
-## ICALL Fail Logging
+## Failed Calls
 
-For more detailed diagnostics, the runtime logs every failed indirect call:
+The runtime (`src/kernel/missing_calls.c`) logs each address that has no
+function, with the last indirect call targets before it:
 
-```c
-void recomp_icall_fail_log(uint32_t va) {
-    void *caller = _ReturnAddress();  // MSVC intrinsic
-    fprintf(stderr, "ICALL FAIL: VA=0x%08X caller=%p\n", va, caller);
-}
+```
+[ICALL] Failed to resolve VA 0x0004B52D (indirect call, skipped)
+  Indirect calls before it, latest first: 0004B498 00012340
 ```
 
-The caller address is a native Windows address in the compiled binary. Map it to a function name using the linker's `.map` file:
-
-1. Build with `/MAP` flag: `cmake --build build --config Release -- /p:MapFile=true`
-2. Find the `.map` file in the build output
-3. Search for the caller address to find which recompiled function triggered the failed ICALL
-
-Example:
-```
-ICALL FAIL: VA=0x1C45BA68 caller=0x00007FF6A1234567
-
-# In burnout3.map:
-0x00007FF6A1234500  sub_001B4170
-```
-
-This tells you that `sub_001B4170` tried to call VA `0x1C45BA68`, which is clearly garbage (valid Xbox code lives in `0x00011000-0x002CC000`).
+It repeats the line at the 10th, 100th ... call. The developer options' Calls
+tab (F1) lists the addresses of the run, and `missing-calls.txt` beside the exe
+keeps those of every run. An address that is code needs a seed.
 
 ## Memory Access Violations
 
@@ -327,10 +314,10 @@ Wreckless did exactly this and reached its main loop with no renderer set up.
 - `RECOMP_WATCH=<va>` names the guest code that writes a value (a callback
   table slot, a "ready" flag); `RECOMP_UNIMPL_TRAP=1` stops at the first
   untranslated instruction that is actually reached.
-- `RECOMP_STUB_LOG=1` prints each unresolved stub (code no pass found, in
-  `recomp_stubs_unresolved.c`) the first time it runs, with the return address
-  and esp. Reaching one skips that code, so a stall or a wrong value far
-  downstream can start there.
+- A call to code no pass found is skipped, so a stall or a wrong value far
+  downstream can start there. Each such address is logged (`[ICALL] Failed to
+  resolve VA`), listed in the developer options' Calls tab (F1), and added with
+  the time to `missing-calls.txt` beside the exe, which later runs keep.
 
 A shim that makes a wait return without making the thing it waits for happen
 usually moves the stall rather than fixing it. Find the probe that failed.

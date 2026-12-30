@@ -1,4 +1,4 @@
-# The pushbuffer executor and what it needs, for whoever builds it: the
+# The pushbuffer executor and what it and the menu need, for whoever builds it: the
 # kernel library, nv2a-replay and the tests.
 set(NV2A_EXEC_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/nv2a_pb_exec.c
@@ -6,7 +6,8 @@ set(NV2A_EXEC_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/nv2a_vsh_interp.c
     ${CMAKE_CURRENT_LIST_DIR}/nv2a_combiner.c
     ${CMAKE_CURRENT_LIST_DIR}/nv2a_perf.c
-    ${CMAKE_CURRENT_LIST_DIR}/nv2a_late.c)
+    ${CMAKE_CURRENT_LIST_DIR}/nv2a_late.c
+    ${CMAKE_CURRENT_LIST_DIR}/missing_calls.c)
 if(NOT TARGET host_log)             # else the platform library has it
     list(APPEND NV2A_EXEC_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../platform/host_log.c)
 endif()

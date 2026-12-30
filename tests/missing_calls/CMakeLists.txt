@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.20)
+project(missing_calls_test C)
+# Calls to guest code without a function (missing_calls.c).
+set(CMAKE_C_STANDARD 11)
+add_subdirectory(../../src/platform platform)
+add_executable(missing_calls_test test_main.c ../../src/kernel/missing_calls.c
+    ../../src/kernel/icall_log.c)
+target_include_directories(missing_calls_test PRIVATE ../../src ../../src/kernel)
+target_link_libraries(missing_calls_test PRIVATE platform)
+if(MSVC)
+    target_compile_definitions(missing_calls_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+enable_testing()
+add_test(NAME missing_calls COMMAND missing_calls_test)
+set_tests_properties(missing_calls PROPERTIES TIMEOUT 60)

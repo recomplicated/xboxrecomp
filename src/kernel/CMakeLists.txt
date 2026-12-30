@@ -34,6 +34,7 @@ set(KERNEL_SOURCES
     guest_jumps.c
     guest_vmem.c
     icall_feedback.c
+    icall_log.c
     recomp_trace.c
     recomp_diff.c
     nv2a_pb_walk.c
