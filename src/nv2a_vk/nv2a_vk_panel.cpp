@@ -45,14 +45,10 @@ const ImU32 kRed = IM_COL32(0xe6, 0x67, 0x67, 255), kPale = IM_COL32(0xd8, 0xd8,
 const ImU32 kGround = IM_COL32(0x14, 0x14, 0x14, 225), kInk = IM_COL32(0xf0, 0xf0, 0xf0, 255);
 const ImU32 kDim = IM_COL32(0xa0, 0xa0, 0xa0, 255), kLine = IM_COL32(255, 255, 255, 80);
 
-// A small screen with many pixels, and fingers: larger, as a share of its height.
-#if defined(__ANDROID__)
-const bool kHandheld = true;
-#else
-const bool kHandheld = false;
-#endif
+// On a small screen with many pixels (Nv2aVkPanel's rows): a share of its height.
 const float kHandheldRows = 50.0f;
 uint32_t s_scaled_for;
+bool s_handheld;
 
 std::atomic<int> s_mode{ -1 };
 std::atomic<bool> s_fresh;          // the numbers are another mode's
@@ -419,6 +415,18 @@ void graphs(Panel &p, int mode)
     p.key(most, own ? kStallCount : kStallCount - 1);
 }
 
+// The panel's text: the same for every mode, so the graphs are as wide in each, and all
+// of them fit a handheld's height. Beside the settings no wider than what they leave.
+float panel_text(float w, float h, int mode)
+{
+    const bool line = mode == NV2A_VK_PANEL_LINE;
+    float is = s_handheld ? h / 48.0f : ImGui::GetFontSize();
+
+    if (nv2a_vk_menu_side() > 0.0f)
+        is = std::fmin(is, (w - nv2a_vk_menu_side()) / (line ? 31.0f : 26.5f));
+    return std::round(is);
+}
+
 void panel(float w, int mode)
 {
     char t[128];
@@ -426,7 +434,7 @@ void panel(float w, int mode)
     float pad, high, wide;
     ImDrawListSplitter split;
 
-    p.dl = ImGui::GetForegroundDrawList();
+    p.dl = ImGui::GetBackgroundDrawList();      // below every window
     p.em = ImGui::GetFontSize();
     pad = std::round(p.em * 0.6f);
     p.w = std::round(p.em * 24.0f);
@@ -465,7 +473,11 @@ void compile_notice()
     float em = ImGui::GetFontSize();
     int done, count;
 
-    ImGui::SetNextWindowPos(ImVec2(em, em), ImGuiCond_Always);
+    float low = ImGui::GetMainViewport()->Size.y - em, side = nv2a_vk_menu_side();
+
+    // Beside the settings at the bottom: the panel is above.
+    ImGui::SetNextWindowPos(ImVec2(side + em, side > 0.0f ? low : em), ImGuiCond_Always,
+                            ImVec2(0.0f, side > 0.0f ? 1.0f : 0.0f));
     ImGui::SetNextWindowBgAlpha(0.8f);
     if (ImGui::Begin("###compiling", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs
@@ -615,9 +627,10 @@ void nv2a_vk_panel_draw(const Nv2aVkPanel *p, VkCommandBuffer cmd, uint32_t w, u
     s_last = now;
     size = float(h) / 100.0f / p->scale;        // the same in a window and on a whole screen
     size = size < 14.0f ? 14.0f : size > 24.0f ? 24.0f : size;
-    if (kHandheld)
+    s_handheld = p->rows > 0.0f;
+    if (s_handheld)
         size = float(h) / kHandheldRows / p->scale;
-    if (kHandheld && s_scaled_for != h) {       // the images' size follows the picture's
+    if (s_handheld && s_scaled_for != h) {      // the images' size follows the picture's
         ImGuiStyle style;
         style.ScaleAllSizes(float(h) / kHandheldRows / 16.0f);
         ImGui::GetStyle() = style;
@@ -626,16 +639,22 @@ void nv2a_vk_panel_draw(const Nv2aVkPanel *p, VkCommandBuffer cmd, uint32_t w, u
     ImGui::GetStyle().FontSizeBase = std::round(size * p->scale);
     ImGui_ImplVulkan_NewFrame();
     if (menu)
-        nv2a_vk_menu_input();
+        nv2a_vk_menu_input(p->rows);
     ImGui::NewFrame();
     if (menu)
         nv2a_vk_menu_draw();
-    if (mode != NV2A_VK_PANEL_OFF)
+    if (mode != NV2A_VK_PANEL_OFF) {
+        ImGui::PushFont(nullptr, panel_text(float(w), float(h), mode));
         panel(float(w), mode);
+        ImGui::PopFont();
+    }
     if (notice)
         nv2a_vk_audio_notice_draw();
-    if (compiling)
+    if (compiling) {
+        ImGui::PushFont(nullptr, std::round(ImGui::GetFontSize() * (s_handheld ? 1.5f : 1.0f)));
         compile_notice();
+        ImGui::PopFont();
+    }
     if (hint)
         nv2a_vk_menu_hint_draw();
     if (capture)

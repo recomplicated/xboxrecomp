@@ -714,6 +714,27 @@ static int panel_mode(void)
             || nv2a_vk_menu_hint() || nv2a_vk_capture_hint() ? MENU : 0);
 }
 
+/* How many rows a finger can hit (48 dp) the window is high; 0 on a desktop. */
+static float finger_rows(void)
+{
+#if defined(__ANDROID__)
+    float n = (float)p.window_size.height * 160.0f / (48.0f * (float)xbox_AndroidWindowDensity());
+
+    return n < 10.0f ? 10.0f : n > 18.0f ? 18.0f : n;
+#elif defined(_WIN32)
+    static int gaming = -1;             /* SteamOS's gaming mode: a handheld, or a TV */
+
+    if (gaming < 0) {
+        const char *desktop = getenv("XDG_CURRENT_DESKTOP");
+
+        gaming = getenv("GAMESCOPE_WAYLAND_DISPLAY") || (desktop && !strcmp(desktop, "gamescope"));
+    }
+    return gaming ? 13.0f : 0.0f;
+#else
+    return 0.0f;
+#endif
+}
+
 /* In a pass. */
 static void panel_draw(VkCommandBuffer cmd)
 {
@@ -731,6 +752,7 @@ static void panel_draw(VkCommandBuffer cmd)
 #else
     panel.scale = 1.0f;
 #endif
+    panel.rows = finger_rows();
     nv2a_vk_panel_draw(&panel, cmd, p.size.width, p.size.height);
 }
 

@@ -40,6 +40,8 @@ typedef struct {
     VkFormat format;
     uint32_t in_flight;                 /* draws the GPU is not past, at most */
     float scale;                        /* the screen's scaling, 1 for 100% */
+    float rows;                         /* a handheld or a tablet: how many rows a finger can
+                                         * hit the screen is high; 0: a desktop */
 } Nv2aVkPanel;
 
 /* Records it into a rendering of this size in pixels, and the menu. */

@@ -26,9 +26,11 @@ void nv2a_vk_menu_by_pad(void);
 /* A window message; nonzero, it is the menu's. */
 int  nv2a_vk_menu_message(unsigned message, uintptr_t w, intptr_t l);
 /* While it is open, on the panel's thread (nv2a_vk_panel.h), in its context:
- * before Dear ImGui's new frame, and in it. */
-void nv2a_vk_menu_input(void);
+ * before Dear ImGui's new frame (`rows`: Nv2aVkPanel's), and in it. */
+void nv2a_vk_menu_input(float rows);
 void nv2a_vk_menu_draw(void);
+/* How many pixels the settings take at the left, once drawn; 0: they are shut. */
+float nv2a_vk_menu_side(void);
 /* How it is opened, at the bottom: for a while after the first press on a pad or
  * the keyboard, until it was opened that way once (kept with the settings), and
  * while Back is being held for it. And, for a button pressed on a pad without the

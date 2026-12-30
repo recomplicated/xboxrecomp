@@ -860,14 +860,19 @@ for one run.
   window's thread hands it the messages (`xbox_FramebufferWindowOnInput()`); the
   title sees no key, mouse or pad while the settings are open, and no mouse with the
   developer options, which take nothing else (`xbox_InputSetOverlay()`): the game
-  can be played beside it. The pads are polled for the settings (`xbox_InputMenuPad()`): D-pad or left stick to move, A to
-  choose, the bumpers for the tabs, B to go back: out of a list, then the Basic
-  tab's changes, then the menu. The Basic tab is one
-  column of rows of its own (`setting()`), for a pad: left and right change the
-  row's value, what it is for is below them all, and nothing changes before Apply.
-  Cancel, or closing the menu, drops it. Its last row, Quit game, asks, then closes
-  the window (`nv2a_vk_present_close()`).
-  What a setting does is its tooltip on the other tabs; a `*` is an environment variable that is set.
+  can be played beside it.
+- **The settings are a sheet down the left side** (`sheet()`), the same on every platform and
+  for every input, so that the game stays in view: the tabs, one column of rows (`setting()`),
+  what the chosen row is for, buttons for the defaults, the developer options and Quit
+  game, and what a pad or the keyboard does. Those hints are for what was used last,
+  a pad or the keyboard; a finger has none, unless there is a pad, whose they are then
+  (`hints_for()`; on Android `xbox_AndroidPadThere()`). The pads are polled (`xbox_InputMenuPad()`): D-pad or left
+  stick to move and to change a value, A for the next one or to press a button, the bumpers (Q, E)
+  for the tabs, B to go back. The defaults and Quit game ask first (`question()`). A finger that moves scrolls the rows and presses none. A `*` is an environment
+  variable that is set.
+- **A change is made at once.** Internal resolution, antialiasing and vsync, which the picture
+  stops for, wait half a second after the last press, or until another row, another tab
+  or the menu's end (`settle()`).
 - **How it is opened** is said at the bottom of the picture for six seconds
   (`nv2a_vk_menu_hint()`): for a pad at the first button pressed on one, for the
   keyboard at the first key, once a run each, until the menu was opened that way
@@ -876,8 +881,12 @@ for one run.
   A button pressed on a pad without the focus, which nobody gets
   (`src/input/input_focus.h`), is answered there too.
 - **Text** is 14 pixels high whatever the window's size, and more only on displays
-  higher than 1440: the menu and the panel cover a part of the picture. On Android it
-  is a fiftieth of the screen's height.
+  higher than 1440: the menu and the panel cover a part of the picture. The settings' is a
+  quarter larger. On a handheld (Android, and under gamescope, SteamOS's gaming mode) a row of
+  the settings is as high as a finger needs, 48 dp, of which the screen holds 10 to 18
+  (`finger_rows()`; 13 under gamescope, which does not say how large its screen is), and the
+  panel's text is a share of the screen's height. Beside the settings it is no wider
+  than what they leave.
 - **On Android** the system's Back, as Esc, opens and closes the settings
   (`host_window_android.c`), a touch is the mouse with its left button, and with frame
   capture on and no menu a touch is F8. The menus have the same tabs and rows; Fullscreen's is

@@ -7030,6 +7030,8 @@ static void press(unsigned key)
 
 #define PAD_A    0x001u
 #define PAD_B    0x002u
+#define PAD_Y    0x008u
+#define PAD_START (XBOX_GAMEPAD_START << 8)
 #define PAD_LB   0x010u
 #define PAD_RB   0x020u
 #define PAD_LEFT  (XBOX_GAMEPAD_DPAD_LEFT << 8)
@@ -7054,33 +7056,37 @@ static void click(int x, int y)
     menu_pictures();
 }
 
-/* The Basic tab's rows are 31 apart from y 122, in three groups with a gap of 15
- * before each but the first: fullscreen, widescreen, vsync; internal resolution
- * (R_SCALE), antialiasing, edge smoothing (no cut-out edges here);
- * anisotropic filtering. Then a line and three below them. Advanced's (ADV()) are
- * aspect, overscan crop, scaling to the window, upscaled textures, edge bleeding, a gap, the performance panel, then
- * Defaults and the developer options. */
-#define ROWS    7
-#define ROW(n)  (122 + 31 * (n))
+/* The settings, a sheet to x 486 of 800: a line of tabs, then rows 30 apart from y 54 in
+ * three groups with a gap of 15 before each but the first: fullscreen, widescreen,
+ * vsync; internal resolution (R_SCALE), antialiasing, edge smoothing (no cut-out edges
+ * here); anisotropic filtering. Advanced's (ADV()) are aspect, overscan crop, scaling to
+ * the window, upscaled textures, edge bleeding, a gap, the performance panel. Each value is between two arrows (LEFT_AT, RIGHT_AT).
+ * Below them what a row is for, then the buttons: defaults, on Advanced the developer
+ * options, and Quit game. */
+#define ROW(n)  (54 + 30 * (n))
 #define AT(n)   (ROW(n) + 15 * (((n) >= 3) + ((n) >= 6)))
 #define ADV(n)  (ROW(n) + 15 * ((n) >= 5))
+#define ROWS     7
+#define NAME_AT  26
+#define LEFT_AT  243
+#define RIGHT_AT 464
+#define DEFAULTS_AT  85
+#define DEVELOPER_AT 243
+#define BUTTONS_Y    672
 #define R_FULLSCREEN 0
 #define R_VSYNC  2
 #define R_SCALE  3
 #define R_SMOOTH 5
 #define A_ASPECT 0
 #define A_OVERSCAN 1
+#define A_FILTER 2
 #define A_UPSCALE 3
 #define A_PANEL  5
-#define A_DEFAULTS 6
-#define A_DEVELOPER 7
-#define F1_FRAMES 215                   /* the developer options' last tab */
-#define APPLY   (AT(ROWS) + 6)
-#define CANCEL  (AT(ROWS + 1) + 6)
-#define DEFAULTS (AT(ROWS + 2) + 6)
-#define HELP_Y  (AT(ROWS) + 130)      /* a line of the text on what a row is for */
-static void click_apply(void) { click(100, APPLY); }
-/* And its first row, for the pad. */
+#define F1_FRAMES 215                   /* the developer options' last tab, its rows */
+#define F1_ROW(n) (122 + 31 * (n))
+static void click_basic(void) { click(74, 15); }
+static void click_advanced(void) { click(156, 15); }
+/* Basic's first row, for the pad. */
 static void first_row(void)
 {
     press_pad(PAD_RB);
@@ -7184,122 +7190,90 @@ static void test_menu(void)
         CHECK(drawn(0, 100, 800, 400) > 10000);
     }
 
-    /* All of the Basic tab, for the mouse from here on: Apply is below 480, the
-     * text on what a row is for below 600. */
     SetWindowPos((HWND)s_window, NULL, AWAY, AWAY, 800, 720, SWP_NOACTIVATE | SWP_NOZORDER);
     WAIT_FOR(s_seen_h == 720);
     CHECK(s_seen_h == 720);
 
-    /* Basic's first row (fullscreen) by the keyboard: not before it is applied.
-     * A pad is the menu's only with the focus (lost above): it moves nothing on
-     * here. Then the internal resolution at 2, as the rest starts from. */
+    /* Basic's first row (fullscreen) by the keyboard, at once. A pad is the menu's only
+     * with the focus (lost above): it moves nothing on here. */
     CHECK(nv2a_vk_scale_is() == 1 && s_full == 0);
     press(VK_RETURN);
-    CHECK(s_pad_shut > 0);
+    CHECK(s_full == 1 && s_pad_shut > 0);
     press_pad(PAD_A);
     press_pad(PAD_RIGHT);
-    CHECK(nv2a_vk_scale_is() == 1 && s_full == 0);
-    click_apply();
-    CHECK(nv2a_vk_scale_is() == 1 && s_full == 1);
-    nv2a_vk_setting_choose(NV2A_VK_SET_FULLSCREEN, 0);
-    s_full = 0;
-    nv2a_vk_scale(2);
-    menu_pictures();
+    CHECK(s_full == 1);
+    press(VK_LEFT);
+    CHECK(s_full == 0);
 
-    /* With the pad, A too goes to the next; a row's way down past them all is Apply. */
+    /* The internal resolution waits until it is left alone; A goes round, past 5 to 1. */
     s_focused = 1;
+    nv2a_vk_scale(2);
     scale_row();
     press_pad(PAD_A);
     CHECK(nv2a_vk_scale_is() == 2);
-    for (i = R_SCALE; i < ROWS; i++)
-        press_pad(PAD_DOWN);
+    WAIT_FOR(nv2a_vk_scale_is() == 3);
+    CHECK(nv2a_vk_scale_is() == 3);
+    press_pad(PAD_A);
+    press_pad(PAD_A);
     press_pad(PAD_A);
     CHECK(nv2a_vk_scale_is() == 3);
-    scale_row();                                /* and A goes round, past 5 to 1 */
-    press_pad(PAD_A);
-    press_pad(PAD_A);
-    press_pad(PAD_A);
-    click_apply();
+    WAIT_FOR(nv2a_vk_scale_is() == 1);
     CHECK(nv2a_vk_scale_is() == 1);
 
-    /* Left and right on the row, on a pad and on the keyboard, to its ends. */
-    scale_row();
+    /* Left and right on the row, on a pad and on the keyboard, to its ends. Another
+     * row, another tab and shutting the menu do not wait. */
     for (i = 0; i < NV2A_VK_SCALES; i++)
         press_pad(PAD_RIGHT);
-    CHECK(nv2a_vk_scale_is() == 1);
-    click_apply();
+    press_pad(PAD_RB);
     CHECK(nv2a_vk_scale_is() == NV2A_VK_SCALES);
+    press_pad(PAD_LB);
     scale_row();
     for (i = 0; i < NV2A_VK_SCALES; i++)
         press(VK_LEFT);
     press(VK_RIGHT);
-    click_apply();
-    CHECK(nv2a_vk_scale_is() == 2);
-
-    /* Dropped by Cancel, and by closing the menu. */
-    scale_row();
-    press_pad(PAD_RIGHT);
-    click(100, CANCEL);
-    click_apply();
-    CHECK(nv2a_vk_scale_is() == 2);
-    scale_row();
-    press_pad(PAD_RIGHT);
-    CHECK(s_on_key(VK_ESCAPE) && s_on_key(VK_ESCAPE) && s_input_overlay == 1);
+    CHECK(s_on_key(VK_ESCAPE) && nv2a_vk_scale_is() == 2);
+    CHECK(s_on_key(VK_ESCAPE) && s_input_overlay == 1);
     menu_pictures();
-    click_apply();
-    CHECK(nv2a_vk_scale_is() == 2);
 
-    /* The bumpers: the next tab, on its first row (two below it is how the
-     * picture is scaled, changed at once); back; and round the end and back. */
+    /* The bumpers and Q and E: the next tab, on its first row; back; round the ends. */
     CHECK(nv2a_vk_present_filter_is() == 0);
     press_pad(PAD_RB);
-    press_pad(PAD_DOWN);
-    press_pad(PAD_DOWN);
+    for (i = 0; i < A_FILTER; i++)
+        press_pad(PAD_DOWN);
     press_pad(PAD_A);
     CHECK(nv2a_vk_present_filter_is() == 1 && nv2a_vk_scale_is() == 2);
     nv2a_vk_present_filter(0);
-    press_pad(PAD_LB);
-    press_pad(PAD_LB);
-    press_pad(PAD_RB);
-    for (i = 0; i < R_SCALE; i++)
-        press_pad(PAD_DOWN);
-    press_pad(PAD_RIGHT);
-    click_apply();
-    CHECK(nv2a_vk_scale_is() == 3 && nv2a_vk_present_filter_is() == 0);
-    nv2a_vk_scale(2);
-    menu_pictures();
+    press('Q');
+    press('Q');
+    press('E');
+    press(VK_RETURN);
+    CHECK(s_full == 1);
+    press(VK_LEFT);
+    CHECK(s_full == 0 && nv2a_vk_aspect_is() == NV2A_VK_ASPECT_AUTO);
 
-    /* Defaults, once applied. */
-    click(100, DEFAULTS);
-    CHECK(nv2a_vk_scale_is() == 2);
-    click_apply();
+    /* The buttons are below the rows. Defaults, at the left, asks, on Go back. */
+    for (i = 0; i < ROWS; i++)
+        press_pad(PAD_DOWN);
+    press_pad(PAD_LEFT);
+    press_pad(PAD_LEFT);
+    press_pad(PAD_A);
+    press_pad(PAD_A);
+    CHECK(nv2a_vk_scale_is() == 2 && nv2a_vk_menu_open());
+    press_pad(PAD_A);
+    press_pad(PAD_RIGHT);
+    press_pad(PAD_A);
     CHECK(nv2a_vk_scale_is() == 3 && nv2a_vk_anisotropy_is() == 16
-          && nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_FXAA);
+          && nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_FXAA && s_closed == 0);
     nv2a_vk_scale(2);
     nv2a_vk_anisotropy(1);
     nv2a_vk_present_smooth(NV2A_VK_SMOOTH_OFF);
     menu_pictures();
 
-    /* B: the menu; with a change on Basic, that first. */
-    press_pad(PAD_RB);
-    press_pad(PAD_B);
-    CHECK(!nv2a_vk_menu_open() && s_input_overlay == 0);
-    CHECK(s_on_key(VK_ESCAPE));
-    menu_pictures();
-    press_pad(PAD_LB);
+    /* Quit game, at the right, the same way; B is no too, and then shuts the menu.
+     * Start does nothing. */
+    press_pad(PAD_START);
     press_pad(PAD_RIGHT);
-    press_pad(PAD_B);
-    CHECK(nv2a_vk_menu_open());
-    click_apply();
-    CHECK(nv2a_vk_scale_is() == 2);
-    press_pad(PAD_B);
-    CHECK(!nv2a_vk_menu_open() && s_on_key(VK_ESCAPE));
-    menu_pictures();
-
-    /* Quit game, the last row: asks, on the answer that does not; B is that too. */
-    first_row();
-    for (i = 0; i < ROWS + 3; i++)              /* past Apply, Cancel and Defaults */
-        press_pad(PAD_DOWN);
+    press_pad(PAD_RIGHT);
     press_pad(PAD_A);
     press_pad(PAD_A);
     CHECK(s_closed == 0 && nv2a_vk_menu_open());
@@ -7307,61 +7281,71 @@ static void test_menu(void)
     press_pad(PAD_B);
     CHECK(s_closed == 0 && nv2a_vk_menu_open());
     press_pad(PAD_A);
-    press_pad(PAD_DOWN);
+    press_pad(PAD_RIGHT);
     press_pad(PAD_A);
     WAIT_FOR(s_closed == 1);
     CHECK(s_closed == 1);
-    first_row();
     press_pad(PAD_B);
-    CHECK(!nv2a_vk_menu_open() && s_on_key(VK_ESCAPE));
+    CHECK(!nv2a_vk_menu_open() && s_input_overlay == 0 && s_on_key(VK_ESCAPE));
     menu_pictures();
 
-    /* With the mouse, fullscreen's name, the edge smoothing's left arrow (it is at
-     * its first value) and its right one, then on the Advanced tab the aspect's
-     * and the performance panel's, changed at once; its Defaults by the pad. */
+    /* The mouse: a row's name changes nothing, its arrows do; the tabs; the cross. */
+    click(NAME_AT, AT(R_FULLSCREEN));
     CHECK(s_full == 0);
-    click(60, AT(R_FULLSCREEN));
-    CHECK(s_full == 0);
-    click_apply();
+    click(RIGHT_AT, AT(R_FULLSCREEN));
     CHECK(s_full == 1);
-    click(250, AT(R_SMOOTH));
-    click_apply();
+    click(LEFT_AT, AT(R_SMOOTH));
     CHECK(nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_OFF);
-    click(570, AT(R_SMOOTH));
-    click_apply();
+    click(RIGHT_AT, AT(R_SMOOTH));
     CHECK(nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_FXAA);
     nv2a_vk_present_smooth(NV2A_VK_SMOOTH_OFF);
-    click(108, 91);
-    click(570, ADV(A_ASPECT));
+    click_advanced();
+    click(RIGHT_AT, ADV(A_ASPECT));
     CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_4_3 && nv2a_vk_scale_is() == 2);
     CHECK(!nv2a_vk_texture_upscale_is());               /* off unless chosen */
-    click(570, ADV(A_UPSCALE));
+    click(RIGHT_AT, ADV(A_UPSCALE));
     CHECK(!nv2a_vk_texture_upscale_is());               /* and gray: there are no files */
     nv2a_vk_texture_upscale(1);
-    click(570, ADV(A_PANEL));
+    CHECK(drawn(500, 0, 800, 55) == 0);
+    click(RIGHT_AT, ADV(A_PANEL));
     CHECK(nv2a_vk_panel_mode() == NV2A_VK_PANEL_LINE);
-    click(570, ADV(A_OVERSCAN));
-    click(570, ADV(A_OVERSCAN));
+    WAIT_FOR(drawn(500, 0, 800, 55) > 1000);            /* beside the settings */
+    CHECK(drawn(500, 0, 800, 55) > 1000);
+    click(RIGHT_AT, ADV(A_OVERSCAN));
+    click(RIGHT_AT, ADV(A_OVERSCAN));
     CHECK(nv2a_vk_present_overscan_is() == 2);          /* per mille: 0.2% */
-    press_pad(PAD_LB);
-    press_pad(PAD_RB);
-    for (i = 0; i < A_DEFAULTS; i++)
-        press_pad(PAD_DOWN);
-    press_pad(PAD_A);
+    click(DEFAULTS_AT, BUTTONS_Y);
+    press(VK_RIGHT);
+    press(VK_RETURN);
     CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_AUTO
           && nv2a_vk_panel_mode() == NV2A_VK_PANEL_OFF && nv2a_vk_present_overscan_is() == 0
           && !nv2a_vk_texture_upscale_is());
-    click(48, 91);
+    click_basic();
+
+    /* Held and moved it scrolls, and is no press on the row. */
+    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(RIGHT_AT, AT(R_SMOOTH)));
+    s_on_input(WM_LBUTTONDOWN, 0, MAKELPARAM(RIGHT_AT, AT(R_SMOOTH)));
+    menu_pictures();
+    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(RIGHT_AT, AT(R_SMOOTH) + 40));
+    menu_pictures();
+    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(RIGHT_AT, AT(R_SMOOTH)));
+    menu_pictures();
+    s_on_input(WM_LBUTTONUP, 0, MAKELPARAM(RIGHT_AT, AT(R_SMOOTH)));
+    menu_pictures();
+    CHECK(nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_OFF);
 
     /* What a row is for, below them all while the mouse is on it: vsync's. */
-    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(790, 800));
+    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(700, 600));
     menu_pictures();
-    WAIT_FOR(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) == 0);
-    CHECK(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) == 0);
-    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(50, AT(R_VSYNC)));
+    n = unlike(6, 520, 476, 645, 476, 500);
+    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(NAME_AT, AT(R_VSYNC)));
     menu_pictures();
-    WAIT_FOR(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) > 100);
-    CHECK(unlike(300, HELP_Y, 430, HELP_Y + 16, 500, HELP_Y + 8) > 100);
+    WAIT_FOR(unlike(6, 520, 476, 645, 476, 500) > n + 200);
+    CHECK(unlike(6, 520, 476, 645, 476, 500) > n + 200);
+
+    click(467, 15);
+    CHECK(!nv2a_vk_menu_open() && s_on_key(VK_ESCAPE));
+    menu_pictures();
 
     /* F1: the other menu, the developer options, in place of this one; F1 or Esc
      * shut it, and Esc opens the settings again. It has the mouse only. */
@@ -7372,23 +7356,20 @@ static void test_menu(void)
     /* Its Frames tab: the frame rate override and frame capture, changed at once. */
     CHECK(nv2a_pb_flip_interval() == 0 && !nv2a_capture_on());
     click(F1_FRAMES, 91);
-    click(570, ROW(0));
+    click(570, F1_ROW(0));
     CHECK(nv2a_pb_flip_interval() == 1);
-    click(250, ROW(0));
+    click(250, F1_ROW(0));
     CHECK(nv2a_pb_flip_interval() == 0);
-    click(570, ROW(1) + 15);
+    click(570, F1_ROW(1) + 15);
     CHECK(nv2a_capture_on());
-    click(250, ROW(1) + 15);
+    click(250, F1_ROW(1) + 15);
     CHECK(!nv2a_capture_on() && !nv2a_late_recording());
     CHECK(s_on_key(VK_F1) && !nv2a_vk_menu_open() && s_input_overlay == 0);
-    /* From the settings too, by the Advanced tab's last row. */
+    /* From the settings too, by the Advanced tab's button. */
     CHECK(s_on_key(VK_ESCAPE));
     menu_pictures();
-    first_row();
-    press_pad(PAD_RB);
-    for (i = 0; i < A_DEVELOPER; i++)
-        press_pad(PAD_DOWN);
-    press_pad(PAD_A);
+    click_advanced();
+    click(DEVELOPER_AT, BUTTONS_Y);
     CHECK(nv2a_vk_menu_open() == NV2A_VK_MENU_DEBUG && s_input_overlay == 2);
     CHECK(s_on_key(VK_ESCAPE) && !nv2a_vk_menu_open());
     CHECK(s_on_key(VK_F1) && s_on_key(VK_ESCAPE) && !nv2a_vk_menu_open());

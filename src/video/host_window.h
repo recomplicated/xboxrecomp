@@ -76,6 +76,11 @@ int xbox_AndroidWindowIs(struct ANativeWindow *w);
  * thread (0: there is no window); and the app is closed. */
 int  xbox_AndroidWindowPress(unsigned key);
 void xbox_AndroidWindowClose(void);
+/* The screen's, in dots per inch as Android rounds it. */
+int  xbox_AndroidWindowDensity(void);
+/* Whether the device had a pad, built in or not, when Back was last pressed: the
+ * input side knows one only from its first button. */
+int  xbox_AndroidPadThere(void);
 #elif !defined(_WIN32)
 /* POSIX hosts: the framebuffer window needs the process main thread (AppKit
  * on macOS), so a title that wants it calls this from main() with its boot

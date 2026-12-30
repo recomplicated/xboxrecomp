@@ -22,11 +22,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 
 #include "../input/input_focus.h"
 #include "../input/keyboard.h"
 #include "../input/pad_hold.h"
 #include "../input/xinput_xbox.h"
+#if defined(__ANDROID__)
+extern "C" {
+#include "../video/host_window.h"
+}
+#endif
 
 // The menus are the same everywhere; what opens one and what captures a frame are not.
 #if defined(__ANDROID__)
@@ -40,12 +46,16 @@
 namespace {
 
 struct Event { unsigned message; WPARAM w; int x, y; };
+enum { WITH_KEYS, WITH_PAD, WITH_TOUCH };
 
 std::atomic<int> s_open;        // NV2A_VK_MENU_*; 0: shut
 std::atomic<bool> s_key_used;   // a key was pressed in the window
 std::atomic<bool> s_by_pad;     // the next nv2a_vk_menu_show() is a pad's
 std::atomic<bool> s_pad_new;    // the pads are the menu's from now on
-std::atomic<bool> s_draft_drop; // opened: nothing is changed yet
+std::atomic<bool> s_afresh;     // opened: no question is
+std::atomic<int> s_with;        // WITH_*: used last, for the hints
+float s_rows;                   // Nv2aVkPanel's
+float s_side;                   // how wide the settings are, as drawn last
 SRWLOCK s_lock = SRWLOCK_INIT;
 Event s_events[256];
 unsigned s_count;
@@ -64,13 +74,13 @@ ImGuiKey key(WPARAM vk)
     case VK_NEXT:   return ImGuiKey_PageDown;
     case VK_HOME:   return ImGuiKey_Home;
     case VK_END:    return ImGuiKey_End;
-    case VK_BACK:   return ImGuiKey_Backspace;      // typing a mod's value
-    case VK_DELETE: return ImGuiKey_Delete;
+    case 'Q':       return ImGuiKey_Q;              // the settings' own (sheet())
+    case 'E':       return ImGuiKey_E;
     default:        return ImGuiKey_None;
     }
 }
 
-int button(unsigned message)
+int mouse_button(unsigned message)
 {
     return message == WM_LBUTTONDOWN || message == WM_LBUTTONUP ? 0
          : message == WM_RBUTTONDOWN || message == WM_RBUTTONUP ? 1 : 2;
@@ -88,40 +98,46 @@ const char *named(int which, const char *forced, char (&t)[64])
     return t;
 }
 
-// The Basic tab's settings change only with its Apply button: until then what is
-// chosen is a draft. The other tabs' change at once.
-const int (&kDrafted)[NV2A_VK_BASIC_ROWS] = nv2a_vk_basic_rows;
-struct Draft {
-    bool set, to_default;       // to_default: and out of the file
-    int value;
-} s_draft[NV2A_VK_SETTINGS];
+// A change is made at once. One the picture stops for waits until the row is left alone
+// for a moment, so that going past values does not make each of them.
+const ULONGLONG kSettleMs = 500;
+std::atomic<int> s_waiting{ -1 };       // the setting << 16 | its value; -1: none
+ULONGLONG s_waiting_since;
 
-int shown(int which)
+bool slow(int which)
 {
-    return s_draft[which].set ? s_draft[which].value : nv2a_vk_setting_is(which);
+    return which == NV2A_VK_SET_SCALE || which == NV2A_VK_SET_AA
+        || which == NV2A_VK_SET_ALPHA_TEST_AA || which == NV2A_VK_SET_VSYNC;
 }
 
-bool changed(int which) { return shown(which) != nv2a_vk_setting_is(which); }
-
-void draft(int which, int value)
+bool waits(int which)
 {
-    s_draft[which] = { value != nv2a_vk_setting_is(which), false, value };
+    int w = s_waiting;
+
+    return w >= 0 && w >> 16 == which;
 }
 
-void drafts_drop(void)
+int shown(int which) { return waits(which) ? s_waiting & 0xFFFF : nv2a_vk_setting_is(which); }
+
+// Any thread: closing the menu does it too.
+void settle(void)
 {
-    for (Draft &d : s_draft)
-        d = {};
+    int w = s_waiting.exchange(-1);
+
+    if (w >= 0)
+        nv2a_vk_setting_choose(w >> 16, w & 0xFFFF);
 }
 
-void drafts_apply(void)
+void change(int which, int value)
 {
-    for (int which : kDrafted)
-        if (s_draft[which].set && s_draft[which].to_default)
-            nv2a_vk_setting_default(which);
-        else if (s_draft[which].set)
-            nv2a_vk_setting_choose(which, s_draft[which].value);
-    drafts_drop();
+    if (!waits(which))
+        settle();
+    if (!slow(which)) {
+        nv2a_vk_setting_choose(which, value);
+        return;
+    }
+    s_waiting = value == nv2a_vk_setting_is(which) ? -1 : which << 16 | value;
+    s_waiting_since = GetTickCount64();
 }
 
 // The next value offered that way; at the end the same, or round to the first.
@@ -135,7 +151,7 @@ int next(int which, int value, int by, bool round)
     return round ? next(which, -1, 1, false) : value;
 }
 
-// What the row under the mouse, or the selected one, is for: drawn below them all.
+// What the row under the mouse, or the selected one, is for: drawn below the rows.
 struct Help {
     const char *text, *forced;
 } s_help;
@@ -148,9 +164,9 @@ void help_is(const char *text, const char *forced)
         s_help = { text, forced };
 }
 
-const ImVec4 kChanged(1.0f, 0.8f, 0.3f, 1.0f);      // until it is applied
+const ImVec4 kChanged(1.0f, 0.8f, 0.3f, 1.0f);      // until it is made
 
-// A row of the Basic tab, as wide as the window, so that up and down on a pad go
+// A row, as wide as the window, so that up and down on a pad go
 // through them in order. Returns whether it was chosen.
 bool row(const char *name, bool marked, ImVec2 *at)
 {
@@ -166,11 +182,11 @@ bool row(const char *name, bool marked, ImVec2 *at)
 }
 
 // A row with a value between two arrows. Left and right, or a click on that side of
-// the value, give -1 or 1; A, Enter or a click on its name 1, and *round.
+// the value, give -1 or 1; A or Enter 1, and *round. A click on its name gives nothing.
 int stepper(const char *name, bool marked, float left, const char *value, bool lower,
             bool higher, bool *round, bool repeat = false)
 {
-    float wide = ImGui::GetContentRegionAvail().x, arrow = ImGui::GetFontSize();
+    float wide = ImGui::GetContentRegionAvail().x - ImGui::GetStyle().FramePadding.x, arrow = ImGui::GetFontSize();
     int by = 0;
     ImVec2 at;
 
@@ -187,8 +203,8 @@ int stepper(const char *name, bool marked, float left, const char *value, bool l
         }
     }
     float middle = at.x + (left + wide) * 0.5f, mouse = ImGui::GetMousePos().x;
-    *round = chosen && !(ImGui::IsMouseReleased(0) && mouse >= at.x + left);
-    if (chosen)
+    *round = chosen && !ImGui::IsMouseReleased(0);
+    if (*round || (chosen && mouse >= at.x + left))
         by = *round || mouse >= middle ? 1 : -1;
 
     ImDrawList *draw = ImGui::GetWindowDrawList();
@@ -231,9 +247,7 @@ void setting_unsupported(int which, float left)
     ImGui::PopID();
 }
 
-// A setting's row. On Basic (drafted) a change waits for Apply, elsewhere it is made
-// at once.
-void setting(int which, float left, bool drafted = true)
+void setting(int which, float left)
 {
     const char *forced = nv2a_vk_setting_forced(which);
     int is = shown(which), by;
@@ -241,23 +255,21 @@ void setting(int which, float left, bool drafted = true)
     char t[64];
 
     ImGui::PushID(which);
-    by = stepper(named(which, forced, t), changed(which), left, label(which, is),
+    by = stepper(named(which, forced, t), waits(which), left, label(which, is),
                  next(which, is, -1, false) != is, next(which, is, 1, false) != is, &round,
                  which == NV2A_VK_SET_OVERSCAN);        // 51 steps: held, it goes on
-    if (by && drafted)
-        draft(which, next(which, is, by, round));
-    else if (by)
-        nv2a_vk_setting_choose(which, next(which, is, by, round));
+    if (by)
+        change(which, next(which, is, by, round));
     help_is(tip(which), forced);
     ImGui::PopID();
 }
 
-bool action(const char *name, const char *help, bool marked = false)
+bool action(const char *name, const char *help)
 {
     ImVec2 at;
 
     ImGui::PushID(name);
-    bool chosen = row(name, marked, &at);
+    bool chosen = row(name, false, &at);
     help_is(help, nullptr);
     ImGui::PopID();
     return chosen;
@@ -265,8 +277,7 @@ bool action(const char *name, const char *help, bool marked = false)
 
 bool alpha_test_aa_used(void)
 {
-    return s_draft[NV2A_VK_SET_AA].set ? s_draft[NV2A_VK_SET_AA].value != 0
-                                       : nv2a_vk_samples_is() > 1;
+    return waits(NV2A_VK_SET_AA) ? shown(NV2A_VK_SET_AA) != 0 : nv2a_vk_samples_is() > 1;
 }
 
 void status(void)
@@ -344,27 +355,63 @@ void capture_status(void)
 }
 
 
-// Over the middle, on the answer that changes nothing. B shuts it too.
-void quit_question(void)
+const ImU32 kGray = IM_COL32(0x3a, 0x3f, 0x45, 255), kRed = IM_COL32(0xb3, 0x2d, 0x2d, 255);
+
+// A button, as high as a row.
+bool button(const char *name, float wide, ImU32 color)
+{
+    ImVec4 is = ImGui::ColorConvertU32ToFloat4(color), lit = is;
+
+    lit.x += 0.1f, lit.y += 0.1f, lit.z += 0.1f;
+    ImGui::PushStyleColor(ImGuiCol_Button, is);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, lit);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, lit);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, std::round(ImGui::GetFontSize() * 0.25f));
+    bool chosen = ImGui::Button(name, ImVec2(wide, 0.0f));
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(3);
+    return chosen;
+}
+
+// A question over the middle of the screen, the rest darker: what happens, then the way
+// back, which is selected, and at the right what does it. B, or a press outside, is the
+// way back too. Whether it was answered with `yes`.
+bool question(const char *id, const char *title, const char *text, const char *yes, ImU32 color)
 {
     const ImGuiViewport *view = ImGui::GetMainViewport();
-    ImVec2 at;
+    float em = ImGui::GetFontSize(), pad = em, wide = ImMin(em * 24.0f, view->Size.x - 2.0f * em);
+    bool chosen = false;
 
     ImGui::SetNextWindowPos(view->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 18.0f, 0.0f));
-    if (!ImGui::BeginPopup("quit"))
-        return;
-    ImGui::TextWrapped("Quit the game? Anything it has not saved is lost.");
-    ImGui::Separator();
-    ImGui::PushID("no");
-    row("Back to the menu", false, &at);
-    ImGui::SetItemDefaultFocus();
-    ImGui::PopID();
-    ImGui::PushID("yes");
-    if (row("Quit game", false, &at))
-        nv2a_vk_present_close();
-    ImGui::PopID();
-    ImGui::EndPopup();
+    ImGui::SetNextWindowSize(ImVec2(wide, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad, pad));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, std::round(em * 0.4f));
+    if (ImGui::BeginPopup(id)) {
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        const ImRect in = ImGui::GetCurrentWindow()->Rect();
+
+        dl->PushClipRectFullScreen();
+        dl->AddRectFilled(ImVec2(0.0f, 0.0f), view->Size, IM_COL32(0, 0, 0, 140));
+        dl->AddRectFilled(in.Min, in.Max, IM_COL32(0x22, 0x25, 0x29, 255), std::round(em * 0.4f));
+        dl->PopClipRect();
+        ImGui::PushFont(nullptr, std::round(em * 1.2f));
+        ImGui::TextUnformatted(title);
+        ImGui::PopFont();
+        ImGui::Dummy(ImVec2(0.0f, std::round(em * 0.4f)));
+        ImGui::TextWrapped("%s", text);
+        ImGui::Dummy(ImVec2(0.0f, em));
+        float half = std::floor((wide - 3.0f * pad) * 0.5f);
+        if (button("Go back", half, kGray))
+            ImGui::CloseCurrentPopup();
+        ImGui::SetItemDefaultFocus();
+        ImGui::SameLine(0.0f, pad);
+        chosen = button(yes, half, color);
+        if (chosen)
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar(2);
+    return chosen;
 }
 
 // Half a row of space, between a tab's groups.
@@ -392,79 +439,40 @@ void help_area(float high)
     ImGui::Dummy(ImVec2(0.0f, high + ImGui::GetTextLineHeightWithSpacing()));
 }
 
-void basic(float left)
+void setting_or_why(int which, float left)
 {
-    float wrap = ImGui::GetContentRegionAvail().x, high = 0.0f;
-    bool any = false;
-    int done, count;
-
-    s_help = {};
-    for (int which : kDrafted) {
-        if (which == NV2A_VK_SET_ALPHA_TEST_AA && !alpha_test_aa_used())
-            continue;
-        if (which != kDrafted[0] && nv2a_vk_basic_group_starts(which))
-            gap();
-        if (const char *why = unsupported(which)) {
-            setting_unsupported(which, left);
-            if (which == kDrafted[0])
-                ImGui::SetItemDefaultFocus();
-            high = ImMax(high, ImGui::CalcTextSize(why, nullptr, false, wrap).y);
-            continue;
-        }
+    if (unsupported(which))
+        setting_unsupported(which, left);
+    else
         setting(which, left);
-        if (which == kDrafted[0])
-            ImGui::SetItemDefaultFocus();       // for the keyboard
-        any = any || changed(which);
-        high = ImMax(high, ImGui::CalcTextSize(tip(which), nullptr, false, wrap).y);
-    }
-    ImGui::Separator();
-    if (action("Apply", "Nothing on this tab changes until then.", any))
-        drafts_apply();
-    if (action("Cancel", "Back to what is in use. Closing the menu does it too."))
-        drafts_drop();
-    if (action("Defaults", "This tab's settings as they are with no settings.ini, once applied; an "
-                           "environment variable still wins. Fullscreen stays."))
-        for (int which : kDrafted)
-            if (which != NV2A_VK_SET_FULLSCREEN)        // it stays as it is
-                s_draft[which] = { true, true, nv2a_vk_setting_default_is(which) };
-    ImGui::Separator();
-    if (action("Quit game", "Closes the game. It asks first."))
-        ImGui::OpenPopup("quit");
-    quit_question();
-    ImGui::Separator();
-    help_area(high);
-    if (nv2a_vk_preparing(&done, &count))
-        ImGui::Text("Compiling shaders, %d of %d: the change follows", done, count);
 }
 
-// Changed at once: the picture's shape, crop and fit, and its textures; then the panel.
+void basic(float left)
+{
+    for (int which : nv2a_vk_basic_rows) {
+        if (which == NV2A_VK_SET_ALPHA_TEST_AA && !alpha_test_aa_used())
+            continue;
+        if (which != nv2a_vk_basic_rows[0] && nv2a_vk_basic_group_starts(which))
+            gap();
+        setting_or_why(which, left);
+        if (which == nv2a_vk_basic_rows[0])
+            ImGui::SetItemDefaultFocus();       // for the keyboard
+    }
+}
+
+const char kDeveloperHelp[] = "The F1 menu, for finding faults: sound, rumble, frame capture. "
+                              "By mouse or touch only; the game goes on.";
+
+// The picture's shape, crop and fit, and its textures; then the panel.
 void advanced(float left)
 {
-    float wrap = ImGui::GetContentRegionAvail().x, high = 0.0f;
-
-    s_help = {};
     for (int which : nv2a_vk_advanced_rows) {
         if (which == NV2A_VK_SET_PANEL)
             gap();
-        if (unsupported(which))
-            setting_unsupported(which, left);
-        else
-            setting(which, left, false);
+        setting_or_why(which, left);
         if (which == nv2a_vk_advanced_rows[0])
             ImGui::SetItemDefaultFocus();       // for the keyboard
-        high = ImMax(high, ImGui::CalcTextSize(tip(which), nullptr, false, wrap).y);
     }
-    ImGui::Separator();
-    if (action("Defaults", "This tab's settings as they are with no settings.ini; an environment "
-                           "variable still wins."))
-        for (int which : nv2a_vk_advanced_rows)
-            nv2a_vk_setting_default(which);
-    ImGui::Separator();
-    if (action("Developer options", "The F1 menu, for finding faults: sound, rumble, frame capture. "
-                                    "By mouse or touch only; the game goes on."))
-        nv2a_vk_menu_show(NV2A_VK_MENU_DEBUG);
-    ImGui::Separator();
-    help_area(high);
 }
 
 void late_switch(float left)
@@ -503,7 +511,7 @@ void frames_tab(float left)
             high = ImMax(high, capture_switch(left, wrap));
         }
         if (which == NV2A_VK_SET_FLIP_INTERVAL || nv2a_capture_on())
-            setting(which, left, false);
+            setting(which, left);
         high = ImMax(high, ImGui::CalcTextSize(tip(which), nullptr, false, wrap).y);
     }
     capture_status();
@@ -513,21 +521,7 @@ void frames_tab(float left)
     help_area(high);
 }
 
-// The Mods tab (nv2a_vk_mods.h): each mod that is on, and its values, typed or
-// stepped with left and right. A value is the game's from when its field is left.
-const int kModsShown = 32, kModValues = 16;
-struct Typed {
-    bool editing;               // changed here, not yet the game's
-    double value;
-} s_typed[kModsShown][kModValues];
-
-void typed_drop(void)
-{
-    for (auto &mod : s_typed)
-        for (Typed &t : mod)
-            t.editing = false;
-}
-
+// The Mods tab (nv2a_vk_mods.h): each mod that is on, and its values.
 const char *number(char (&t)[32], double v, bool whole)
 {
     snprintf(t, sizeof t, whole ? "%.0f" : "%g", v);
@@ -554,71 +548,32 @@ double value_step(const NV2aVkModValue &v)
     return std::pow(10.0, std::floor(std::log10(range / 10.0)));
 }
 
-void mod_value(const NV2aVkMod &m, int i, Typed &t, float left)
+void mod_value(const NV2aVkMod &m, int i, float left)
 {
     static char help[1024];
     const NV2aVkModValue &v = m.values[i];
-    double step = value_step(v);
-    char text[1024];
-    int by = 0;
+    double step = value_step(v), x;
+    char value[32];
+    bool round;
 
-    if (!t.editing)
-        t.value = m.is[i];
     ImGui::PushID(i);
-    ImGui::AlignTextToFramePadding();
-    ImGui::Indent();
-    ImGui::TextUnformatted(v.name);
-    ImGui::Unindent();
-    ImGui::SameLine(left);
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::InputScalar("##value", ImGuiDataType_Double, &t.value, nullptr, nullptr,
-                           v.whole ? "%.0f" : "%g"))
-        t.editing = true;
-    ImGuiID id = ImGui::GetItemID();
-    if (ImGui::IsItemFocused() && !ImGui::IsItemActive()) {
-        const ImGuiKey keys[] = { ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight,
-                                  ImGuiKey_LeftArrow, ImGuiKey_RightArrow };
-        for (int k = 0; k < 4; k++) {
-            ImGui::SetKeyOwner(keys[k], id);        // or they move to another row
-            if (ImGui::IsKeyPressed(keys[k], ImGuiInputFlags_Repeat, id))
-                by = k & 1 ? 1 : -1;
-        }
-    }
-    if (by) {
-        t.value = (std::round(t.value / step) + by) * step;
-        t.editing = true;
-    }
-    value_help(text, sizeof text, v);
-    bool nav = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
-    if (ImGui::IsItemHovered() || (nav && !s_help.text)) {
-        snprintf(help, sizeof help, "%s", text);
-        s_help = { help, nullptr };
-    }
-    if (t.editing && !ImGui::IsItemActive()) {
-        double x = t.value;
-
-        if (!(x >= v.lowest))               // NaN too
-            x = v.lowest;
-        if (x > v.highest)
-            x = v.highest;
-        if (v.whole)
-            x = std::round(x);
-        t.editing = false;
-        if (x != m.is[i] && m.changed)
-            m.changed(m.ctx, i, x);
+    int by = stepper(v.name, false, left, number(value, m.is[i], v.whole), m.is[i] > v.lowest,
+                     m.is[i] < v.highest, &round, true);
+    x = ImClamp((std::round(m.is[i] / step) + by) * step, v.lowest, v.highest);
+    if (by && x != m.is[i] && m.changed)
+        m.changed(m.ctx, i, x);
+    if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) {
+        value_help(help, sizeof help, v);
+        help_is(help, nullptr);
     }
     ImGui::PopID();
 }
 
 void mods_tab(float left)
 {
-    float wrap = ImGui::GetContentRegionAvail().x, high = 0.0f;
-    int count = ImMin(nv2a_vk_mods_count(), kModsShown);
-    char text[1024];
     ImVec2 at;
 
-    s_help = {};
-    for (int k = 0; k < count; k++) {
+    for (int k = 0; k < nv2a_vk_mods_count(); k++) {
         const NV2aVkMod &m = *nv2a_vk_mod(k);
 
         if (k)
@@ -628,124 +583,411 @@ void mods_tab(float left)
         if (!k)
             ImGui::SetItemDefaultFocus();       // for the keyboard
         help_is(m.help, nullptr);
-        if (m.help)
-            high = ImMax(high, ImGui::CalcTextSize(m.help, nullptr, false, wrap).y);
-        for (int i = 0; i < m.count && i < kModValues; i++) {
-            mod_value(m, i, s_typed[k][i], left);
-            value_help(text, sizeof text, m.values[i]);
-            high = ImMax(high, ImGui::CalcTextSize(text, nullptr, false, wrap).y);
-        }
+        for (int i = 0; i < m.count; i++)
+            mod_value(m, i, left);
         ImGui::PopID();
     }
-    ImGui::Separator();
+    gap();
+    ImGui::SetCursorPosX(ImGui::GetStyle().FramePadding.x);
     ImGui::TextDisabled("Mods are turned on and off in the launcher.");
-    help_area(high);
 }
 
-// The tabs, in the order they are drawn: the settings', then the other menu's. The
-// bumpers go round the settings'; Mods is there only when a mod is on.
-enum { TAB_BASIC, TAB_ADVANCED, TAB_MODS, TAB_GLITCHES, TAB_DSP, TAB_RUMBLE,
-       TAB_FRAMES, TABS };
+// The settings: a sheet down the left side, the same on every screen, only larger on
+// a handheld. The tabs, the rows, what the chosen one is for, and three buttons.
+enum { TAB_BASIC, TAB_ADVANCED, TAB_MODS };
+enum { ASK_DEFAULTS = 1, ASK_QUIT };
+const ImU32 kDimInk = IM_COL32(0xa8, 0xae, 0xb4, 255);
 int s_tab;              // the open one
-bool s_back;            // B: shut the menu after this picture
-int s_tab_to = -1;      // a bumper's, until it is open
+bool s_back;            // B or the cross: shut it after this picture
+int s_ask;              // a question to open
 
-void bumpers(void)
+bool asking(void)
 {
-    const int count = nv2a_vk_mods_count() ? TAB_MODS + 1 : TAB_MODS;
-    int by = int(ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false))
-           - int(ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false));
-
-    // In a list, on a slider being moved or with X held they are not for tabs.
-    if (!by || ImGui::IsAnyItemActive() || ImGui::IsKeyDown(ImGuiKey_GamepadFaceLeft)
-        || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
-        return;
-    int at = s_tab_to < 0 ? s_tab : s_tab_to;
-
-    if (at >= count)
-        at = 0;
-    s_tab_to = (at + by + count) % count;
+    return ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
 }
 
-bool tab(const char *name, int which)
+// A button's or a key's sign, "<" and ">" for the arrows. Returns how wide it is.
+float sign(ImVec2 at, float high, const char *name, bool draw)
 {
-    if (!ImGui::BeginTabItem(name, nullptr,
-                             which == s_tab_to ? ImGuiTabItemFlags_SetSelected : 0))
-        return false;
-    s_tab = which;
-    if (which == s_tab_to) {
-        s_tab_to = -1;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    float em = ImGui::GetFontSize(), size = std::round(em * 0.75f), box = std::round(em * 1.15f);
+    bool arrow = *name == '<' || *name == '>';
+    ImVec2 text = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, name);
+    float wide = std::round(ImMax(box, arrow ? 0.0f : text.x + em * 0.6f));
+
+    if (!draw)
+        return wide;
+    at.y = std::round(at.y + (high - box) * 0.5f);
+    dl->AddRect(at, ImVec2(at.x + wide, at.y + box), kDimInk, em * 0.2f, 0, ImMax(1.0f, em / 18.0f));
+    if (arrow)
+        ImGui::RenderArrow(dl, ImVec2(at.x + (wide - size) * 0.5f, at.y + (box - size) * 0.5f),
+                           kDimInk, *name == '<' ? ImGuiDir_Left : ImGuiDir_Right, size / em);
+    else
+        dl->AddText(ImGui::GetFont(), size, ImVec2(std::round(at.x + (wide - text.x) * 0.5f),
+                    std::round(at.y + (box - text.y) * 0.5f)), kDimInk, name);
+    return wide;
+}
+
+// A word to press, for the mouse and a finger only.
+bool word(const char *name, float wide, float high, bool on)
+{
+    ImVec2 at = ImGui::GetCursorScreenPos(), text = ImGui::CalcTextSize(name);
+    bool chosen = ImGui::InvisibleButton(name, ImVec2(wide, high));
+
+    ImGui::GetWindowDrawList()->AddText(
+        ImVec2(std::round(at.x + (wide - text.x) * 0.5f), std::round(at.y + (high - text.y) * 0.5f)),
+        on || ImGui::IsItemHovered() ? ImGui::GetColorU32(ImGuiCol_Text) : kDimInk, name);
+    return chosen;
+}
+
+// What a button does, at the bottom; the mouse can press it.
+bool hint(const char *button, const char *more, const char *does, float high)
+{
+    float em = ImGui::GetFontSize(), wide = 0.0f, space = std::round(em * 0.35f);
+    ImVec2 at = ImGui::GetCursorScreenPos();
+
+    for (const char *b : { button, more })
+        if (b)
+            wide += sign(ImVec2(at.x + wide, at.y), high, b, true) + space;
+    ImGui::Dummy(ImVec2(ImMax(wide, 1.0f), high));
+    ImGui::SameLine(0.0f, 0.0f);
+    bool chosen = word(does, ImGui::CalcTextSize(does).x, high, false);
+    ImGui::SameLine(0.0f, em);
+    return chosen;
+}
+
+// The tab to go to by the bumpers, Q or E, round the ends; -1: none.
+int tab_asked(int tabs)
+{
+    int by = int(ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false))
+           - int(ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false));
+
+    if (!by || ImGui::IsAnyItemActive() || ImGui::IsKeyDown(ImGuiKey_GamepadFaceLeft) || asking())
+        return -1;
+    return (s_tab + by + tabs) % tabs;
+}
+
+// The highest of the texts on what a tab's rows are for, so that the rows stay as they are.
+float help_high(float wrap)
+{
+    float high = 0.0f;
+    bool forced = false;
+    auto text = [&](const char *t) {
+        if (t)
+            high = ImMax(high, ImGui::CalcTextSize(t, nullptr, false, wrap).y);
+    };
+    auto of = [&](int which) {
+        text(unsupported(which) ? unsupported(which) : tip(which));
+        forced = forced || nv2a_vk_setting_forced(which);
+    };
+
+    if (s_tab == TAB_BASIC)
+        for (int which : nv2a_vk_basic_rows)
+            of(which);
+    if (s_tab == TAB_ADVANCED) {
+        for (int which : nv2a_vk_advanced_rows)
+            of(which);
+        text(kDeveloperHelp);
+    }
+    for (int k = 0; s_tab == TAB_MODS && k < nv2a_vk_mods_count(); k++) {
+        const NV2aVkMod &m = *nv2a_vk_mod(k);
+        char t[1024];
+
+        text(m.help);
+        for (int i = 0; i < m.count; i++) {
+            value_help(t, sizeof t, m.values[i]);
+            text(t);
+        }
+    }
+    return high + (forced ? ImGui::GetTextLineHeightWithSpacing() : 0.0f);
+}
+
+// A finger, or the mouse held, moves the rows, and is then no press on one.
+void drag_scrolls(void)
+{
+    static bool on;
+    const ImGuiIO &io = ImGui::GetIO();
+    ImGuiWindow *w = ImGui::GetCurrentWindow();
+
+    if (!ImGui::IsMouseDown(0)) {
+        on = false;
+        return;
+    }
+    if (!on && w->InnerRect.Contains(io.MouseClickedPos[0]) && !asking()
+        && std::fabs(io.MousePos.y - io.MouseClickedPos[0].y) > ImGui::GetFontSize() * 0.6f) {
+        on = true;
+        ImGui::ClearActiveID();
+    }
+    if (on)
+        ImGui::SetScrollY(w->Scroll.y - io.MouseDelta.y);
+}
+
+void questions(void)
+{
+    const bool basic = s_tab == TAB_BASIC;
+
+    if (s_ask)
+        ImGui::OpenPopup(s_ask == ASK_QUIT ? "quit" : "defaults");
+    s_ask = 0;
+    if (question("quit", "Quit game?", "Anything the game has not saved is lost.", "Quit game", kRed))
+        nv2a_vk_present_close();
+    if (!question("defaults", basic ? "Reset the Basic tab?" : "Reset the Advanced tab?",
+                  basic ? "Its settings go back to the defaults. Fullscreen stays as it is."
+                        : "Its settings go back to the defaults.", "Reset", kRed))
+        return;
+    s_waiting = -1;
+    if (basic) {
+        for (int which : nv2a_vk_basic_rows)
+            if (which != NV2A_VK_SET_FULLSCREEN)
+                nv2a_vk_setting_default(which);
+    } else {
+        for (int which : nv2a_vk_advanced_rows)
+            nv2a_vk_setting_default(which);
+    }
+}
+
+// Whose buttons the hints show: a finger has none, but beside a pad they are the pad's.
+int hints_for(void)
+{
+    bool pad = (ImGui::GetIO().BackendFlags & ImGuiBackendFlags_HasGamepad) != 0;
+
+#if defined(__ANDROID__)
+    pad = pad || xbox_AndroidPadThere();
+#endif
+    return s_with == WITH_TOUCH && pad ? WITH_PAD : s_with.load();
+}
+
+void tabs_line(int tabs, float high, float pad, int *go)
+{
+    static const char *const kTabs[] = { "Basic", "Advanced", "Mods" };
+    static const char *const kSigns[][2] = { { "Q", "E" }, { "LB", "RB" }, { "LB", "RB" } };
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    float em = ImGui::GetFontSize(), wide = sign(ImVec2(), high, "LB", false);
+    const int with = hints_for();
+    ImVec2 end = ImGui::GetCursorScreenPos();
+
+    for (int i = -1; i <= tabs; i++) {          // as wide without the signs
+        if (i < 0 || i == tabs) {
+            ImVec2 at = ImGui::GetCursorScreenPos();
+            if (with != WITH_TOUCH)
+                sign(ImVec2(at.x + pad, at.y), high, kSigns[with][i < 0 ? 0 : 1], true);
+            ImGui::Dummy(ImVec2(pad + wide, high));
+        } else {
+            ImVec2 at = ImGui::GetCursorScreenPos();
+            float w = std::round(ImGui::CalcTextSize(kTabs[i]).x + em * 1.4f);
+            bool on = i == (*go < 0 ? s_tab : *go);
+            if (word(kTabs[i], w, high, on))
+                *go = i;
+            if (on)
+                dl->AddRectFilled(ImVec2(at.x + em * 0.4f, at.y + high - std::round(em * 0.16f)),
+                                  ImVec2(at.x + w - em * 0.4f, at.y + high),
+                                  ImGui::GetColorU32(ImGuiCol_NavCursor));
+        }
+        ImGui::SameLine(0.0f, 0.0f);
+    }
+    ImGui::SetCursorScreenPos(ImVec2(end.x + s_side - high * 1.2f, end.y));
+    ImVec2 at = ImGui::GetCursorScreenPos();
+    if (ImGui::InvisibleButton("close", ImVec2(high * 1.2f, high)))
+        s_back = true;
+    ImU32 ink = ImGui::IsItemHovered() ? ImGui::GetColorU32(ImGuiCol_Text) : kDimInk;
+    float half = std::round(em * 0.32f), line = ImMax(1.0f, em / 12.0f);
+    at = ImVec2(std::round(at.x + high * 0.6f), std::round(at.y + high * 0.5f));
+    dl->AddLine(ImVec2(at.x - half, at.y - half), ImVec2(at.x + half, at.y + half), ink, line);
+    dl->AddLine(ImVec2(at.x - half, at.y + half), ImVec2(at.x + half, at.y - half), ink, line);
+    dl->AddLine(ImVec2(end.x, end.y + high), ImVec2(end.x + s_side, end.y + high),
+                ImGui::GetColorU32(ImGuiCol_Separator));
+}
+
+void help_lines(void)
+{
+    int done, count;
+
+    ImGui::PushTextWrapPos(0.0f);
+    if (nv2a_vk_preparing(&done, &count))
+        ImGui::TextColored(kChanged, "Compiling shaders, %d of %d: the change follows.", done, count);
+    else if (s_help.text)
+        ImGui::TextUnformatted(s_help.text);
+    if (s_help.text && s_help.forced)
+        ImGui::TextDisabled("* %s is set, and wins at the next start.", s_help.forced);
+    ImGui::PopTextWrapPos();
+}
+
+// The defaults and Quit game are in the same place on every tab.
+void buttons(float y, float pad)
+{
+    float wide = std::floor((s_side - 4.0f * pad) / 3.0f);
+    auto at = [&](int n) {
+        ImGui::SetCursorPos(ImVec2(pad + float(n) * (wide + pad), y + std::round(pad * 0.5f)));
+    };
+
+    if (s_tab != TAB_MODS) {
+        at(0);
+        if (button("Defaults", wide, kGray))
+            s_ask = ASK_DEFAULTS;
+        help_is("Puts this tab's settings back to the defaults. It asks first.", nullptr);
+    }
+    if (s_tab == TAB_ADVANCED) {
+        at(1);
+        if (button("Developer options", wide, kGray))
+            nv2a_vk_menu_show(NV2A_VK_MENU_DEBUG);
+        help_is(kDeveloperHelp, nullptr);
+    }
+    at(2);
+    if (button("Quit game", wide, kGray))
+        s_ask = ASK_QUIT;
+    help_is("Closes the game. It asks first.", nullptr);
+}
+
+void sheet(void)
+{
+    const ImVec2 all = ImGui::GetMainViewport()->Size;
+    const int tabs = nv2a_vk_mods_count() ? 3 : 2;
+    float em, high, pad, help, bar, foot;
+    int go = -1;
+
+    if (s_rows > 0.0f) {
+        high = std::floor(all.y / s_rows);
+        em = high * 0.38f;
+    } else {
+        em = ImGui::GetStyle().FontSizeBase * 1.25f;
+        high = std::round(em * 1.75f);
+    }
+    em = std::round(ImMin(em, all.x / 27.0f));
+    pad = std::round(em * 0.7f);
+    s_side = ImMin(em * 27.0f, all.x);
+    if (s_afresh.exchange(false)) {
+        ImGui::ClosePopupsOverWindow(nullptr, false);   // of when it was shut
+        s_ask = 0;
+    }
+    if (s_waiting >= 0 && GetTickCount64() - s_waiting_since >= kSettleMs)
+        settle();
+    if (s_tab >= tabs)
+        s_tab = TAB_BASIC;
+
+    ImGui::PushFont(nullptr, em);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(pad, std::floor((high - em) * 0.5f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(pad, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, std::round(em * 0.4f));
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(s_side, all.y));
+    ImGui::SetNextWindowBgAlpha(0.9f);
+    ImGui::Begin("###settings", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove
+                 | ImGuiWindowFlags_NoSavedSettings);
+    if (ImGui::IsWindowAppearing())
+        go = s_tab;
+    if (int to = tab_asked(tabs); to >= 0)
+        go = to;
+    // The pad goes through the rows and the buttons: the tabs are the bumpers'.
+    ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+    tabs_line(tabs, high, pad, &go);
+    ImGui::PopItemFlag();
+    if (go >= 0 && go != s_tab)
+        settle();
+    if (go >= 0)
+        s_tab = go;
+    ImGui::PushFont(nullptr, std::round(em * 0.85f));
+    help = ImMin(help_high(s_side - 2.0f * pad) + pad, all.y * 0.4f);
+    ImGui::PopFont();
+    foot = std::round(em * 1.5f);
+    bar = high + pad;
+
+    ImGui::SetCursorPos(ImVec2(0.0f, high + 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, std::round(pad * 0.5f)));
+    ImGui::BeginChild("rows", ImVec2(s_side, all.y - high - 1.0f - help - bar - foot),
+                      ImGuiChildFlags_NavFlattened | ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleVar();
+    if (go >= 0) {
+        ImGui::SetScrollY(0.0f);
         ImGui::FocusWindow(ImGui::GetCurrentWindow());
-        ImGui::GetCurrentContext()->NavLayer = ImGuiNavLayer_Main;  // not the title bar
+        ImGui::GetCurrentContext()->NavLayer = ImGuiNavLayer_Main;
         ImGui::NavInitWindow(ImGui::GetCurrentWindow(), true);      // on its first row
         ImGui::SetNavCursorVisible(true);
     }
-    return true;
+    s_help = {};
+    if (s_tab == TAB_BASIC)
+        basic(em * 13.0f);
+    else if (s_tab == TAB_ADVANCED)
+        advanced(em * 13.0f);
+    else
+        mods_tab(em * 13.0f);
+    questions();
+    drag_scrolls();
+    ImGui::EndChild();
+
+    ImGui::PushFont(nullptr, std::round(em * 0.9f));
+    buttons(all.y - foot - bar, pad);
+    ImGui::PopFont();
+
+    ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+    ImGui::PushFont(nullptr, std::round(em * 0.85f));
+    ImGui::SetCursorPos(ImVec2(0.0f, all.y - help - bar - foot));
+    ImGui::Separator();
+    ImGui::SetCursorPos(ImVec2(0.0f, all.y - help - bar - foot + std::round(pad * 0.5f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad, 0.0f));
+    ImGui::BeginChild("help", ImVec2(s_side, help - std::round(pad * 0.5f)),
+                      ImGuiChildFlags_NavFlattened | ImGuiChildFlags_AlwaysUseWindowPadding);
+    help_lines();
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    if (const int with = hints_for(); with != WITH_TOUCH) {
+        const bool pads = with == WITH_PAD;
+
+        ImGui::SetCursorPos(ImVec2(pad, all.y - foot));
+        hint("<", ">", "Change", foot);
+        hint(pads ? "A" : "Enter", nullptr, "Select", foot);
+        if (hint(pads ? "B" : MENU_KEY, nullptr, "Close", foot))
+            s_back = true;
+    }
+    ImGui::PopFont();
+    ImGui::PopItemFlag();
+    ImGui::End();
+    ImGui::PopStyleVar(6);
+    ImGui::PopFont();
+    if (s_back)
+        nv2a_vk_menu_show(0);
+    s_back = false;
 }
 
-void window(int which)
+void developer(void)
 {
     const ImGuiViewport *view = ImGui::GetMainViewport();
-    bool settings = which == NV2A_VK_MENU_SETTINGS;
     float em = ImGui::GetFontSize(), left = em * 11.0f, wide = em * 32.0f;
     bool open = true;
 
-    if (s_draft_drop.exchange(false)) {
-        drafts_drop();
-        typed_drop();
-        ImGui::ClosePopupsOverWindow(nullptr, false);   // of when it was shut
-    }
     if (wide > view->Size.x - em)
         wide = view->Size.x - em;
     ImGui::SetNextWindowPos(ImVec2(em, em), ImGuiCond_Once);
     ImGui::SetNextWindowSize(ImVec2(wide, 0.0f));       // as high as what is in it
     ImGui::SetNextWindowBgAlpha(0.9f);
-    if (ImGui::Begin(settings ? "Settings (" MENU_KEY ")###settings" : "Developer options (F1)###debug",
-                     &open, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse)) {
+    if (ImGui::Begin("Developer options (F1)###debug", &open,
+                     ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse)) {
         status();
-        if (settings)
-            bumpers();
-        if (settings && ImGui::BeginTabBar("tabs")) {
-            if (tab("Basic", TAB_BASIC)) {
-                basic(left);
-                ImGui::EndTabItem();
-            }
-            if (tab("Advanced", TAB_ADVANCED)) {
-                advanced(left);
-                ImGui::EndTabItem();
-            }
-            if (nv2a_vk_mods_count() && tab("Mods", TAB_MODS)) {
-                mods_tab(left);
-                ImGui::EndTabItem();
-            }
-            ImGui::EndTabBar();
-        }
-        if (!settings && ImGui::BeginTabBar("tabs")) {
-            if (tab("Glitches", TAB_GLITCHES)) {
+        if (ImGui::BeginTabBar("tabs")) {
+            if (ImGui::BeginTabItem("Glitches")) {
                 nv2a_vk_audio_tab();
                 ImGui::EndTabItem();
             }
-            if (tab("DSP", TAB_DSP)) {
+            if (ImGui::BeginTabItem("DSP")) {
                 nv2a_vk_audio_dsp_tab();
                 ImGui::EndTabItem();
             }
-            if (tab("Rumble", TAB_RUMBLE)) {
+            if (ImGui::BeginTabItem("Rumble")) {
                 nv2a_vk_rumble_tab();
                 ImGui::EndTabItem();
             }
-            if (tab("Frames", TAB_FRAMES)) {
+            if (ImGui::BeginTabItem("Frames")) {
                 frames_tab(left);
                 ImGui::EndTabItem();
             }
             ImGui::EndTabBar();
         }
-        if (settings && ImGui::IsWindowAppearing())
-            ImGui::SetNavCursorVisible(true);
     }
     ImGui::End();
-    if (!open || s_back)
+    if (!open)
         nv2a_vk_menu_show(0);
-    s_back = false;
 }
 
 // Whether B has something to go back from in Dear ImGui (NavUpdateCancelRequest):
@@ -759,30 +1001,21 @@ bool inside(void)
         || (w && w != w->RootWindow && w->RootWindowForNav->ParentWindow);
 }
 
-// B: back, else the Basic tab's Cancel if it is open and changed, else the menu is
-// shut. Returns whether it is Dear ImGui's, until it is let go.
+// B: back, else the menu is shut. Returns whether it is Dear ImGui's, until it is let go.
 bool back(bool held)
 {
     static bool was, theirs;
 
     if (held && !was) {
         theirs = inside();
-        if (!theirs) {
-            bool any = false;
-            for (int which : kDrafted)
-                any = any || changed(which);
-            if (s_tab == TAB_BASIC && any)
-                drafts_drop();
-            else
-                s_back = true;
-        }
+        s_back = !theirs;
     }
     was = held;
     return held && theirs;
 }
 
 // The pads, as Dear ImGui's own navigation has them: A chooses, B goes back(). The
-// left stick moves too; Dear ImGui would scroll with it, and the window fits.
+// left stick moves too; Dear ImGui would scroll with it.
 void pads(ImGuiIO &io)
 {
     const int kStick = 16000;
@@ -793,6 +1026,14 @@ void pads(ImGuiIO &io)
         io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
     else
         io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
+
+    bool used = p.wButtons || abs(p.sThumbLX) > kStick || abs(p.sThumbLY) > kStick;
+    for (int which = XBOX_BUTTON_A; which <= XBOX_BUTTON_WHITE; which++)
+        used = used || p.bAnalogButtons[which] >= XBOX_ANALOG_BUTTON_THRESHOLD;
+    if (used && s_with == WITH_TOUCH)
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);        // the finger is not on that row any more
+    if (used)
+        s_with = WITH_PAD;
 
     auto digital = [&](ImGuiKey k, int bit, bool stick = false) {
         io.AddKeyEvent(k, (p.wButtons & bit) != 0 || stick);
@@ -977,7 +1218,7 @@ void nv2a_vk_capture_hint_draw(void)
 
 void nv2a_vk_menu_by_pad(void) { s_by_pad = true; }
 
-void nv2a_vk_menu_input(void)
+void nv2a_vk_menu_input(float rows)
 {
     ImGuiIO &io = ImGui::GetIO();
     Event e[256];
@@ -996,18 +1237,19 @@ void nv2a_vk_menu_input(void)
         io.ConfigFlags |= nav;
     else
         io.ConfigFlags &= ~nav;
-#ifdef __ANDROID__
-    io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);   // or a quick tap is lost
-#endif
+    s_rows = rows;
+    if (rows > 0.0f)
+        io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);   // or a quick tap is lost
     for (i = 0; i < n; i++) {
+        if (e[i].message == WM_KEYDOWN)
+            s_with = WITH_KEYS;
+        else if (e[i].message == WM_LBUTTONDOWN && rows > 0.0f)
+            s_with = WITH_TOUCH;
         switch (e[i].message) {
         case WM_KEYDOWN:
         case WM_KEYUP:
             if (key(e[i].w) != ImGuiKey_None)
                 io.AddKeyEvent(key(e[i].w), e[i].message == WM_KEYDOWN);
-            break;
-        case WM_CHAR:
-            io.AddInputCharacterUTF16((ImWchar16)e[i].w);
             break;
         case WM_MOUSEWHEEL:
             io.AddMouseWheelEvent(0.0f, float(GET_WHEEL_DELTA_WPARAM(e[i].w)) / WHEEL_DELTA);
@@ -1019,7 +1261,7 @@ void nv2a_vk_menu_input(void)
         default:
             io.AddMousePosEvent(float(e[i].x), float(e[i].y));
             if (e[i].message != WM_MOUSEMOVE)
-                io.AddMouseButtonEvent(button(e[i].message), e[i].message == WM_LBUTTONDOWN
+                io.AddMouseButtonEvent(mouse_button(e[i].message), e[i].message == WM_LBUTTONDOWN
                                        || e[i].message == WM_RBUTTONDOWN
                                        || e[i].message == WM_MBUTTONDOWN);
             break;
@@ -1033,17 +1275,22 @@ void nv2a_vk_menu_draw(void)
 {
     const ImGuiStyle &style = ImGui::GetStyle();
 
+    if (s_open == NV2A_VK_MENU_SETTINGS)
+        sheet();
+    if (s_open != NV2A_VK_MENU_DEBUG)
+        return;
     ImGui::PushFont(nullptr, std::round(style.FontSizeBase * kLarger));
     padding(ImGuiStyleVar_WindowPadding, style.WindowPadding);
     padding(ImGuiStyleVar_FramePadding, style.FramePadding);
     padding(ImGuiStyleVar_ItemSpacing, style.ItemSpacing);
     padding(ImGuiStyleVar_ItemInnerSpacing, style.ItemInnerSpacing);
     padding(ImGuiStyleVar_CellPadding, style.CellPadding);
-    if (int which = s_open)
-        window(which);
+    developer();
     ImGui::PopStyleVar(5);
     ImGui::PopFont();
 }
+
+float nv2a_vk_menu_side(void) { return s_open == NV2A_VK_MENU_SETTINGS ? s_side : 0.0f; }
 
 int nv2a_vk_menu_open(void) { return s_open; }
 
@@ -1059,7 +1306,13 @@ void nv2a_vk_menu_show(int which)
     if (which == NV2A_VK_MENU_SETTINGS && nv2a_vk_setting_is(NV2A_VK_SET_MENU_OPENED) < by)
         nv2a_vk_setting_choose(NV2A_VK_SET_MENU_OPENED, by);
     s_pad_new = true;
-    s_draft_drop = true;
+    s_afresh = true;
+    settle();
+#if defined(__ANDROID__)
+    s_with = by == BY_PAD ? WITH_PAD : WITH_TOUCH;
+#else
+    s_with = by == BY_PAD ? WITH_PAD : WITH_KEYS;
+#endif
     if (was == NV2A_VK_MENU_DEBUG)
         nv2a_vk_rumble_closed();
     xbox_InputSetOverlay(which == NV2A_VK_MENU_SETTINGS ? XBOX_OVERLAY_ALL

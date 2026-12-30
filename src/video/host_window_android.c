@@ -113,6 +113,13 @@ int xbox_AndroidWindowPress(unsigned key)
     return 1;
 }
 
+int xbox_AndroidWindowDensity(void)
+{
+    int32_t dpi = s_app && s_app->config ? AConfiguration_getDensity(s_app->config) : 0;
+
+    return dpi > 0 && dpi < ACONFIGURATION_DENSITY_ANY ? dpi : 320;
+}
+
 void xbox_AndroidWindowClose(void)
 {
     if (s_app)
@@ -206,6 +213,50 @@ static void pad_axes(XBOX_GAMEPAD *p, const AInputEvent *ev)
 #undef AXIS
 }
 
+static volatile int s_pad_there;    /* xbox_AndroidPadThere's */
+
+int xbox_AndroidPadThere(void) { return s_pad_there; }
+
+/* android.view.InputDevice's list. On the window's thread, which Java does not know. */
+static int look_for_pads(void)
+{
+    JavaVM *vm = s_app->activity->vm;
+    JNIEnv *env = NULL;
+    jclass device;
+    jintArray ids;
+    jmethodID get, sources;
+    jint id, is, n, i;
+    int found = 0;
+
+    if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK)
+        return 0;
+    if ((*env)->PushLocalFrame(env, 64) == 0) {
+        device = (*env)->FindClass(env, "android/view/InputDevice");
+        get = (*env)->GetStaticMethodID(env, device, "getDevice", "(I)Landroid/view/InputDevice;");
+        sources = (*env)->GetMethodID(env, device, "getSources", "()I");
+        ids = (*env)->CallStaticObjectMethod(env, device, (*env)->GetStaticMethodID(
+                                                 env, device, "getDeviceIds", "()[I"));
+        n = ids ? (*env)->GetArrayLength(env, ids) : 0;
+        for (i = 0; i < n && !found; i++) {
+            jobject one;
+
+            (*env)->GetIntArrayRegion(env, ids, i, 1, &id);
+            one = (*env)->CallStaticObjectMethod(env, device, get, id);
+            is = one ? (*env)->CallIntMethod(env, one, sources) : 0;
+            found = (is & AINPUT_SOURCE_GAMEPAD) == AINPUT_SOURCE_GAMEPAD
+                 || (is & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK;
+            (*env)->DeleteLocalRef(env, one);
+        }
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionDescribe(env);
+            (*env)->ExceptionClear(env);
+        }
+        (*env)->PopLocalFrame(env, NULL);
+    }
+    (*vm)->DetachCurrentThread(vm);
+    return found;
+}
+
 /* ---- the renderer's keys, and the menu's touches ---------------------------- */
 
 static int host_key(const AInputEvent *ev)
@@ -220,6 +271,8 @@ static int host_key(const AInputEvent *ev)
         return 0;
     if (AKeyEvent_getAction(ev) != AKEY_EVENT_ACTION_DOWN || AKeyEvent_getRepeatCount(ev))
         return key == VK_ESCAPE;        /* or its release leaves the app */
+    if (key == VK_ESCAPE)
+        s_pad_there = look_for_pads();
     return fn(key);
 }
 
