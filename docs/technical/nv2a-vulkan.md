@@ -939,7 +939,7 @@ tools and the tests draw without a window.
   card, `=0` turns it off. Its barriers name the compute stage too: relying on the
   smoothing's own barriers, to and from the transfer stage, a Mali-G68 showed blocks of the
   next picture in this one.
-- **Edge smoothing** (`RECOMP_PRESENT_SMOOTHING=fxaa|smaa`, off by default;
+- **Post-process antialiasing** (`RECOMP_PRESENT_SMOOTHING=fxaa|smaa`, off by default;
   `nv2a_vk_smooth.c`): FXAA 3.11, one compute pass, or SMAA 1x, three, over the
   finished picture at the size it was drawn, after the display palette and before it
   is fitted to the window. Text and menus are in that picture and are smoothed too;
@@ -1102,7 +1102,7 @@ loop's end in the title's code say where it is, an address of the title's: a tit
 spins shows the same one all the time. Not told: what happens after a picture is handed to the window.
 "stopped" is not told under Wine, whose thread cycles are not the processor's.
 
-`RECOMP_LATE_LOG=1`, or "Late frame files" in F1's Frames tab, writes a text file for
+`RECOMP_LATE_LOG=1`, or "Late frame log" in F1's Frames tab, writes a text file for
 each stretch with late frames into `late-frames` beside the executable: from 5 s
 before the first to 2 s after the last, 12 s at most, every frame's steps and what
 both threads were doing. Pause saves the last 10 s whether or not anything was late.

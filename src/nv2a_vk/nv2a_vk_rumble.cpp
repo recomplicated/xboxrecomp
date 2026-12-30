@@ -80,7 +80,7 @@ bool section_on(void)
         xbox_RumbleMapSetOn(on);
     tip("Weak rumble becomes a faint hum or a short tickle, as on an original Xbox pad, "
         "instead of a steady shake. Rumble from the original pad's start point up is "
-        "unchanged. Rumble \"Like the console\" in the launcher (rumble=console in "
+        "unchanged. Rumble \"Original Xbox\" in the launcher (rumble=console in "
         "settings.ini) turns it on at start.");
     for (int m = 0; m < 2; m++) {
         unsigned in, sent;

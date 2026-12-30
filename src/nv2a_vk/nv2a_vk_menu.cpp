@@ -154,14 +154,15 @@ int next(int which, int value, int by, bool round)
 // What the row under the mouse, or the selected one, is for: drawn below the rows.
 struct Help {
     const char *text, *forced;
+    bool restart;       // the game reads it as it starts
 } s_help;
 
-void help_is(const char *text, const char *forced)
+void help_is(const char *text, const char *forced, bool restart = false)
 {
     bool nav = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
 
     if (ImGui::IsItemHovered() || (nav && !s_help.text))
-        s_help = { text, forced };
+        s_help = { text, forced, restart };
 }
 
 const ImVec4 kChanged(1.0f, 0.8f, 0.3f, 1.0f);      // until it is made
@@ -222,10 +223,10 @@ const char *unsupported(int which)
 {
 #if defined(__ANDROID__)
     if (which == NV2A_VK_SET_FULLSCREEN)
-        return "Always, on this device.";
+        return "Always on for this device.";
 #endif
     if (which == NV2A_VK_SET_TEXTURE_UPSCALE && !nv2a_vk_texture_upscale_can())
-        return "There are none yet. Create them in the launcher, under Textures.";
+        return "Not created yet. Create them in the launcher's Textures tab.";
     return nullptr;
 }
 
@@ -241,7 +242,7 @@ void setting_unsupported(int which, float left)
         ImGui::PushStyleColor(c, ImVec4(0.25f, 0.25f, 0.25f, 1.0f));     // selected: readable
     stepper(nv2a_vk_setting_label(which), false, left,
             which == NV2A_VK_SET_TEXTURE_UPSCALE ? "Not created"
-            : which == NV2A_VK_SET_FULLSCREEN ? "Always" : "Not supported", false, false, &round);
+            : which == NV2A_VK_SET_FULLSCREEN ? "On" : "Not supported", false, false, &round);
     ImGui::PopStyleColor(4);
     help_is(unsupported(which), nullptr);
     ImGui::PopID();
@@ -260,7 +261,7 @@ void setting(int which, float left)
                  which == NV2A_VK_SET_OVERSCAN);        // 51 steps: held, it goes on
     if (by)
         change(which, next(which, is, by, round));
-    help_is(tip(which), forced);
+    help_is(tip(which), forced, which == NV2A_VK_SET_WIDESCREEN);
     ImGui::PopID();
 }
 
@@ -298,10 +299,9 @@ void status(void)
 }
 
 const char kCaptureHelp[] =
-    "On: " CAPTURE_KEY ", or Capture now, saves frames for nv2a-replay, from the next one, into "
-    "%s-<n>.nvcap. The game stops for a moment as a capture starts. Game data: never share "
-    "the files.\n"
-    "Not kept for the next start.";
+    "Saves frames for nv2a-replay. " CAPTURE_KEY " or Capture now starts a capture.\n"
+    "Saved to %s-<n>.nvcap. Captures contain game data: do not share them.\n"
+    "Resets when you quit the game.";
 
 // Not kept in the settings file, so that F8 does nothing unasked. Returns how high its
 // help is.
@@ -329,11 +329,11 @@ void capture_status(void)
     int busy;
 
     if (!nv2a_capture_on()) {
-        ImGui::TextDisabled(CAPTURE_KEY " captures once Frame capture is on.");
+        ImGui::TextDisabled("Turn on Frame capture to use it.");
         return;
     }
     busy = nv2a_capture_last(name, sizeof name);
-    if (action("Capture now", "Saves the frames set above, from the next one.")
+    if (action("Capture now", "Starts a capture with the settings above.")
         && !busy)
         nv2a_capture_request();
     base = std::strrchr(name, '\\');
@@ -432,7 +432,7 @@ void help_area(float high)
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextUnformatted(s_help.text);
         if (s_help.forced)
-            ImGui::TextDisabled("* %s is set, and wins at the next start.", s_help.forced);
+            ImGui::TextDisabled("* Set by %s. Changes here are not kept.", s_help.forced);
         ImGui::PopTextWrapPos();
     }
     ImGui::SetCursorPos(at);
@@ -460,8 +460,7 @@ void basic(float left)
     }
 }
 
-const char kDeveloperHelp[] = "The F1 menu, for finding faults: sound, rumble, frame capture. "
-                              "By mouse or touch only; the game goes on.";
+const char kDeveloperHelp[] = "Opens the debugging tools. Mouse or touch only. Shortcut: F1.";
 
 // The picture's shape, crop and fit, and its textures; then the panel.
 void advanced(float left)
@@ -482,12 +481,10 @@ void late_switch(float left)
     char last[64];
     unsigned files = nv2a_late_files(last, sizeof last);
 
-    snprintf(help, sizeof help, "Saves a text file for each stretch with late frames: what every "
-             "step took, and what the game and the render thread were doing. Pause saves the last "
-             "ten seconds, late or not. RECOMP_LATE_LOG=1 has it on from the start, also after a "
-             "game restarts itself.\nIn %s", nv2a_late_folder());
+    snprintf(help, sizeof help, "Saves a timing log whenever frames are late. Pause saves the last "
+             "10 seconds. Set RECOMP_LATE_LOG=1 to log from startup.\nSaved to %s", nv2a_late_folder());
     ImGui::PushID("late");
-    int by = stepper("Late frame files", false, left, on ? "On" : "Off", on, !on, &round);
+    int by = stepper("Late frame log", false, left, on ? "On" : "Off", on, !on, &round);
     if (by && (round || (by > 0) != on))
         nv2a_late_record(!on);
     help_is(help, nullptr);
@@ -532,7 +529,7 @@ void value_help(char *out, size_t n, const NV2aVkModValue &v)
 {
     char game[32], mod[32], low[32], high[32];
 
-    snprintf(out, n, "%s%sGame: %s. Mod: %s. From %s to %s; left and right step it.",
+    snprintf(out, n, "%s%sOriginal: %s. Default: %s. Range: %s to %s.",
              v.help ? v.help : "", v.help ? "\n" : "", number(game, v.game, v.whole),
              number(mod, v.mod, v.whole), number(low, v.lowest, v.whole),
              number(high, v.highest, v.whole));
@@ -589,7 +586,7 @@ void mods_tab(float left)
     }
     gap();
     ImGui::SetCursorPosX(ImGui::GetStyle().FramePadding.x);
-    ImGui::TextDisabled("Mods are turned on and off in the launcher.");
+    ImGui::TextDisabled("Turn mods on or off in the launcher.");
 }
 
 // The settings: a sheet down the left side, the same on every screen, only larger on
@@ -729,11 +726,11 @@ void questions(void)
     if (s_ask)
         ImGui::OpenPopup(s_ask == ASK_QUIT ? "quit" : "defaults");
     s_ask = 0;
-    if (question("quit", "Quit game?", "Anything the game has not saved is lost.", "Quit game", kRed))
+    if (question("quit", "Quit game?", "Unsaved progress will be lost.", "Quit game", kRed))
         nv2a_vk_present_close();
-    if (!question("defaults", basic ? "Reset the Basic tab?" : "Reset the Advanced tab?",
-                  basic ? "Its settings go back to the defaults. Fullscreen stays as it is."
-                        : "Its settings go back to the defaults.", "Reset", kRed))
+    if (!question("defaults", basic ? "Reset Basic settings?" : "Reset Advanced settings?",
+                  basic ? "Everything in this tab except Fullscreen will return to its default."
+                        : "Everything in this tab will return to its default.", "Reset", kRed))
         return;
     s_waiting = -1;
     if (basic) {
@@ -804,11 +801,13 @@ void help_lines(void)
 
     ImGui::PushTextWrapPos(0.0f);
     if (nv2a_vk_preparing(&done, &count))
-        ImGui::TextColored(kChanged, "Compiling shaders, %d of %d: the change follows.", done, count);
+        ImGui::TextColored(kChanged, "Compiling shaders... %d of %d", done, count);
     else if (s_help.text)
         ImGui::TextUnformatted(s_help.text);
+    if (s_help.text && s_help.restart)
+        ImGui::TextUnformatted("Requires a restart.");
     if (s_help.text && s_help.forced)
-        ImGui::TextDisabled("* %s is set, and wins at the next start.", s_help.forced);
+        ImGui::TextDisabled("* Set by %s. Changes here are not kept.", s_help.forced);
     ImGui::PopTextWrapPos();
 }
 
@@ -824,7 +823,7 @@ void buttons(float y, float pad)
         at(0);
         if (button("Defaults", wide, kGray))
             s_ask = ASK_DEFAULTS;
-        help_is("Puts this tab's settings back to the defaults. It asks first.", nullptr);
+        help_is("Resets the settings in this tab.", nullptr);
     }
     if (s_tab == TAB_ADVANCED) {
         at(1);
@@ -835,7 +834,7 @@ void buttons(float y, float pad)
     at(2);
     if (button("Quit game", wide, kGray))
         s_ask = ASK_QUIT;
-    help_is("Closes the game. It asks first.", nullptr);
+    help_is("Closes the game.", nullptr);
 }
 
 void sheet(void)

@@ -115,8 +115,7 @@ static const char *const kAaSays[] = {
 static const char *const kAlphaTestAa[] = {
     "pixel", "soft", "sharp", "sample", NULL };
 static const char *const kAlphaTestAaSays[] = {
-    "Per pixel (as the console)", "Alpha to coverage, soft", "Alpha to coverage, sharp",
-    "Per sample", NULL };
+    "Off", "Alpha to coverage (soft)", "Alpha to coverage (sharp)", "Supersampling", NULL };
 static const char *const kAniso[] = {
     "title", "2", "4", "8", "16", NULL };
 static const char *const kAnisoSays[] = {
@@ -140,7 +139,7 @@ static const char *const kSmoothSays[] = {
 static const char *const kVsync[] = {
     "mailbox", "fifo", "adaptive", "immediate", NULL };
 static const char *const kVsyncSays[] = {
-    "Mailbox", "Fifo", "Adaptive", "Off", NULL };
+    "Mailbox", "FIFO", "Adaptive", "Off", NULL };
 static const char *const kPanel[] = {
     "off", "line", "graph", "full", NULL };
 static const char *const kPanelSays[] = {
@@ -153,7 +152,7 @@ static const char *const kCaptureEverySays[] = {
 static const char *const kInterval[] = {
     "0", "1", "2", "3", NULL };
 static const char *const kIntervalSays[] = {
-    "As the game asks", "60 fps", "30 fps", "20 fps", NULL };
+    "Off", "60 fps", "30 fps", "20 fps", NULL };
 /* Percent at each edge, in tenths. */
 static const char *const kOverscan[] = {
     "0", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1", "1.1", "1.2",
@@ -197,89 +196,86 @@ static const struct {
     { "scale", "RECOMP_NV2A_VK_SCALE", ENV_HERE, kScale, kScaleSays, scale_is, scale_set,
       PLAYER(3), 1u << 0, 1,            /* 3x; fit the window is not offered */
       "Internal resolution",
-      "How many times as wide and high as the game's own its pictures are drawn." },
+      "Renders the game at a multiple of its original resolution. Higher is sharper, but needs "
+      "a faster graphics card." },
     { "antialiasing", "RECOMP_NV2A_VK_AA", ENV_HERE, kAa, kAaSays, aa_is, aa_set,
       0, 1u << 3 | 1u << 6, 0,          /* MSAA 8x, SSAA 8x not offered */
       "Antialiasing",
-      "Of the game's 3D scenes.\n"
-      "MSAA: several samples of each pixel, for smooth edges.\n"
-      "SSAA: each of them shaded too, for smooth and sharp textures; much slower." },
+      "Smooths jagged edges in 3D scenes.\n"
+      "MSAA: smooths the edges of objects.\n"
+      "SSAA: smooths textures too. Best quality, but much slower." },
     { "alpha_test_aa", "RECOMP_NV2A_VK_ALPHA_TEST_AA", ENV_HERE, kAlphaTestAa, kAlphaTestAaSays,
       alpha_test_aa_is, alpha_test_aa_set, 0, 0, 0,
-      "Cut-out edges",
-      "Of leaves, fences and wires cut out of a texture, with MSAA or SSAA.\n"
-      "Per pixel: the game's test once for a pixel, as on the console.\n"
-      "Alpha to coverage, soft: as many samples as alpha says, so as faint as the texture.\n"
-      "Alpha to coverage, sharp: an edge a pixel wide, where the game's test has it.\n"
-      "Per sample: the game's test for each sample." },
+      "Transparency antialiasing",
+      "Smooths see-through textures such as leaves, fences and wires. Needs MSAA or SSAA.\n"
+      "Alpha to coverage (soft): smoothest, but thin details can fade.\n"
+      "Alpha to coverage (sharp): smooth, and keeps thin details clear.\n"
+      "Supersampling: tests every sample." },
     { "anisotropy", "RECOMP_NV2A_VK_ANISO", ENV_HERE, kAniso, kAnisoSays, aniso_is, aniso_set,
       PLAYER(4), 0, 1,                  /* 16x */
       "Anisotropic filtering",
-      "Keeps textures sharp at a slant. Off: as the game asks for." },
+      "Keeps roads, floors and other angled surfaces sharp in the distance.\n"
+      "Off: uses the game's own filtering." },
     { "aspect", "RECOMP_NV2A_VK_ASPECT", ENV_HERE, kAspect, kAspectSays, aspect_is, aspect_set,
       0, 0, 0,
       "Aspect ratio",
-      "Auto: 16:9 when the game set a widescreen mode, else 4:3." },
+      "Auto: 16:9 if the game is running in widescreen, otherwise 4:3." },
     { "widescreen", "RECOMP_VIDEO_WIDESCREEN", ENV_RUNTIME, kOff, kOffSays, wide_is, wide_set,
       0, 0, 0,
       "Widescreen",
-      "The console's widescreen setting, for games that offer it. From the next start." },
+      "Runs the game in 16:9, if it supports widescreen." },
     { "filter", "RECOMP_PRESENT_FILTER", ENV_HERE, kFilter, kFilterSays, filter_is, filter_set,
       0, 0, 0,
-      "Scaling to the window",
-      "How a picture that is not the window's size is fitted to it." },
+      "Scaling filter",
+      "How the image is resized to fit the screen.\n"
+      "Nearest: sharp, blocky pixels.\n"
+      "Linear: smooth." },
     { "vsync", "RECOMP_PRESENT_VSYNC", ENV_HERE, kVsync, kVsyncSays, nv2a_vk_present_vsync_is,
       nv2a_vk_present_vsync, 0, 0, 0,
       "Vsync",
-      "Mailbox: no tearing, and the display never holds the game up.\n"
-      "Fifo: no tearing, and each picture has a refresh of its own. The most even.\n"
-      "Adaptive: as fifo, but a late picture is shown at once and may tear.\n"
-      "Off: at once, and may tear." },
+      "Prevents screen tearing.\n"
+      "Mailbox: no tearing, low input lag.\n"
+      "FIFO: standard vsync. No tearing, smoothest motion.\n"
+      "Adaptive: like FIFO, but may tear when the frame rate drops.\n"
+      "Off: may tear." },
     { "fullscreen", "RECOMP_FULLSCREEN", ENV_RUNTIME, kOff, kOffSays, full_is, full_set, 0, 0, 1,
-      "Fullscreen", "F11 or Alt+Enter." },
+      "Fullscreen", "Shortcut: F11 or Alt+Enter." },
     { "panel", "RECOMP_NV2A_VK_PANEL", ENV_HERE, kPanel, kPanelSays, panel_is, panel_set, 0, 0, 0,
-      "Performance panel", "F10 goes round them." },
+      "Performance overlay", "Shows the frame rate and frame times. Shortcut: F10." },
     { "capture_frames", "RECOMP_FRAME_CAPTURE_FRAMES", ENV_RUNTIME, kCaptureFrames,
       kCaptureFramesSays, capture_frames_is, capture_frames_set, 0, 0, 0,
-      "Capture saves",
-      "How many frames F8 saves, from the next flip on, into one file for nv2a-replay." },
+      "Capture length",
+      "Number of frames saved in each capture." },
     { "capture_every", "RECOMP_FRAME_CAPTURE_EVERY", ENV_RUNTIME, kCaptureEvery,
       kCaptureEverySays, capture_every_is, capture_every_set, 0, 0, 0,
-      "One in every",
-      "The gap between the frames saved: 10 frames one in every 30 is 9 seconds of a game "
-      "at 30 fps. Each one after a gap starts with the state again." },
+      "Capture every",
+      "Skips frames between the saved ones, to cover a longer time." },
     { "flip_interval", "RECOMP_FLIP_INTERVAL", ENV_RUNTIME, kInterval, kIntervalSays,
       interval_is, interval_set, 0, 0, 0,
       "Frame rate override",
-      "Each frame is shown for this many screen refreshes, whatever the game asks the "
-      "console for: 60 fps runs a game that asks for 30 at up to 60, 30 fps one that asks "
-      "for 60 at up to 30. A game that times itself by counting frames then runs fast or "
-      "slow.\nNot kept for the next start." },
+      "Replaces the game's own frame rate limit. Some games will run too fast or too slow.\n"
+      "Resets when you quit the game." },
     { "fix_edge_bleeding", "RECOMP_NV2A_VK_FIX_EDGE_BLEEDING", ENV_HERE, kOff, kOffSays,
       edge_bleeding_is, edge_bleeding_set, 0, 0, 0,
       "Fix edge bleeding",
-      "At a scale of 2 or more, removes the faint lines that letters and icons pick up at "
-      "their edges from their neighbours in the game's picture." },
+      "Removes faint lines around text and icons at 2x internal resolution or higher." },
     { "edge_smoothing", "RECOMP_PRESENT_SMOOTHING", ENV_HERE, kSmooth, kSmoothSays,
       nv2a_vk_present_smooth_is, nv2a_vk_present_smooth, PLAYER(1), 0, 0, /* fxaa */
-      "Edge smoothing",
-      "Of the finished picture, text and menus too, before it is fitted to the window; with "
-      "any antialiasing or none. It only sees the pixels: much cheaper than MSAA, but thin "
-      "lines still break up and shimmer.\n"
-      "FXAA: the cheapest, and softens textures and text a little.\n"
-      "SMAA: finds the shape of each edge, and leaves the rest sharper." },
+      "Post-process antialiasing",
+      "Smooths jagged edges in the final image, including menus and text. Faster than MSAA, "
+      "and can be combined with it.\n"
+      "FXAA: fastest, slightly blurry.\n"
+      "SMAA: sharper than FXAA." },
     { "overscan", "RECOMP_NV2A_VK_OVERSCAN", ENV_HERE, kOverscan, kOverscanSays, overscan_is,
       overscan_set, 0, 0, 0,
       "Overscan crop",
-      "Leaves out this much of the picture at each edge, as a TV of the time did, and "
-      "enlarges the rest: the same share of the width and of the height, so nothing is "
-      "stretched. For black bands a game leaves at the edges." },
+      "Crops the edges of the image, like an old TV. Use it to hide black borders." },
     { "texture_upscale", "RECOMP_NV2A_VK_TEXTURE_UPSCALE", ENV_HERE, kOff, kOffSays, upscale_is,
       upscale_set, 0, 0, 0,
       "Upscaled textures",
-      "Shows the game's textures at twice their size, clearer up close. Create them first in "
-      "the launcher, under Textures. F7 turns them on or off.\n"
-      "Experimental. Uses up to 1 GB of graphics memory." },
+      "Experimental. Uses sharper, 2x versions of the game's textures. Create them in the "
+      "launcher's Textures tab first.\n"
+      "Uses up to 1 GB of video memory. Shortcut: F7." },
     { "menu_opened", NULL, 0, kOpened, NULL, menu_opened_is, menu_opened_set, 0, 0, 0,
       NULL, NULL } };
 
