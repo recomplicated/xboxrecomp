@@ -21,7 +21,8 @@ reaches the title's flip sooner. The picture is the same, byte for byte.
 - **One order.** Begin, end, reset, submit and "show this picture" go through it too. The
   thread decides nothing and never touches the title's memory.
 - **Handed over** at the end of each pass, at each submission and shown picture, and after 64
-  draws. Either side looks for more for 50 us, then sleeps.
+  draws. The executor's side looks for 50 us before it
+  sleeps, the thread for 10: most of its looks are in vain.
 - **The executor keeps** the making of images, views, samplers and pipelines, and the writing
   of descriptors, which Vulkan allows beside recording. The window's thread records its own
   commands directly.

@@ -15,7 +15,8 @@
 
 #define RING_BYTES (4u << 20)
 #define DRAWS 64u               /* handed over at least so often */
-#define LOOK_NS 50000u          /* either side looks for so long before it sleeps */
+#define LOOK_NS 50000u          /* the maker looks for so long before it sleeps */
+#define THREAD_LOOK_NS 10000u   /* and the thread, whose looks are mostly in vain */
 
 /* An entry is a Head, the command's own structure and what that points to, in one
  * piece, so its pointers are right from the start. Positions only grow. */
@@ -460,7 +461,7 @@ static DWORD WINAPI record_thread(LPVOID unused)
         uint64_t from = now_ns(), to;
 
         while ((to = look(&r.ready)) == at) {
-            if (now_ns() - from < LOOK_NS) {
+            if (now_ns() - from < THREAD_LOOK_NS) {
                 YieldProcessor();
                 continue;
             }
