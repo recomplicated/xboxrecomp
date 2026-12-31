@@ -2,7 +2,7 @@
  * input_focus test: see CMakeLists.txt.
  */
 #include "xinput_xbox.h"
-#include "pad_hold.h"
+#include "pad_menu.h"
 #include <stdio.h>
 #include <string.h>
 #include <windows.h>
@@ -65,10 +65,11 @@ static void rumble(WORD speed)
 int main(void)
 {
     const unsigned A = XINPUT_GAMEPAD_A, BACK = XINPUT_GAMEPAD_BACK;
+    const unsigned BOTH = BACK | XINPUT_GAMEPAD_START;
     XBOX_GAMEPAD m;
     int sends;
 
-    xbox_PadHoldHandler(menu);
+    xbox_PadMenuHandler(menu);
 
     /* Without the focus nobody gets a press; it is noted. */
     g_focused = 0;
@@ -85,16 +86,12 @@ int main(void)
     g_focused = 1;
     CHECK(title(A) == 0 && title(0) == 0);
 
-    /* Back, held without the focus or across its change: not the menu, and not a
-     * short press either. */
+    /* Back + Start without the focus or across its change: not the menu, and not
+     * a short press either. */
     g_focused = 0;
-    CHECK(title(BACK) == 0);
-    Sleep(80);
-    CHECK(title(BACK) == 0);
+    CHECK(title(BOTH) == 0);
     g_focused = 1;
-    CHECK(title(BACK) == 0);
-    Sleep(80);
-    CHECK(title(BACK) == 0 && title(0) == 0 && g_menu == 0);
+    CHECK(title(BOTH) == 0 && title(0) == 0 && g_menu == 0);
     CHECK(title(BACK) == 0);
     g_focused = 0;
     CHECK(title(BACK) == 0 && title(0) == 0);
@@ -102,8 +99,7 @@ int main(void)
     CHECK(title(0) == 0 && g_menu == 0);
     /* With it, the menu. */
     CHECK(title(BACK) == 0);
-    Sleep(80);
-    CHECK(title(BACK) == 0 && g_menu == 1 && title(0) == 0);
+    CHECK(title(BOTH) == 0 && g_menu == 1 && title(BACK) == 0 && title(0) == 0);
 
     /* The menu's reading is shut by its caller without the focus. */
     g_pad.wButtons = (WORD)A;

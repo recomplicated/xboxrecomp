@@ -197,9 +197,8 @@ int xbox_InputMenuPad(void *out, int shut) { (void)out; (void)shut; return 0; }
 int xbox_InputPadUsed(void) { return 0; }
 int xbox_InputPadIgnored(void) { return 0; }
 int xbox_InputFocused(void) { return 1; }
-void xbox_PadHoldHandler(int (*menu)(void)) { (void)menu; }
-unsigned xbox_PadHoldMs(void) { return 0; }
-unsigned xbox_PadHoldProgress(uint64_t now_ms) { (void)now_ms; return 0; }
+void xbox_PadMenuHandler(int (*menu)(void)) { (void)menu; }
+int xbox_PadMenuOn(void) { return 0; }
 int xbox_FramebufferOverlayState(void) { return 0; }
 uint32_t nv2a_hook_palette_snapshot(uint8_t rgb[256 * 3]) { (void)rgb; return 0; }
 void xbox_FramebufferOverlay(uint32_t *rgb) { (void)rgb; }

@@ -14,7 +14,7 @@ add_executable(input_sdl_hotplug_test
     test_main.c
     ../../src/input/input_focus.c
     ../../src/input/pad_gate.c
-    ../../src/input/pad_hold.c
+    ../../src/input/pad_menu.c
     ../../src/input/xinput_device.c)
 target_include_directories(input_sdl_hotplug_test PRIVATE
     fake_sdl

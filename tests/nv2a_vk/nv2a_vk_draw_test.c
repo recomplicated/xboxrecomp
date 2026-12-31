@@ -159,15 +159,13 @@ int xbox_InputMenuPad(XBOX_GAMEPAD *out, int shut)
 }
 #endif
 static int (*s_pad_menu)(void);
-void xbox_PadHoldHandler(int (*menu)(void)) { s_pad_menu = menu; }
+void xbox_PadMenuHandler(int (*menu)(void)) { s_pad_menu = menu; }
 static volatile int s_pad_used;
-static volatile unsigned s_pad_far;
 int xbox_InputPadUsed(void) { return s_pad_used; }
 static volatile int s_focused = 1, s_pad_ignored;
 int xbox_InputFocused(void) { return s_focused; }
 int xbox_InputPadIgnored(void) { return s_pad_ignored; }
-unsigned xbox_PadHoldMs(void) { return 750; }
-unsigned xbox_PadHoldProgress(uint64_t now_ms) { (void)now_ms; return s_pad_far; }
+int xbox_PadMenuOn(void) { return 1; }
 /* The video overlay: a rectangle over what has the key's colour. */
 static volatile int s_overlay;
 static volatile unsigned s_overlaid;
@@ -7258,13 +7256,8 @@ static void test_hint(void)
     CHECK(hint() == 0);
     CHECK(s_on_key(VK_ESCAPE) && s_on_key(VK_ESCAPE) && ini_is("menu_opened=pad\n"));
 
-    /* While Back is held, with the focus; without it, a button pressed. */
-    s_pad_far = 500;
-    WAIT_FOR(hint() > 300);
-    CHECK(hint() > 300);
+    /* Without the focus, a button pressed. */
     s_focused = 0;
-    WAIT_FOR(hint() == 0);
-    CHECK(hint() == 0);
     s_pad_ignored = 1;
     WAIT_FOR(hint() > 300);
     CHECK(hint() > 300);
@@ -7272,11 +7265,6 @@ static void test_hint(void)
     WAIT_FOR(hint() == 0);
     CHECK(hint() == 0);
     s_focused = 1;
-    WAIT_FOR(hint() > 300);
-    CHECK(hint() > 300);
-    s_pad_far = 0;
-    WAIT_FOR(hint() == 0);
-    CHECK(hint() == 0);
     nv2a_vk_settings_load_from(NULL);
     remove(s_ini);
 }

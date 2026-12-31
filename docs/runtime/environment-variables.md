@@ -213,7 +213,7 @@ See [xbox_input](../../src/input/README.md).
 | `RECOMP_KEYBOARD=off\|on` | off | Keyboard acts as a controller (`[input] keyboard` in `settings.ini`). | `keyboard.c`, `usb_gamepad.c` |
 | `RECOMP_MKB` | off | Keyboard-and-mouse layer (Enter is Start; Esc is the settings menu's); tuned by the variables below. | `mkb_input.c` |
 | `RECOMP_MKB_SENS`, `RECOMP_MKB_DZ`, `RECOMP_MKB_ACC`, `RECOMP_MKB_FULL`, `RECOMP_MKB_INVERT_Y`, `RECOMP_MKB_SWAP_STICKS` | built in | The keyboard-and-mouse layer's tuning, over `settings.ini`'s `[mouse]` (`sens=`, `dz=`, `acc=`, `full=`, `invert_y=`, `swap_sticks=`). | `mkb_input.c` |
-| `RECOMP_PAD_MENU_MS` | 750 | How long a pad's Back button is held, in milliseconds, to open or close the Vulkan renderer's settings menu (as Esc). A shorter press goes to the title when it is released, Back with Start at once. `0`: Back is always the title's. | `pad_hold.c` |
+| `RECOMP_PAD_MENU=0` | on | A pad's Back and Start pressed together open or close the Vulkan renderer's settings menu (as Esc); the title sees neither. Each alone goes to the title, up to 80 ms late. `0`: both are always the title's. | `pad_menu.c` |
 | `RECOMP_KEY_TRACE` | off | Prints the first 40 key-downs. | `keyboard_sdl.c`, `host_window.c` |
 | `RECOMP_INPUT_DIAG` | off | Reports whether the input chain is wired. | `usb_gamepad.c` |
 | `RECOMP_RUMBLE=on\|console\|off` | on | Rumble (`[input] rumble` in `settings.ini`); `console` maps it as a console pad's motors respond ([the Rumble tab](../technical/nv2a-vulkan.md), F1, switches that while playing, not kept). | `ohci.c`, `rumble_map.c` |

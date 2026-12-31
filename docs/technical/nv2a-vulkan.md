@@ -883,8 +883,8 @@ for one run.
   mip levels, linear in and between texels, whose levels the title does not
   clamp to the first. What is nearest (text, pixel art, depths) stays so.
 - **The menus** (`nv2a_vk_menu.cpp`, in a build with `XBOXRECOMP_IMGUI`): the
-  settings, Basic and Advanced, with Esc or a pad's Back held for
-  `RECOMP_PAD_MENU_MS`; and the developer options, Glitches, DSP, Rumble and Frames (the
+  settings, Basic and Advanced, with Esc or a pad's Back and
+  Start together (`pad_menu.h`); and the developer options, Glitches, DSP, Rumble and Frames (the
   frame rate override and frame capture), with F1 or from the Advanced tab. Nothing in those is saved: it lasts until
   the title ends or starts itself again. Esc shuts either, F1 its own. One is open at a time,
   drawn in the panel's Dear ImGui context, by the thread that presents. The
@@ -907,8 +907,7 @@ for one run.
 - **How it is opened** is said at the bottom of the picture for six seconds
   (`nv2a_vk_menu_hint()`): for a pad at the first button pressed on one, for the
   keyboard at the first key, once a run each, until the menu was opened that way
-  (`menu_opened` in `settings.ini`). Not with `RECOMP_SETTINGS=0`. While Back is
-  held, from a third of `RECOMP_PAD_MENU_MS` on, a bar there shows how far it is.
+  (`menu_opened` in `settings.ini`). Not with `RECOMP_SETTINGS=0`.
   A button pressed on a pad without the focus, which nobody gets
   (`src/input/input_focus.h`), is answered there too.
 - **Text** is 14 pixels high whatever the window's size, and more only on displays

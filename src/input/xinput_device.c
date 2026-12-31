@@ -16,7 +16,7 @@
 #include "keyboard.h"
 #include "mkb_input.h"
 #include "pad_gate.h"
-#include "pad_hold.h"
+#include "pad_menu.h"
 #include "rumble_map.h"
 #include <stdlib.h>
 #include <string.h>
@@ -77,7 +77,7 @@ static int touched(const XBOX_GAMEPAD *pad)
 }
 
 /* What the title gets of the pad on this port: nothing without the focus, Back
- * once it is known not to be held for the menu, and nothing while the menu is
+ * once it is known not to be for the menu, and nothing while the menu is
  * open. */
 static void title_pad(DWORD port, XBOX_GAMEPAD *pad)
 {
@@ -90,10 +90,10 @@ static void title_pad(DWORD port, XBOX_GAMEPAD *pad)
     was[port] = now;
     xbox_PadGate(&away[port], pad, !focused);
     if (!focused)
-        xbox_PadHoldReset(port);        /* not a short press either */
+        xbox_PadMenuReset(port);        /* not a short press either */
     if (touched(pad))
         s_pad_used = 1;
-    pad->wButtons = xbox_PadHoldApply(port, pad->wButtons, GetTickCount64());
+    pad->wButtons = xbox_PadMenuApply(port, pad->wButtons, GetTickCount64());
     xbox_PadGate(&gate[port], pad, xbox_InputOverlay() == XBOX_OVERLAY_ALL);
 }
 
@@ -195,7 +195,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     result = XInputGetState(dwPort, &xi_state);
     if (result != ERROR_SUCCESS) {
         g_controller_connected[dwPort] = FALSE;
-        xbox_PadHoldReset(dwPort);
+        xbox_PadMenuReset(dwPort);
         if (dwPort == 0) {
             /* Keyboard and mouse stand in for an absent pad, so the game is
              * playable with no controller plugged in. */
@@ -326,7 +326,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
         return ERROR_DEVICE_NOT_CONNECTED;
     if (!s_pad_there[dwPort]) {
-        xbox_PadHoldReset(dwPort);
+        xbox_PadMenuReset(dwPort);
         if (dwPort == 0 && xbox_InputKeyboardPoll(pState))
             return ERROR_SUCCESS;
         return ERROR_DEVICE_NOT_CONNECTED;
@@ -511,7 +511,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     SDL_GameController *c = controller_for_port_locked(dwPort);
     if (!c) {
         SDL_UnlockJoysticks();
-        xbox_PadHoldReset(dwPort);
+        xbox_PadMenuReset(dwPort);
         if (dwPort == 0 && xbox_InputKeyboardPoll(pState))
             return ERROR_SUCCESS;
         return ERROR_DEVICE_NOT_CONNECTED;

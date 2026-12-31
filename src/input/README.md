@@ -9,7 +9,7 @@ Maps the Xbox controller API to Windows XInput. The original Xbox used `XInputGe
 | `xinput_xbox.h` | 189 | Public header — types, button constants, function prototypes |
 | `xinput_device.c` | 23 | Implementation (maps Xbox calls to Windows XInput) |
 | `input_focus.c` | | Whether the title's window has the focus: without it nobody gets any input |
-| `pad_hold.c` | | Back held on a pad opens the host's menu, a short press goes to the title |
+| `pad_menu.c` | | Back and Start together on a pad open the host's menu, each alone goes to the title |
 | `pad_gate.c` | | While the host's menu is open the pads are its own; what is held when it opens or closes waits for its release |
 | `keyboard.c` | | The key table and the one key map, every host |
 | `keyboard_sdl.c` | | The SDL window's key and focus events into that table (POSIX) |

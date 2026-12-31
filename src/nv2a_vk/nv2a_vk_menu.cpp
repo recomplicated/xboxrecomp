@@ -27,7 +27,7 @@
 
 #include "../input/input_focus.h"
 #include "../input/keyboard.h"
-#include "../input/pad_hold.h"
+#include "../input/pad_menu.h"
 #include "../input/xinput_xbox.h"
 #if defined(__ANDROID__)
 extern "C" {
@@ -1115,7 +1115,7 @@ bool tell(int by)
         told = getenv(kTold) ? atoi(getenv(kTold)) : 0;
 #endif
     if (nv2a_vk_setting_is(NV2A_VK_SET_MENU_OPENED) >= by || (told & by)
-        || !(by == BY_PAD ? xbox_PadHoldMs() && xbox_InputPadUsed() : s_key_used.load()))
+        || !(by == BY_PAD ? xbox_PadMenuOn() && xbox_InputPadUsed() : s_key_used.load()))
         return false;
     told |= by;
     snprintf(t, sizeof t, "%d", told);
@@ -1127,7 +1127,7 @@ bool tell(int by)
     return true;
 }
 
-// The button's sign on newer pads, which have no word on it: two windows.
+// The buttons' signs on newer pads, which have no word on them. Back / View: two windows.
 void view_sign(void)
 {
     float em = ImGui::GetFontSize(), a = std::round(em * 0.5f), by = std::round(em * 0.22f);
@@ -1141,6 +1141,20 @@ void view_sign(void)
     at = ImVec2(at.x + by, at.y + by);
     draw->AddRectFilled(at, ImVec2(at.x + a, at.y + a), ink);
     ImGui::Dummy(ImVec2(a + by, ImGui::GetTextLineHeight()));
+}
+
+// Start / Menu: three lines.
+void menu_sign(void)
+{
+    float em = ImGui::GetFontSize(), w = std::round(em * 0.68f), step = std::round(em * 0.24f);
+    float line = std::round(em * 0.09f);
+    ImVec2 at = ImGui::GetCursorScreenPos();
+    ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
+
+    at.y = std::round(at.y + (ImGui::GetTextLineHeight() - 2 * step - line) * 0.5f);
+    for (int i = 0; i < 3; i++, at.y += step)
+        ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + w, at.y + line), ink);
+    ImGui::Dummy(ImVec2(w, ImGui::GetTextLineHeight()));
 }
 
 }  // namespace
@@ -1158,16 +1172,15 @@ int nv2a_vk_menu_hint(void)
         s_telling = tell(BY_PAD) ? BY_PAD : tell(BY_KEY) ? BY_KEY : 0;
         s_told_at = now;
     }
-    return s_telling || xbox_PadHoldProgress(now);
+    return s_telling;
 }
 
 void nv2a_vk_menu_hint_draw(void)
 {
     const ImGuiViewport *view = ImGui::GetMainViewport();
     bool away = !xbox_InputFocused();
-    unsigned held = away ? 0 : xbox_PadHoldProgress(GetTickCount64());
 
-    if (!away && !held && !s_telling)
+    if (!away && !s_telling)
         return;
     ImGui::PushFont(nullptr, std::round(ImGui::GetStyle().FontSizeBase * 1.6f));
     float em = ImGui::GetFontSize();
@@ -1176,7 +1189,7 @@ void nv2a_vk_menu_hint_draw(void)
                             ImVec2(0.5f, 1.0f));
     ImGui::SetNextWindowBgAlpha(0.85f);
     // A window each: one is as large as what was in it last.
-    const char *name = away ? "###hint-away" : held ? "###hint-held"
+    const char *name = away ? "###hint-away"
                      : s_telling == BY_PAD ? "###hint-pad" : "###hint-key";
     if (ImGui::Begin(name, nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs
@@ -1184,17 +1197,16 @@ void nv2a_vk_menu_hint_draw(void)
                      | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings)) {
         if (away) {
             ImGui::TextUnformatted("Click the window to use the controller");
-        } else if (held) {
-            const char *t = s_open ? "Keep holding to close settings" : "Keep holding for settings";
-            ImGui::TextUnformatted(t);
-            ImGui::ProgressBar(float(held) / 1000.0f,
-                               ImVec2(ImGui::CalcTextSize(t).x, std::round(em * 0.3f)), "");
         } else if (s_telling == BY_PAD) {
-            ImGui::TextUnformatted("Hold");
+            ImGui::TextUnformatted("Press");
             ImGui::SameLine();
             view_sign();
             ImGui::SameLine();
-            ImGui::TextUnformatted("Back / View for settings");
+            ImGui::TextUnformatted("+");
+            ImGui::SameLine();
+            menu_sign();
+            ImGui::SameLine();
+            ImGui::TextUnformatted("(Back + Start) for settings");
         } else {
             ImGui::TextUnformatted("Press " MENU_KEY " for settings");
         }
