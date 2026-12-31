@@ -592,12 +592,8 @@ static int chain_make(void)
     if (ok <= 0)
         return ok;
     old = p.chain;                      /* none with a new surface */
-    if (old) {
+    if (old)
         slots_wait();
-        nv2a_vk_present_lock(1);
-        vkQueueWaitIdle(p.queue);       /* past the presents' waits too */
-        nv2a_vk_present_unlock(1);
-    }
     views_destroy();
     ci.surface = p.surface;
     ci.minImageCount = c.minImageCount < 3 ? 3 : c.minImageCount;
@@ -620,9 +616,15 @@ static int chain_make(void)
     ci.clipped = VK_TRUE;
     ci.oldSwapchain = old;
     p.chain = VK_NULL_HANDLE;
+    /* Nothing is submitted until the old one is gone: AMD's driver frees it in here once
+     * the card is idle, and with a queue kept full that took up to 45 s. */
+    nv2a_vk_present_lock(1);
+    if (old)
+        vkQueueWaitIdle(p.queue);       /* past the presents' waits too */
     r = vkCreateSwapchainKHR(p.dev, &ci, NULL, &p.chain);
     if (old)
         vkDestroySwapchainKHR(p.dev, old, NULL);
+    nv2a_vk_present_unlock(1);
     if (r != VK_SUCCESS) {
         p.chain = VK_NULL_HANDLE;
         return failed(r);
@@ -1845,14 +1847,16 @@ static int surface_again(void)
 
     if (p.chain) {
         slots_wait();
-        nv2a_vk_present_lock(1);
+        nv2a_vk_present_lock(1);        /* as in chain_make() */
         r = vkQueueWaitIdle(p.queue);
+        if (r == VK_SUCCESS) {
+            views_destroy();
+            vkDestroySwapchainKHR(p.dev, p.chain, NULL);
+            p.chain = VK_NULL_HANDLE;
+        }
         nv2a_vk_present_unlock(1);
         if (r != VK_SUCCESS)
             return -1;
-        views_destroy();
-        vkDestroySwapchainKHR(p.dev, p.chain, NULL);
-        p.chain = VK_NULL_HANDLE;
     }
     if (p.surface)
         vkDestroySurfaceKHR(p.instance, p.surface, NULL);
