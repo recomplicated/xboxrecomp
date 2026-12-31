@@ -26,9 +26,13 @@ BUILD = ROOT / "build" / ("tests" if MSVC else "tests-clang")
 HISTORY = "E:/workspace/test-history.csv"
 VCVARS = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 LLVM_MINGW = "E:/workspace/deps/llvm-mingw-e3ad77d117a4"
+# The ones the releases use too; `common/tools/build.py --get-tools` in a game gets them.
+CMAKE = "E:/workspace/deps/cmake-bfe6eadb245d/bin"
+NINJA = "E:/workspace/deps/ninja-07fc8261b42b"
 
 CMAKE_OPTIONS = [
     "-G", "Ninja",
+    f"-DCMAKE_MAKE_PROGRAM={NINJA}/ninja.exe",
     "-DCMAKE_BUILD_TYPE=Release",
     "-DXBOXRECOMP_NV2A_VK=ON",
     "-DXBOXRECOMP_VULKAN_INCLUDE=E:/workspace/deps/vulkan/include",
@@ -48,12 +52,13 @@ results = {}    # project: "passed", "FAILED" or "not for Windows"
 
 
 def use_visual_studio():
-    """Take over the environment of Visual Studio's x64 prompt: CMake and
-    Ninja, and the compiler some of the Python tools' tests call."""
+    """Take over the environment of Visual Studio's x64 prompt, for the compiler
+    some of the Python tools' tests call, with our CMake and Ninja first."""
     output = subprocess.check_output(f'"{VCVARS}" >nul 2>nul && set', shell=True, text=True)
     for line in output.splitlines():
         name, value = line.split("=", 1)
         os.environ[name] = value
+    os.environ["PATH"] = os.pathsep.join([CMAKE, NINJA, os.environ["PATH"]])
 
 
 def run(log, command):
