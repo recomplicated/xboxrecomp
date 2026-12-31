@@ -23,16 +23,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MSVC = "--msvc" in sys.argv
 BUILD = ROOT / "build" / ("tests" if MSVC else "tests-clang")
-HISTORY = "C:/workspace/test-history.csv"
-VCVARS = r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
-LLVM_MINGW = "C:/workspace/deps/llvm-mingw-e3ad77d117a4"
+HISTORY = "E:/workspace/test-history.csv"
+VCVARS = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+LLVM_MINGW = "E:/workspace/deps/llvm-mingw-e3ad77d117a4"
 
 CMAKE_OPTIONS = [
     "-G", "Ninja",
     "-DCMAKE_BUILD_TYPE=Release",
     "-DXBOXRECOMP_NV2A_VK=ON",
-    "-DXBOXRECOMP_VULKAN_INCLUDE=C:/workspace/deps/vulkan/include",
-    "-DXBOXRECOMP_IMGUI=C:/workspace/deps/imgui",
+    "-DXBOXRECOMP_VULKAN_INCLUDE=E:/workspace/deps/vulkan/include",
+    "-DXBOXRECOMP_IMGUI=E:/workspace/deps/imgui",
     "-DXBOXRECOMP_D3D8_TEST_MODE=EXTERNAL",
 ]
 if not MSVC:
