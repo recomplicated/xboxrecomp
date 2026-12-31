@@ -131,15 +131,20 @@ static void poll_note(uint32_t va, uint32_t addr, const char *device)
 /* RECOMP_POLL_EDGE: a loop that only reads `addr` and compares. A poll of
  * a register the device model answers slowly gives the CPU to a ready
  * thread (xbox_CpuDeviceWait); every other poll is a plain back edge, at
- * strict priority, as the console runs it. */
+ * strict priority, as the console runs it. In a poll of the GPU's progress
+ * word the host thread sleeps meanwhile (xbox_CpuProgressWait). */
 void xbox_GuestCpuPoll(uint32_t va, uint32_t addr)
 {
     const char *device;
 
     /* Answered here, there is nothing to wait for: a plain back edge. */
     if (!xbox_Nv2aKickoffAsleep(addr)) {
+        int progress = nv2a_pb_progress_word(addr);
+
         device = xbox_DevicePollName(addr);
-        poll_note(va, addr, device);
+        poll_note(va, addr, progress ? "the GPU's progress word" : device);
+        if (progress)
+            xbox_CpuProgressWait(addr);
         if (device && xbox_DevicePollSlowNow(addr) && xbox_CpuDeviceWait(va))
             return;
     }

@@ -87,7 +87,7 @@ extern ptrdiff_t g_xbox_mem_offset;
 static CRITICAL_SECTION s_lock;
 static CONDITION_VARIABLE s_clock_cv;
 static CONDITION_VARIABLE s_settle_cv;  /* a thread came back from a wait */
-static CONDITION_VARIABLE s_dev_cv;     /* a device changed (device waits) */
+static CONDITION_VARIABLE s_dev_cv;     /* a device changed (device and progress waits) */
 static volatile LONG s_dev_waiters;
 static long s_dev_gen;                  /* under s_lock */
 static volatile LONG64 s_wait_mask;     /* a bit per object waited on */
@@ -133,6 +133,9 @@ static void word_set(void)
     InterlockedExchange((volatile LONG *)&g_xbox_guest_cpu_preempt,
                         (s_attn && !s_parked) || s_probe
                         || s_evict != XSCHED_NONE);
+    /* The owner may be asleep in xbox_CpuProgressWait. */
+    if (g_xbox_guest_cpu_preempt && s_dev_waiters)
+        WakeAllConditionVariable(&s_dev_cv);
 }
 
 static DWORD WINAPI cpu_clock(LPVOID arg);
@@ -1425,8 +1428,53 @@ int xbox_CpuDeviceWait(uint32_t va)
     return 1;
 }
 
+/* The owner polls the word in RAM the GPU writes its progress to. Unlike in
+ * a device wait it keeps the CPU, as on the console, where a poll of RAM
+ * starves the lower threads: only the host thread sleeps, until the word
+ * changes, the owner is due at a safe point (word_set) or 1 ms. The poll
+ * itself read the word before this was called, so the first call with a
+ * value only notes it: at the second, the loop has seen that value too. */
+void xbox_CpuProgressWait(uint32_t addr)
+{
+    static XBOX_THREAD_LOCAL uint32_t noted_addr, noted;
+    static int on = -1;
+    volatile uint32_t *word = (volatile uint32_t *)((uintptr_t)addr + g_xbox_mem_offset);
+    int me = t_idp1 - 1;
+    uint32_t seen = *word;
+    uint64_t t0, until, now;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_PROGRESS_SLEEP");
+
+        on = !e || atoi(e) != 0;
+    }
+    if (!on || me < 0 || t_st != ST_RUN || t_holder)
+        return;
+    if (noted_addr != addr || noted != seen) {
+        noted_addr = addr;
+        noted = seen;
+        return;
+    }
+    if (xbox_IrqlThisThreadBlocksDpcs() || !xbox_IrqIfSet())
+        return;
+    EnterCriticalSection(&s_lock);
+    if (s_s.owner == me) {
+        InterlockedIncrement(&s_dev_waiters);   /* before the look at the word */
+        t0 = xbox_HostNowNs();
+        until = t0 + 1000000u;
+        while (*word == seen && !g_xbox_guest_cpu_preempt
+                && (now = xbox_HostNowNs()) < until)
+            SleepConditionVariableCS(&s_dev_cv, &s_lock,
+                                     (DWORD)((until - now + 999999u) / 1000000u));
+        InterlockedDecrement(&s_dev_waiters);
+        s_stats.progress_waits++;
+        s_stats.progress_wait_us += (long)((xbox_HostNowNs() - t0) / 1000u);
+    }
+    LeaveCriticalSection(&s_lock);
+}
+
 /* A device model changed what a device wait polls (the NV2A model: the
- * flush bit cleared, the read position moved). */
+ * flush bit cleared, the read position moved, the progress word written). */
 void xbox_CpuDeviceEvent(void)
 {
     if (!InterlockedCompareExchange(&s_dev_waiters, 0, 0))
@@ -1650,9 +1698,11 @@ void xbox_CpuReport(void)
     if (s.taken)
         xbox_HostLog(" (last in ordinal %u)", s.taken_ordinal);
     xbox_HostLog("; routines %.0f/s, DPC drains %.0f/s, idle CPU held"
-                 " %.0f/s; device waits %.0f/s, %.0f ms/s\n", s.isrs / secs,
+                 " %.0f/s; device waits %.0f/s, %.0f ms/s; asleep in polls of"
+                 " the GPU's progress %.0f/s, %.0f ms/s\n", s.isrs / secs,
                  s.dpc_drains / secs, s.idle_holds / secs, s.dev_waits / secs,
-                 s.dev_wait_us / 1000.0 / secs);
+                 s.dev_wait_us / 1000.0 / secs, s.progress_waits / secs,
+                 s.progress_wait_us / 1000.0 / secs);
     if (s.samples_guest + s.samples_call) {
         xbox_HostLog("  [CPU] with a thread ready the owner was in a"
                      " kernel call %ld ms, in guest code %ld ms",

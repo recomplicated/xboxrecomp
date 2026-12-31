@@ -130,6 +130,17 @@ and a spinner above a ready thread would starve it for that long.
   kernel call. Never when raised, with interrupts off, or while holding the
   idle CPU.
 
+**The GPU's progress word** is RAM, so a poll of it keeps strict priority,
+but its host thread sleeps (`xbox_CpuProgressWait`). D3D polls it when the
+title is far enough ahead of the GPU, often until the next vblank: most of
+a frame at full speed on a host core. The owner keeps the guest CPU: it
+wakes when the executor writes the word (`xbox_CpuDeviceEvent`), when it is
+due at a safe point, or after 1 ms, and no lower thread runs meanwhile. The
+word is the address the title gave the executor
+(`nv2a_pb_set_semaphore_target`). The poll edge calls the runtime only with
+a thread ready or the GPU thread asleep at a flip, which is when the wait is
+long. `RECOMP_PROGRESS_SLEEP=0`: it spins.
+
 A wait that reads a RAM copy of a register (DOAX's wait for pushbuffer
 room reads a copy of the read position) is not a device wait and keeps
 strict priority.

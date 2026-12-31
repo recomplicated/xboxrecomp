@@ -31,6 +31,8 @@
  *  - a poll loop on RAM keeps strict priority; one on a device register
  *    the model answers slowly (the PFB flush bit) lets a lower thread run,
  *    and the owner takes the CPU back from it by priority;
+ *  - a poll of the GPU's progress word sleeps and keeps strict priority, and
+ *    a device line's routine still runs on the sleeping owner;
  *  - D3D's patch list (a cmpxchg chain against a routine's two plain moves)
  *    loses no record: a device line's routine runs only on the owner.
  * A watchdog fails the test instead of hanging it.
@@ -789,6 +791,62 @@ static void case_patch_list(void)
     check(st.on_holder[XBOX_IRQ_APU] > 0, "the routines ran on the owner");
 }
 
+/* ── A poll of the GPU's progress word: asleep, the CPU kept ── */
+
+void nv2a_pb_set_semaphore_target(uint32_t guest_va);
+
+static volatile LONG *l_word;
+static volatile LONG l_routine;
+
+/* The GPU thread: a line first, the progress later. */
+static DWORD WINAPI l_gpu(LPVOID p)
+{
+    (void)p;
+    Sleep(50);
+    xbox_IrqPost(XBOX_IRQ_APU);
+    Sleep(50);
+    InterlockedExchange(l_word, 2);
+    xbox_CpuDeviceEvent();
+    return 0;
+}
+
+static void l_isr(void) { l_routine = *l_word; }
+
+static void case_progress_word(void)
+{
+    Start s;
+    HANDLE th, gpu;
+    XboxCpuStats st;
+    long turns = 0;
+
+    l_word = (volatile LONG *)(g_xbox_mem_offset + RAM_VA);
+    *l_word = 1;
+    nv2a_pb_set_semaphore_target(RAM_VA);
+    xbox_IrqSetHandler(XBOX_IRQ_APU, l_isr);
+    k_ran = 0;
+    th = spawn(&s, k_once, 0);
+    xbox_CpuStatsGet(&st, 1);
+    gpu = CreateThread(NULL, 0, l_gpu, NULL, 0, NULL);
+    while (*l_word == 1) {
+        poll_edge(0x4000, RAM_VA);
+        turns++;
+    }
+    xbox_CpuStatsGet(&st, 0);
+    printf("  (progress word: %ld turns, %ld sleeps, %ld us)\n", turns,
+           st.progress_waits, st.progress_wait_us);
+    check(!k_ran, "a poll of the progress word keeps strict priority");
+    check(st.progress_waits > 0 && turns < 10000,
+          "it sleeps instead of spinning");
+    check(l_routine == 1, "a device line's routine runs on the sleeping owner");
+    xbox_IrqSetHandler(XBOX_IRQ_APU, NULL);
+    nv2a_pb_set_semaphore_target(0);
+    WaitForSingleObject(gpu, INFINITE);
+    CloseHandle(gpu);
+    call_wait(159, th);
+    check(k_ran, "the lower thread runs once the owner blocks");
+    CloseHandle(th);
+}
+
 int main(void)
 {
     int prev;
@@ -823,6 +881,8 @@ int main(void)
     case_device_poll();
     xbox_CpuSetPriority(GetCurrentThread(), 0, &prev);
     case_patch_list();
+    xbox_CpuSetPriority(GetCurrentThread(), 1, &prev);
+    case_progress_word();
 
     xbox_GuestCpuPart();
     printf(failures ? "cpu-one FAIL (%d)\n" : "cpu-one PASS\n", failures);

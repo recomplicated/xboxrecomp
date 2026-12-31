@@ -242,6 +242,7 @@ uint32_t g_gpu_reg[0x2000 / 4];
 /* Where BACK_END_WRITE_SEMAPHORE_RELEASE lands; see nv2a_backend.h. */
 static uint32_t s_sem_va;
 void nv2a_pb_set_semaphore_target(uint32_t guest_va) { s_sem_va = guest_va; }
+int nv2a_pb_progress_word(uint32_t addr) { return s_sem_va && addr == s_sem_va; }
 
 /* RECOMP_BRINGUP: the methods nothing here handles, in the order they were
  * first seen. Slot + 1 of each in s_unhandled: some come millions of times a
@@ -1711,6 +1712,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     if (subch == 0 && method == 0x1D70 && s_sem_va) {
         uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
         *(volatile uint32_t *)(mem + s_sem_va) = param;
+        xbox_CpuDeviceEvent();          /* the title may sleep on it */
         return;
     }
     if (!s_exec_inited) {

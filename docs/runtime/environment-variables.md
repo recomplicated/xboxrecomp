@@ -147,6 +147,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_LATE_LOG=1\|<folder>` | off | A text file for each stretch with late frames, into `late-frames` beside the executable or the folder: [which step made them late](../technical/nv2a-vulkan.md#which-step-made-a-frame-late). Pause saves the last 10 s. | `nv2a_late.c` |
 | `RECOMP_GPU_WAIT_LOG=<s>` | off | `[GPUWAIT]` lines every s seconds: how long the GPU thread waited for a submission, a flip and a trap, how long those waits last, whether D3D's PFB flush came just before a submission, and what its looks on every turn found. | `nv2a_wait_stats.h`, `nv2a_device.c` |
 | `RECOMP_GPU_SLEEP=0` | on | The GPU thread sleeps while it waits at a `FLIP_STALL` for the title to complete the flip, woken by that write; D3D's PFB flush is answered at the title's own poll meanwhile. `0`: it looks again without a pause, a host core for as long as the title runs. | `nv2a_device.c`, `kernel_guest_cpu.c` |
+| `RECOMP_PROGRESS_SLEEP=0` | on | A title's poll of the GPU's progress word sleeps until the GPU writes it, keeping the guest CPU ([how](../technical/one-guest-cpu.md#waits-on-a-device)). `0`: it spins, up to most of a frame at a time. | `kernel_cpu.c` |
 
 ## Video output
 

@@ -922,6 +922,8 @@ typedef struct {
     long idle_holds;    /* times a device or the timer thread held the idle CPU */
     long dev_waits;     /* device waits that gave the CPU to a ready thread */
     long dev_wait_us;   /* their length */
+    long progress_waits;    /* sleeps in polls of the GPU's progress word */
+    long progress_wait_us;  /* their length */
     uint32_t taken_ordinal;
 } XboxCpuStats;
 /* A poll loop on a device register the model answers slowly (stage 5): with
@@ -929,6 +931,10 @@ typedef struct {
  * device's next change (xbox_CpuDeviceEvent, from the device model) or 1 ms.
  * 1 if it gave the CPU up. */
 int      xbox_CpuDeviceWait(uint32_t va);
+/* A poll of the GPU's progress word (nv2a_pb_progress_word): the owner keeps
+ * the CPU and its host thread sleeps. */
+void     xbox_CpuProgressWait(uint32_t addr);
+int      nv2a_pb_progress_word(uint32_t addr);
 void     xbox_CpuDeviceEvent(void);
 /* The register list (nv2a_device.c): a name for a register on it,
  * else NULL; and whether a poll of it waits on the model now. */
