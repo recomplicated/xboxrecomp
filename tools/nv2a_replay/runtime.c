@@ -104,6 +104,9 @@ int xbox_ContiguousViews(void **window, void **tiled, size_t *tiled_bytes,
 int xbox_mem2_phys_to_guest(uint32_t pa, uint32_t *va) { return capture_resolve(pa, va); }
 int xbox_GuestMapped(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; return 1; }
 
+/* No title thread sleeps on the progress word. */
+void xbox_CpuDeviceEvent(void) { }
+
 /* ---- the register file as far as the capture saved it (the object table);
  * none before its first REGS record, as in captures that have none -------- */
 

@@ -53,6 +53,9 @@ void xbox_Nv2aPgraphTrapWait(void) { }
 void xbox_Nv2aFlipMethod(uint32_t method, uint32_t param) { (void)method; (void)param; }
 int xbox_Nv2aFlipStall(void) { return 0; }
 
+/* No title thread sleeps on the progress word. */
+void xbox_CpuDeviceEvent(void) { }
+
 /* No pushbuffer walk: nv2a_capture.c has none to follow. */
 void nv2a_pb_walk_capture(const Nv2aPbWalkHooks *hooks) { (void)hooks; }
 
