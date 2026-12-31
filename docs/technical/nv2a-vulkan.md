@@ -950,13 +950,13 @@ tools and the tests draw without a window.
   3080: FXAA 0.04 ms, SMAA 0.09 ms; on an RX 480, 0.09 and 0.29.
 - **Its queue** is the card's second graphics queue, so the executor never waits
   for the display; with one queue, a lock.
-- **Vsync** is `RECOMP_PRESENT_VSYNC`. `fifo`, the default: each at a
-  refresh of its own, so a slower display has the thread wait and pictures passed
-  over. `mailbox`: the newest at the display's next refresh, with less delay, and a
-  slower display does not hold it up. `adaptive`: as `fifo`, but a late one at
-  once, torn.
-  `immediate` or `0`: all at once. What the driver lacks becomes `fifo`, or
-  `mailbox` for `immediate`.
+- **Vsync** is `RECOMP_PRESENT_VSYNC`, `on` or `off`. On, the default, is Vulkan's fifo:
+  each picture at a refresh of its own, so a slower display has the thread wait and
+  pictures passed over. Off is `immediate`: all at once, torn; where the system has none,
+  `mailbox`, the newest at each refresh, else fifo. Changing it makes the swap chain again,
+  as a new size does, and nothing is submitted meanwhile: AMD's Windows driver frees the
+  old images inside `vkCreateSwapchainKHR` once the card is idle, and with the queue kept
+  full that froze the picture for up to 45 s (RX 480, 2026-12-30).
 - **Until the swap chain is ready** the window shows nothing: the presenter
   claims it when it starts, before any frame
   (`xbox_FramebufferWindowSetExternal(3)`), and the host's window then draws

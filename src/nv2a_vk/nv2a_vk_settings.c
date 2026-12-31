@@ -136,10 +136,6 @@ static const char *const kSmooth[] = {
     "off", "fxaa", "smaa", NULL };
 static const char *const kSmoothSays[] = {
     "Off", "FXAA", "SMAA", NULL };
-static const char *const kVsync[] = {
-    "mailbox", "fifo", "adaptive", "immediate", NULL };
-static const char *const kVsyncSays[] = {
-    "Mailbox", "FIFO", "Adaptive", "Off", NULL };
 static const char *const kPanel[] = {
     "off", "line", "graph", "full", NULL };
 static const char *const kPanelSays[] = {
@@ -230,14 +226,11 @@ static const struct {
       "How the image is resized to fit the screen.\n"
       "Nearest: sharp, blocky pixels.\n"
       "Linear: smooth." },
-    { "vsync", "RECOMP_PRESENT_VSYNC", ENV_HERE, kVsync, kVsyncSays, nv2a_vk_present_vsync_is,
+    { "vsync", "RECOMP_PRESENT_VSYNC", ENV_HERE, kOff, kOffSays, nv2a_vk_present_vsync_is,
       nv2a_vk_present_vsync, 0, 0, 0,
       "Vsync",
       "Prevents screen tearing.\n"
-      "Mailbox: no tearing, low input lag.\n"
-      "FIFO: standard vsync. No tearing, smoothest motion.\n"
-      "Adaptive: like FIFO, but may tear when the frame rate drops.\n"
-      "Off: may tear." },
+      "Off: less input lag, but the image may tear." },
     { "fullscreen", "RECOMP_FULLSCREEN", ENV_RUNTIME, kOff, kOffSays, full_is, full_set, 0, 0, 1,
       "Fullscreen", "Shortcut: F11 or Alt+Enter." },
     { "panel", "RECOMP_NV2A_VK_PANEL", ENV_HERE, kPanel, kPanelSays, panel_is, panel_set, 0, 0, 0,
@@ -340,6 +333,25 @@ const char *nv2a_vk_setting_value(int which, int value)
 
 int nv2a_vk_setting_is(int which) { return valid(which) ? k[which].is() : 0; }
 
+/* A word's value; -1: not one of its. Up to 2026-12 vsync had a word for each of Vulkan's
+ * modes, and files still do. */
+static int value_of(int which, const char *word)
+{
+    int v;
+
+    if (which == NV2A_VK_SET_VSYNC) {
+        if (strcmp(word, "immediate") == 0)
+            return 0;
+        if (strcmp(word, "fifo") == 0 || strcmp(word, "mailbox") == 0
+            || strcmp(word, "adaptive") == 0)
+            return 1;
+    }
+    for (v = 0; k[which].values[v]; v++)
+        if (strcmp(word, k[which].values[v]) == 0)
+            return v;
+    return -1;
+}
+
 /* Its environment variable's value, of the words above; -1: not set, or not one of
  * them, which is said once. */
 static int env_value(int which)
@@ -350,9 +362,9 @@ static int env_value(int which)
 
     if (!e || !*e)
         return -1;
-    for (v = 0; k[which].values[v]; v++)
-        if (strcmp(e, k[which].values[v]) == 0)
-            return v;
+    v = value_of(which, e);
+    if (v >= 0)
+        return v;
     if (!InterlockedExchange(&said[which], 1)) {
         xbox_HostLog("[NV2A-VK] %s=%s ignored: it takes", k[which].env, e);
         for (v = 0; k[which].values[v]; v++)
@@ -449,7 +461,7 @@ int nv2a_vk_setting_default_is(int which)
 static void apply(void)
 {
     char value[64];
-    int i, v, file = nv2a_vk_settings_kept(), has = xr_settings_has(SECTION);
+    int i, file = nv2a_vk_settings_kept(), has = xr_settings_has(SECTION);
 
     AcquireSRWLockExclusive(&s_lock);
     memset(s_saved, 0, sizeof s_saved);
@@ -460,9 +472,7 @@ static void apply(void)
         else if (!has)
             s_saved[i] = player(i);
         else if (xr_setting_get(SECTION, k[i].name, value, sizeof value))
-            for (v = 0; k[i].values[v]; v++)
-                if (strcmp(value, k[i].values[v]) == 0)
-                    s_saved[i] = v + 1;
+            s_saved[i] = value_of(i, value) + 1;
     ReleaseSRWLockExclusive(&s_lock);
     for (i = 0; !s_started && i < NV2A_VK_SETTINGS; i++)
         s_start[i] = k[i].is();
@@ -494,9 +504,18 @@ static void escaped(FILE *f, const char *s)
 
 void nv2a_vk_settings_describe(FILE *f)
 {
+    const char *vsync = k[NV2A_VK_SET_VSYNC].name;
+    char word[64];
     int i, v;
 
     xr_settings_read();                 /* the files before settings.ini moved in */
+    /* A launcher knows only the words below: an old one is written as today's. */
+    if (xr_setting_get(SECTION, vsync, word, sizeof word)
+        && (v = value_of(NV2A_VK_SET_VSYNC, word)) >= 0
+        && strcmp(word, k[NV2A_VK_SET_VSYNC].values[v]) != 0) {
+        xr_settings_set(SECTION, vsync, k[NV2A_VK_SET_VSYNC].values[v]);
+        xr_settings_write();
+    }
     nv2a_vk_settings_env();
     nv2a_vk_settings_load_from(NULL);   /* the defaults, as with no file */
     fputs("xr-settings 1\n", f);

@@ -29,7 +29,7 @@
  * Closing the window ends the process: the window owns the main thread, and
  * lifted code cannot be stopped mid-flight. atexit handlers still run.
  *
- * Knobs: RECOMP_PRESENT_VSYNC=immediate presents without waiting for the display;
+ * Knobs: RECOMP_PRESENT_VSYNC=off presents without waiting for the display;
  * RECOMP_WINDOW_SCALE=<n> sizes the window (default 2);
  * RECOMP_FULLSCREEN=on starts in borderless desktop fullscreen.
  */
@@ -315,8 +315,8 @@ int xbox_HostWindowMain(int (*guest_main)(void))
     if (!env_on("RECOMP_FB_WINDOW") || env_on("RECOMP_HEADLESS"))
         return guest_main();
 
-    e = getenv("RECOMP_PRESENT_VSYNC");     /* the Vulkan window's words; only off here */
-    vsync = !(e && strcmp(e, "immediate") == 0);
+    e = getenv("RECOMP_PRESENT_VSYNC");     /* off or on, as settings.ini */
+    vsync = !(e && strcmp(e, "off") == 0);
     e = getenv("RECOMP_WINDOW_SCALE");
     scale = e ? atoi(e) : 2;
     if (scale < 1 || scale > 8)

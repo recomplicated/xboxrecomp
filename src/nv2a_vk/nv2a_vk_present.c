@@ -94,15 +94,9 @@ int nv2a_vk_present_fill(uint32_t w, uint32_t h)
 }
 
 /* As asked for (nv2a_vk_settings.c reads their environment variables). */
-static volatile int s_vsync = 1, s_filter, s_smooth;    /* fifo, linear, off */
+static volatile int s_vsync = 1, s_filter, s_smooth;    /* on, linear, off */
 
-static const char *const s_vsyncs[4] = { "mailbox", "fifo", "adaptive", "immediate" };
-
-void nv2a_vk_present_vsync(int mode)
-{
-    if (mode >= 0 && mode < 4)
-        s_vsync = mode;
-}
+void nv2a_vk_present_vsync(int on) { s_vsync = on != 0; }
 
 int nv2a_vk_present_vsync_is(void) { return s_vsync; }
 
@@ -1741,22 +1735,16 @@ void nv2a_vk_present_start(VkInstance instance, VkPhysicalDevice phys, VkDevice 
     xbox_FramebufferWindowOnOpen(window_opened);
 }
 
-/* RECOMP_PRESENT_VSYNC, `modes` of the window's, n of them. Fifo: each picture
- * has a refresh of its own, so a title as fast as the display is even. */
-VkPresentModeKHR nv2a_vk_present_mode(const char *e, const VkPresentModeKHR *modes, uint32_t n)
+/* `modes` of the window's, n of them. On is fifo: each picture has a refresh of its
+ * own, so a title as fast as the display is even. Off: at once, or where the system does
+ * not tear, the newest at each refresh, which holds nothing up either. */
+VkPresentModeKHR nv2a_vk_present_mode(int vsync, const VkPresentModeKHR *modes, uint32_t n)
 {
-    VkPresentModeKHR want[2] = { VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_FIFO_KHR };
+    static const VkPresentModeKHR want[2] = { VK_PRESENT_MODE_IMMEDIATE_KHR,
+                                              VK_PRESENT_MODE_MAILBOX_KHR };
     uint32_t k, i;
 
-    if (e && (*e == '0' || strcmp(e, "immediate") == 0)) {
-        want[0] = VK_PRESENT_MODE_IMMEDIATE_KHR;
-        want[1] = VK_PRESENT_MODE_MAILBOX_KHR;
-    } else if (e && strcmp(e, "mailbox") == 0) {
-        want[0] = VK_PRESENT_MODE_MAILBOX_KHR;
-    } else if (e && strcmp(e, "adaptive") == 0) {
-        want[0] = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
-    }
-    for (k = 0; k < 2; k++)
+    for (k = 0; k < 2 && !vsync; k++)
         for (i = 0; i < n; i++)
             if (modes[i] == want[k])
                 return want[k];
@@ -1766,8 +1754,7 @@ VkPresentModeKHR nv2a_vk_present_mode(const char *e, const VkPresentModeKHR *mod
 static const char *mode_name(VkPresentModeKHR mode)
 {
     return mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox"
-         : mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate"
-         : mode == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? "adaptive" : "fifo";
+         : mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "fifo";
 }
 
 static void choose_mode(void)
@@ -1778,7 +1765,7 @@ static void choose_mode(void)
     if (vkGetPhysicalDeviceSurfacePresentModesKHR(p.phys, p.surface, &n, m) < 0)
         n = 0;
     p.vsync = nv2a_vk_present_vsync_is();
-    p.mode = nv2a_vk_present_mode(s_vsyncs[p.vsync], m, n);
+    p.mode = nv2a_vk_present_mode(p.vsync, m, n);
 }
 
 static const char *choose(void)

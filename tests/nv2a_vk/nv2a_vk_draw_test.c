@@ -6538,7 +6538,7 @@ static void test_settings(void)
     CHECK(set_to(NV2A_VK_SET_AA, "msaa4") && set_to(NV2A_VK_SET_ALPHA_TEST_AA, "soft"));
     CHECK(set_to(NV2A_VK_SET_SCALE, "fit") && set_to(NV2A_VK_SET_ANISO, "16")
           && set_to(NV2A_VK_SET_ASPECT, "16:9") && set_to(NV2A_VK_SET_WIDESCREEN, "on")
-          && set_to(NV2A_VK_SET_FILTER, "point") && set_to(NV2A_VK_SET_VSYNC, "fifo")
+          && set_to(NV2A_VK_SET_FILTER, "point") && set_to(NV2A_VK_SET_VSYNC, "on")
           && set_to(NV2A_VK_SET_PANEL, "off"));
     CHECK(s_console_wide == 1 && s_full == 0);  /* that when there is a window */
     nv2a_vk_settings_poll();
@@ -6549,12 +6549,12 @@ static void test_settings(void)
     CHECK(s_console_wide == 1 && set_to(NV2A_VK_SET_WIDESCREEN, "off"));
     CHECK(ini_is("# a line\nother=1\nnonsense\n"
                  "scale=fit\nantialiasing=msaa4\nalpha_test_aa=soft\nanisotropy=16\n"
-                 "aspect=16:9\nwidescreen=off\nfilter=point\nvsync=fifo\nfullscreen=on\n"));
+                 "aspect=16:9\nwidescreen=off\nfilter=point\nvsync=on\nfullscreen=on\n"));
     s_full = 0;                                 /* by the window's own key */
     nv2a_vk_settings_poll();
     CHECK(ini_is("# a line\nother=1\nnonsense\n"
                  "scale=fit\nantialiasing=msaa4\nalpha_test_aa=soft\nanisotropy=16\n"
-                 "aspect=16:9\nwidescreen=off\nfilter=point\nvsync=fifo\nfullscreen=off\n"));
+                 "aspect=16:9\nwidescreen=off\nfilter=point\nvsync=on\nfullscreen=off\n"));
 
     /* The developer options are not kept; what an older version wrote is not read,
      * and goes with the next setting that is saved. */
@@ -6632,22 +6632,32 @@ static void test_modes(void)
     static const VkPresentModeKHR all[] = {
         VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_FIFO_KHR,
         VK_PRESENT_MODE_FIFO_RELAXED_KHR };
-    static const struct { const char *asked; VkPresentModeKHR all, two; } m[] = {
-        { NULL, VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_FIFO_KHR },
-        { "1", VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_FIFO_KHR },
-        { "mailbox", VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_MAILBOX_KHR },
-        { "0", VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR },
-        { "immediate", VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR },
-        { "fifo", VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_FIFO_KHR },
-        { "adaptive", VK_PRESENT_MODE_FIFO_RELAXED_KHR, VK_PRESENT_MODE_FIFO_KHR } };
+
+    CHECK(nv2a_vk_present_mode(1, all, 4) == VK_PRESENT_MODE_FIFO_KHR);
+    CHECK(nv2a_vk_present_mode(1, all, 0) == VK_PRESENT_MODE_FIFO_KHR);
+    CHECK(nv2a_vk_present_mode(0, all, 4) == VK_PRESENT_MODE_IMMEDIATE_KHR);
+    CHECK(nv2a_vk_present_mode(0, all + 1, 3) == VK_PRESENT_MODE_MAILBOX_KHR);
+    CHECK(nv2a_vk_present_mode(0, all + 2, 2) == VK_PRESENT_MODE_FIFO_KHR);
+    CHECK(nv2a_vk_present_mode(0, all, 0) == VK_PRESENT_MODE_FIFO_KHR);
+}
+
+/* The words settings.ini had for vsync before it was on or off. */
+static void test_old_vsync(void)
+{
+    static const struct { const char *line; int on; } m[] = {
+        { "vsync=immediate\n", 0 }, { "vsync=fifo\n", 1 }, { "vsync=mailbox\n", 1 },
+        { "vsync=adaptive\n", 1 }, { "vsync=off\n", 0 }, { "vsync=on\n", 1 } };
     unsigned i;
 
     for (i = 0; i < sizeof m / sizeof m[0]; i++) {
-        CHECK(nv2a_vk_present_mode(m[i].asked, all, 4) == m[i].all);
-        CHECK(nv2a_vk_present_mode(m[i].asked, all + 1, 2) == m[i].two);
-        CHECK(nv2a_vk_present_mode(m[i].asked, all + 2, 1) == VK_PRESENT_MODE_FIFO_KHR);
-        CHECK(nv2a_vk_present_mode(m[i].asked, all, 0) == VK_PRESENT_MODE_FIFO_KHR);
+        nv2a_vk_present_vsync(!m[i].on);
+        ini_write(m[i].line);
+        nv2a_vk_settings_load_from(s_ini);
+        CHECK(nv2a_vk_present_vsync_is() == m[i].on);
     }
+    nv2a_vk_settings_load_from(NULL);
+    remove(s_ini);
+    nv2a_vk_present_vsync(1);
 }
 
 static Nv2aVkPresentStats shown_stats(void)
@@ -7466,7 +7476,7 @@ static void test_aspect(void)
         if (i & 1)
             nv2a_vk_present_filter(i >> 1 & 1);
         else
-            nv2a_vk_present_vsync((int)(i / 2 + 1) & 3);
+            nv2a_vk_present_vsync(!nv2a_vk_present_vsync_is());
         for (t = 0; t < 400 && s_seen_count == n; t++)
             Sleep(5);
         CHECK(i == 1 || (s_seen_count > n && seen_as(0x203040) == NV2A_VK_ASPECT_16_9));
@@ -7745,6 +7755,7 @@ static void test_present(void)
     test_aspects();
     test_settings();
     test_modes();
+    test_old_vsync();
 
     /* Four thirds of the window's height, centred; the surface's 32 rows are
      * the first 32 of 480, its 64 columns all 640. */
