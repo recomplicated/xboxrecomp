@@ -867,7 +867,7 @@ and vsync, fullscreen, and the performance panel's mode, in the `[video]` sectio
 of `settings.ini` beside the executable (`src/platform/xr_settings.h`, which keeps
 the sound, input and mouse settings in their own sections; lines it does not know
 are kept). Only what was chosen is written, and the defaults: with no such
-section yet, and after the menu's Defaults, a scale of 3, FXAA and an anisotropy of 16,
+section yet, and after the menu's Defaults, fullscreen, a scale of 2 and an anisotropy of 8,
 the rest as built in. A section without one of them leaves it as built in (1, off, the
 title's). A setting's environment variable takes the file's words, nothing else
 (another is reported once and ignored), and

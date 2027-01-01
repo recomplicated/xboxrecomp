@@ -6570,10 +6570,12 @@ static void test_settings(void)
     remove(s_ini);
     nv2a_vk_settings_load_from(s_ini);
     for (i = 0; i < NV2A_VK_SETTINGS; i++)      /* the defaults */
-        CHECK(nv2a_vk_setting_name(i) && nv2a_vk_setting_is(i) == nv2a_vk_setting_default_is(i)
-              && nv2a_vk_setting_is(i)
-              == (i == NV2A_VK_SET_ALPHA_TEST_AA ? 2 : i == NV2A_VK_SET_SCALE ? 3
-                  : i == NV2A_VK_SET_ANISO ? 4 : i == NV2A_VK_SET_SMOOTH
+        CHECK(nv2a_vk_setting_name(i)       /* fullscreen: once there is a window */
+              && (nv2a_vk_setting_is(i) == nv2a_vk_setting_default_is(i)
+                  || i == NV2A_VK_SET_FULLSCREEN)
+              && nv2a_vk_setting_default_is(i)
+              == (i == NV2A_VK_SET_ALPHA_TEST_AA ? 2 : i == NV2A_VK_SET_SCALE ? 2
+                  : i == NV2A_VK_SET_ANISO ? 3 : i == NV2A_VK_SET_FULLSCREEN
                   || i == NV2A_VK_SET_WIDESCREEN || i == NV2A_VK_SET_FILTER || i == NV2A_VK_SET_VSYNC
                   || i == NV2A_VK_SET_EDGE_BLEEDING));
     CHECK(s_console_wide == 1 && !ini_is(""));
@@ -6583,18 +6585,18 @@ static void test_settings(void)
     CHECK(v == NV2A_VK_SCALES + 1 && !nv2a_vk_setting_value(NV2A_VK_SET_SCALE, -1));
 
     /* They are kept with the first that is chosen, and come back. */
-    CHECK(nv2a_vk_scale_is() == 3 && nv2a_vk_anisotropy_is() == 16
-          && nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_FXAA);
+    CHECK(nv2a_vk_scale_is() == 2 && nv2a_vk_anisotropy_is() == 8
+          && nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_OFF);
     nv2a_vk_setting_choose(NV2A_VK_SET_ASPECT, 2);
-    CHECK(ini_is("scale=3\nanisotropy=16\naspect=16:9\nedge_smoothing=fxaa\n"));
+    CHECK(ini_is("scale=2\nanisotropy=8\naspect=16:9\nfullscreen=on\n"));
     nv2a_vk_setting_choose(NV2A_VK_SET_SCALE, 1);
-    nv2a_vk_setting_choose(NV2A_VK_SET_SMOOTH, 0);
+    nv2a_vk_setting_choose(NV2A_VK_SET_SMOOTH, 1);
     nv2a_vk_setting_default(NV2A_VK_SET_SCALE);
     nv2a_vk_setting_default(NV2A_VK_SET_SMOOTH);
     nv2a_vk_setting_default(NV2A_VK_SET_ASPECT);
-    CHECK(nv2a_vk_scale_is() == 3 && nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_FXAA
+    CHECK(nv2a_vk_scale_is() == 2 && nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_OFF
           && nv2a_vk_aspect_is() == NV2A_VK_ASPECT_AUTO);
-    CHECK(ini_is("scale=3\nanisotropy=16\nedge_smoothing=fxaa\n"));
+    CHECK(ini_is("scale=2\nanisotropy=8\nfullscreen=on\n"));
     /* A file without them leaves what is built in. */
     nv2a_vk_scale(1);
     nv2a_vk_anisotropy(1);
@@ -6715,6 +6717,19 @@ static void test_settings(void)
     _putenv_s("RECOMP_NV2A_VK_FIX_EDGE_BLEEDING", "");
     _putenv_s("RECOMP_PRESENT_FILTER", "");
     nv2a_vk_present_filter(0);
+    /* At a start an older version's file gets what a launcher reads: a window stays one,
+     * and whether there is any antialiasing. */
+    ini_write("scale=3\nantialiasing=msaa2\nvsync=fifo\n");
+    nv2a_vk_settings_load_from(s_ini);
+    nv2a_vk_settings_load();
+    CHECK(nv2a_vk_samples_is() == 2);
+    nv2a_vk_setting_choose(NV2A_VK_SET_SCALE, 4);
+    CHECK(ini_is("scale=4\nantialiasing=msaa2\nantialiasing_on=on\nvsync=on\nfullscreen=off\n"));
+    ini_write("antialiasing=off\nantialiasing_on=on\nfullscreen=on\n");
+    nv2a_vk_settings_load_from(s_ini);
+    nv2a_vk_settings_load();
+    CHECK(ini_is("antialiasing=off\nfullscreen=on\n"));
+    ini_write("scale=1\nwidescreen=on\nfilter=linear\nfullscreen=on\n");
     /* No file (RECOMP_SETTINGS=0): none read, none written. */
     nv2a_vk_settings_load_from(s_ini);
     CHECK(s_console_wide == 1);
@@ -7367,12 +7382,12 @@ static void test_menu(void)
     press_pad(PAD_LEFT);
     press_pad(PAD_A);
     press_pad(PAD_A);
-    CHECK(nv2a_vk_scale_is() == 2 && nv2a_vk_menu_open());
+    CHECK(nv2a_vk_anisotropy_is() != 8 && nv2a_vk_menu_open());
     press_pad(PAD_A);
     press_pad(PAD_RIGHT);
     press_pad(PAD_A);
-    CHECK(nv2a_vk_scale_is() == 3 && nv2a_vk_anisotropy_is() == 16
-          && nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_FXAA && s_closed == 0);
+    CHECK(nv2a_vk_scale_is() == 2 && nv2a_vk_anisotropy_is() == 8 && s_full == 0
+          && nv2a_vk_present_smooth_is() == NV2A_VK_SMOOTH_OFF && s_closed == 0);
     nv2a_vk_scale(2);
     nv2a_vk_anisotropy(1);
     nv2a_vk_present_smooth(NV2A_VK_SMOOTH_OFF);

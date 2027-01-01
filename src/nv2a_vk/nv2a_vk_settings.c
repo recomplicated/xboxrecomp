@@ -190,7 +190,7 @@ static const struct {
     const char *label, *tip;
 } k[NV2A_VK_SETTINGS] = {
     { "scale", "RECOMP_NV2A_VK_SCALE", ENV_HERE, kScale, kScaleSays, scale_is, scale_set,
-      PLAYER(3), 1u << 0, 1,            /* 3x; fit the window is not offered */
+      PLAYER(2), 1u << 0, 1,            /* 2x; fit the window is not offered */
       "Internal resolution",
       "Renders the game at a multiple of its original resolution. Higher is sharper, but needs "
       "a faster graphics card." },
@@ -208,7 +208,7 @@ static const struct {
       "Alpha to coverage (sharp): smooth, and keeps thin details clear.\n"
       "Supersampling: tests every sample." },
     { "anisotropy", "RECOMP_NV2A_VK_ANISO", ENV_HERE, kAniso, kAnisoSays, aniso_is, aniso_set,
-      PLAYER(4), 0, 1,                  /* 16x */
+      PLAYER(3), 0, 1,                  /* 8x */
       "Anisotropic filtering",
       "Keeps roads, floors and other angled surfaces sharp in the distance.\n"
       "Off: uses the game's own filtering." },
@@ -231,7 +231,8 @@ static const struct {
       "Vsync",
       "Prevents screen tearing.\n"
       "Off: less input lag, but the image may tear." },
-    { "fullscreen", "RECOMP_FULLSCREEN", ENV_RUNTIME, kOff, kOffSays, full_is, full_set, 0, 0, 1,
+    { "fullscreen", "RECOMP_FULLSCREEN", ENV_RUNTIME, kOff, kOffSays, full_is, full_set,
+      PLAYER(1), 0, 1,
       "Fullscreen", "Shortcut: F11 or Alt+Enter." },
     { "panel", "RECOMP_NV2A_VK_PANEL", ENV_HERE, kPanel, kPanelSays, panel_is, panel_set, 0, 0, 0,
       "Performance overlay", "Shows the frame rate and frame times. Shortcut: F10." },
@@ -253,7 +254,7 @@ static const struct {
       "Fix edge bleeding",
       "Removes faint lines around text and icons at 2x internal resolution or higher." },
     { "edge_smoothing", "RECOMP_PRESENT_SMOOTHING", ENV_HERE, kSmooth, kSmoothSays,
-      nv2a_vk_present_smooth_is, nv2a_vk_present_smooth, PLAYER(1), 0, 0, /* fxaa */
+      nv2a_vk_present_smooth_is, nv2a_vk_present_smooth, 0, 0, 0,
       "Post-process antialiasing",
       "Smooths jagged edges in the final image, including menus and text. Faster than MSAA, "
       "and can be combined with it.\n"
@@ -511,10 +512,10 @@ static void escaped(FILE *f, const char *s)
 }
 
 /* A file as an older version or a launcher left it, made what a launcher can read: it knows
- * only today's words. */
+ * only today's words, and takes a row that is not there for its default. */
 static void bring_up_to_date(void)
 {
-    const char *vsync = k[NV2A_VK_SET_VSYNC].name;
+    const char *vsync = k[NV2A_VK_SET_VSYNC].name, *full = k[NV2A_VK_SET_FULLSCREEN].name;
     char word[64];
     int v, on, changed = 0;
 
@@ -524,6 +525,11 @@ static void bring_up_to_date(void)
         && (v = value_of(NV2A_VK_SET_VSYNC, word)) >= 0
         && strcmp(word, k[NV2A_VK_SET_VSYNC].values[v]) != 0) {
         xr_settings_set(SECTION, vsync, k[NV2A_VK_SET_VSYNC].values[v]);
+        changed = 1;
+    }
+    /* Up to 2026-12 a window was the default, and not written: it stays one. */
+    if (player(NV2A_VK_SET_FULLSCREEN) && !xr_setting_get(SECTION, full, word, sizeof word)) {
+        xr_settings_set(SECTION, full, "off");
         changed = 1;
     }
     on = xr_setting_get(SECTION, k[NV2A_VK_SET_AA].name, word, sizeof word)

@@ -36,7 +36,7 @@ const char *nv2a_vk_setting_name(int which);
 const char *nv2a_vk_setting_value(int which, int value);
 int  nv2a_vk_setting_is(int which);
 void nv2a_vk_setting_choose(int which, int value);
-/* Back to what it is with no file: 3x, FXAA and 16x anisotropy, and the others
+/* Back to what it is with no file: fullscreen, 2x and 8x anisotropy, and the others
  * as built in. Its environment variable still wins. */
 void nv2a_vk_setting_default(int which);
 int  nv2a_vk_setting_default_is(int which);
