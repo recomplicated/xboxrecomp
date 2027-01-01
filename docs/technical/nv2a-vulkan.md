@@ -748,7 +748,7 @@ captures, and at 2x and 4x. On an RTX 3080 held at 450 MHz it adds 0.1 to 0.3 ms
 
 ### Textures made larger
 
-Experimental, off by default (`texture_upscale`, `RECOMP_NV2A_VK_TEXTURE_UPSCALE=on`);
+Off by default (`texture_upscale`, `RECOMP_NV2A_VK_TEXTURE_UPSCALE=on`);
 F7 switches it. A program of its own makes the larger pictures, ahead of playing; the
 renderer only looks for their files. The files are the title's own pictures: never pass them on.
 

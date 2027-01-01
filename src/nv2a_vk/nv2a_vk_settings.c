@@ -266,7 +266,7 @@ static const struct {
     { "texture_upscale", "RECOMP_NV2A_VK_TEXTURE_UPSCALE", ENV_HERE, kOff, kOffSays, upscale_is,
       upscale_set, 0, 0, 0,
       "Upscaled textures",
-      "Experimental. Uses sharper, 2x versions of the game's textures. Create them in the "
+      "Uses sharper, 2x versions of the game's textures. Create them in the "
       "launcher's Textures tab first.\n"
       "Uses up to 1 GB of video memory. Shortcut: F7." },
     { "menu_opened", NULL, 0, kOpened, NULL, menu_opened_is, menu_opened_set, 0, 0, 0,
