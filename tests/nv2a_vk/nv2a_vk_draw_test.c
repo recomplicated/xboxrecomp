@@ -6655,12 +6655,14 @@ static void test_settings(void)
     nv2a_vk_setting_choose(NV2A_VK_SET_WIDESCREEN, 0);
     CHECK(s_console_wide == 1 && set_to(NV2A_VK_SET_WIDESCREEN, "off"));
     CHECK(ini_is("# a line\nother=1\nnonsense\n"
-                 "scale=fit\nantialiasing=msaa4\nalpha_test_aa=soft\nanisotropy=16\n"
+                 "scale=fit\nantialiasing=msaa4\nantialiasing_on=on\nalpha_test_aa=soft\n"
+                 "anisotropy=16\n"
                  "aspect=16:9\nwidescreen=off\nfilter=point\nvsync=on\nfullscreen=on\n"));
     s_full = 0;                                 /* by the window's own key */
     nv2a_vk_settings_poll();
     CHECK(ini_is("# a line\nother=1\nnonsense\n"
-                 "scale=fit\nantialiasing=msaa4\nalpha_test_aa=soft\nanisotropy=16\n"
+                 "scale=fit\nantialiasing=msaa4\nantialiasing_on=on\nalpha_test_aa=soft\n"
+                 "anisotropy=16\n"
                  "aspect=16:9\nwidescreen=off\nfilter=point\nvsync=on\nfullscreen=off\n"));
 
     /* The developer options are not kept; what an older version wrote is not read,

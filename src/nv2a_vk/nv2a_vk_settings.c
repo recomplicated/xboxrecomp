@@ -395,6 +395,10 @@ void nv2a_vk_settings_env(void)
             k[i].set(v);
 }
 
+/* Whether any antialiasing is chosen, beside which: RecompLauncher grays a setting out by
+ * one word of one key, and transparency antialiasing needs any but "off". Never read here. */
+#define AA_ON "antialiasing_on"
+
 /* With the lock: its section of settings.ini, in the table's order. */
 static void save(void)
 {
@@ -404,9 +408,13 @@ static void save(void)
         return;
     for (i = 0; i < NV2A_VK_SETTINGS; i++)
         xr_settings_set(SECTION, k[i].name, NULL);
+    xr_settings_set(SECTION, AA_ON, NULL);
     for (i = 0; i < NV2A_VK_SETTINGS; i++)
-        if (s_saved[i])
+        if (s_saved[i]) {
             xr_settings_set(SECTION, k[i].name, k[i].values[s_saved[i] - 1]);
+            if (i == NV2A_VK_SET_AA && s_saved[i] > 1)
+                xr_settings_set(SECTION, AA_ON, "on");
+        }
     xr_settings_write();
 }
 
@@ -502,20 +510,38 @@ static void escaped(FILE *f, const char *s)
             fputc(*s, f);
 }
 
-void nv2a_vk_settings_describe(FILE *f)
+/* A file as an older version or a launcher left it, made what a launcher can read: it knows
+ * only today's words. */
+static void bring_up_to_date(void)
 {
     const char *vsync = k[NV2A_VK_SET_VSYNC].name;
     char word[64];
-    int i, v;
+    int v, on, changed = 0;
 
-    xr_settings_read();                 /* the files before settings.ini moved in */
-    /* A launcher knows only the words below: an old one is written as today's. */
+    if (!xr_settings_has(SECTION))
+        return;
     if (xr_setting_get(SECTION, vsync, word, sizeof word)
         && (v = value_of(NV2A_VK_SET_VSYNC, word)) >= 0
         && strcmp(word, k[NV2A_VK_SET_VSYNC].values[v]) != 0) {
         xr_settings_set(SECTION, vsync, k[NV2A_VK_SET_VSYNC].values[v]);
-        xr_settings_write();
+        changed = 1;
     }
+    on = xr_setting_get(SECTION, k[NV2A_VK_SET_AA].name, word, sizeof word)
+        && value_of(NV2A_VK_SET_AA, word) > 0;
+    if (on != (xr_setting_get(SECTION, AA_ON, word, sizeof word) && !strcmp(word, "on"))) {
+        xr_settings_set(SECTION, AA_ON, on ? "on" : NULL);
+        changed = 1;
+    }
+    if (changed)
+        xr_settings_write();
+}
+
+void nv2a_vk_settings_describe(FILE *f)
+{
+    int i, v;
+
+    xr_settings_read();                 /* the files before settings.ini moved in */
+    bring_up_to_date();
     nv2a_vk_settings_env();
     nv2a_vk_settings_load_from(NULL);   /* the defaults, as with no file */
     fputs("xr-settings 1\n", f);
@@ -541,6 +567,7 @@ void nv2a_vk_settings_describe(FILE *f)
 void nv2a_vk_settings_load(void)
 {
     xr_settings_read();
+    bring_up_to_date();
     apply();
 }
 
