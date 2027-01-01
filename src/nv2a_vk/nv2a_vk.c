@@ -102,6 +102,7 @@ typedef struct Surface {
     uint32_t copy_of, copy_version;     /* the picture it was rearranged from */
     uint64_t last_use;
     uint64_t checked;           /* the frame guest memory was last compared */
+    int      blurred;           /* last drawn into as at the title's size (find_blur()) */
     uint64_t deep;              /* the last in which a pass begun without depths needed them */
 } Surface;
 
@@ -251,6 +252,7 @@ static struct {
     VkShaderModule zeta_frag;           /* with stencils, if has_stencil_export */
     int has_stencil_export;
     int textures_via_ram;
+    uint32_t shown_w;                   /* of the last picture shown, as the title has it */
     uint32_t scale;                     /* what is drawn is larger than the title's:
                                          * images by this, all other sizes not */
     uint32_t samples;                   /* of a pixel, in what is drawn in depth */
@@ -2518,6 +2520,7 @@ static int rearrange(Surface *to, Surface *from)
     to->version++;
     to->copy_of = from->serial;
     to->copy_version = from->version;
+    to->blurred = from->blurred;
     return 1;
 }
 
@@ -2667,6 +2670,7 @@ static int surface_place(Surface *s, Surface **list, uint32_t n, int draw)
         s->version++;
         s->drawn = newest;
         s->copy_of = 0;
+        s->blurred = 0;
     }
     if (want) {
         check_surface(s, want);
@@ -3804,6 +3808,7 @@ typedef struct {
     uint64_t id;                        /* for s_hooks */
     uint32_t finer;                     /* of levels, above the title's: made larger */
     Texture *texture;
+    Surface *surface;                   /* without a texture: what was drawn, itself */
 } Sampled;
 
 static void sampled_texture(Sampled *out, Texture *t)
@@ -4221,6 +4226,7 @@ static int texture_drawn(const Texture *key, uint32_t color, Sampled *out)
         out->levels = 1;
         out->linear = i->linear;
         out->border = 0;
+        out->surface = src[0].s;
         s_stats.sampled++;
         return 1;
     }
@@ -6004,6 +6010,46 @@ static int depth_scale(const Nv2aVkDepth *d, float *out)
 static float s_edge_size[4][2];
 static Nv2aVkEdges s_edges;
 
+/* Of the draw being filled in: the surface each stage reads with a linear filter, or NULL. */
+static Surface *s_drawn[4];
+
+/* A title's blur reads what it drew at several points about a texel apart, and the filter
+ * fills the gaps. With texels a part as large it does not: a glow becomes copies of the
+ * light. So blurs are drawn as at the title's size: a few vertices into a picture smaller
+ * than the one shown, which read one surface three times, shrink it to a quarter or less, or
+ * read such a picture. What reads that afterwards, however large, reads texels as large. */
+static void find_blur(GpuDraw *d, const Nv2aRawBatch *b)
+{
+    static int on = -1;
+    uint32_t st, i, flags[4] = {0}, blur = 0;
+    int small;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_NV2A_VK_TITLE_BLUR");
+        on = !e || *e != '0';
+    }
+    small = b->target->clip_w < g.shown_w && b->index_count <= 6 && !b->state->depth_test_enable;
+    for (st = 0; on && g.scale > 1 && st < 4; st++) {
+        const Surface *s = s_drawn[st];
+        uint32_t same = 0;
+
+        if (!s)
+            continue;
+        for (i = 0; i < 4; i++)
+            same += s_drawn[i] == s;
+        if (s->blurred || (small && (same >= 3 || (b->target->clip_w * 4 <= s->w
+                                                   && b->target->clip_h * 4 <= s->h))))
+            flags[st] = 64 | g.scale << 8 | (s->blurred ? 4096 : 0);
+        blur |= flags[st];
+    }
+    for (st = 0; st < 4; st++)
+        if (flags[st])
+            d->stage[st].flags |= flags[st] | (small ? 128 : 0);
+    g.surf->blurred = small && blur;
+    if (g.surf->blurred)
+        d->flags |= FLAG_BLUR;
+}
+
 static void find_edges(GpuDraw *d, const Nv2aRawBatch *b, const Nv2aVkVertices *plan)
 {
     uint32_t st;
@@ -6083,6 +6129,9 @@ static void fill_stage(GpuDraw *d, const Nv2aRawBatch *b, uint32_t st, uint32_t 
     if (s_hooks && t.id)
         s_hooks->sampled(t.id, reg[0x08 / 4], filter, b->regs[0x030C / 4] & 1);
     s->flags |= (reg[0x0C / 4] >> 2) & 1;           /* ALPHA_KILL_ENABLE */
+    if (mode == 1 && t.kind == 1 && !t.texture && !(s->flags & 4)
+        && ((filter >> 24) & 0xF) != 1)
+        s_drawn[st] = t.surface;
     /* What the GPU drew (no t.texture) is as large as the picture: nothing is next to it. */
     if (mode == 1 && t.kind == 1 && t.texture && !(s->flags & 4)
         && ((filter >> 24) & 0xF) != 1) {
@@ -6194,8 +6243,10 @@ static void fill_draw(GpuDraw *d, const Nv2aRawBatch *b)
         d->alpha_func = b->state->alpha_func;
         d->alpha_ref = b->state->alpha_ref & 0xFF;
     }
+    memset(s_drawn, 0, sizeof s_drawn);
     for (st = 0; st < 4; st++)
         fill_stage(d, b, st, (d->stage_program >> (5 * st)) & 0x1F);
+    find_blur(d, b);
 }
 
 /* A draw or a clear into a target the card cannot draw: not drawn, counted
@@ -7276,12 +7327,15 @@ Nv2aVkAspect nv2a_vk_aspect_is(void) { return (Nv2aVkAspect)s_aspect; }
 
 static void present(const Nv2aPresent *p)
 {
-    uint32_t scale, samples;
+    uint32_t i, scale, samples;
 
     freed_surfaces();
     if (g.mode == NV2A_VK_COPYBACK_TOUCH)
         store_untracked();
     present_picture(p);
+    for (i = 0; i < MAX_SURFACES; i++)
+        if (s_surfaces[i].used && s_surfaces[i].va == p->va && s_surfaces[i].pitch == p->pitch)
+            g.shown_w = s_surfaces[i].w;
     g.surf = NULL;                      /* look at guest memory again */
     g.frame++;
     guest_writes_frame();
@@ -7606,6 +7660,7 @@ static int blit_on_card(const Nv2aBlit *b, uint64_t sbytes, uint64_t dbytes, uns
     d->color = s->color;
     d->drawn_w = s->drawn_w;
     surface_drawn(d);
+    d->blurred = s->blurred;
     surface_changed(d);
     memory_changed(b->dst, (uint32_t)dbytes, d);
     s_stats.blits_card++;

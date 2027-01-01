@@ -5055,6 +5055,114 @@ static void test_scale_most(void)
     flip();
 }
 
+/* What `from` has, drawn over all of a picture half or as large, `by` of its texels to the
+ * right and down, as a title blurs: the stage is set up three times. Corners `at` a pixel's
+ * edge or, as Direct3D's, centre. */
+static void blur_pass(uint32_t from, uint32_t color, uint32_t fw, uint32_t fh, uint32_t fpitch,
+                      uint32_t w, uint32_t h, float by, float at)
+{
+    uint32_t i, st;
+
+    for (st = 0; st < 3; st++) {
+        method(0x1B00 + 0x40 * st, from);
+        method(0x1B04 + 0x40 * st, 0x28u | color << 8 | 1u << 16);
+        method(0x1B08 + 0x40 * st, 0x00030303u);
+        method(0x1B0C + 0x40 * st, 0x4003FFC0u);
+        method(0x1B10 + 0x40 * st, fpitch << 16);
+        method(0x1B14 + 0x40 * st, 0x02022000u);
+        method(0x1B1C + 0x40 * st, fw << 16 | fh);
+    }
+    method(0x1E70, 1 | 1 << 5 | 1 << 10);
+    pass(8);
+    for (i = 0; i < 4; i++) {
+        float right = i == 1 || i == 2 ? 1.0f : 0.0f, low = i >= 2 ? 1.0f : 0.0f;
+
+        corner(i, right * (float)w + at, low * (float)h + at);
+        put_float(UV_AT + 8 * i, right * (float)fw + by);
+        put_float(UV_AT + 8 * i + 4, low * (float)fh + by);
+    }
+    drawn_as(8, 4);
+}
+
+/* A light a pixel wide and one of two, blurred twice, the first time to half the size (and
+ * 16 bits, dithered), and the last over the picture: what the two hold, and its pixels. */
+static void blurs(uint32_t scale, int samples, int bits16, float at, uint32_t b[128], uint32_t c[128], uint32_t shown[W])
+{
+    const uint32_t pitch = bits16 ? 32 : 64;
+    uint32_t i;
+
+    main_surface();
+    nv2a_vk_scale((int)scale);
+    nv2a_vk_samples(samples);
+    clear(0xFF000000u);
+    flip();
+    paint(A_AT, 32, 16, 128, 0x0128, 0xFF203040u);
+    rect(7, 0, 8, 16, 0xFFFFFFFFu);
+    rect(20, 5, 22, 6, 0xFFFFC080u);
+    rect(0, 11, 32, 12, 0xFF80FF40u);
+    paint(B_AT, 16, 8, pitch, bits16 ? 0x0123 : 0x0128, 0);
+    method(0x0310, (uint32_t)bits16);
+    blur_pass(A_AT, 0x12, 32, 16, 128, 16, 8, 0.93f, at);
+    method(0x0310, 0);
+    paint(C_AT, 16, 8, 64, 0x0128, 0xFF000000u);
+    blur_pass(B_AT, bits16 ? 0x11 : 0x12, 16, 8, pitch, 16, 8, 1.33f, at);
+    main_surface();
+    blur_pass(C_AT, 0x12, 16, 8, 64, W, H, 0.0f, 0.0f);
+    flip();
+    nv2a_vk_store();
+    for (i = 0; i < 128; i++) {
+        b[i] = bits16 ? *(const uint16_t *)(s_mem + B_AT + 2 * i) : word(B_AT + 4 * i);
+        c[i] = word(C_AT + 4 * i);
+    }
+    for (i = 0; i < W; i++)
+        shown[i] = pixel(i, 12);
+    method(0x1E70, 0);
+    pass(4);
+}
+
+/* A title's blur comes out as at its own size, at any scale. */
+static void test_title_blur(void)
+{
+    static uint32_t b[128], c[128], shown[W], b1[128], c1[128], shown1[W];
+    uint32_t n, i, kind;
+
+    setup();
+    for (kind = 0; kind < (nv2a_vk_samples_can(4) ? 8u : 4u); kind++) {
+        const int bits16 = kind & 1;
+        const float at = kind & 2 ? 0.5f : 0.0f;
+
+        blurs(1, 1, bits16, at, b1, c1, shown1);
+        for (i = 0; i < 16 && b1[i] == b1[0]; i++) { }
+        CHECK(i < 16);                              /* there is something there */
+        for (n = 2; n <= NV2A_VK_SCALES; n++) {
+            uint32_t first = 0, second = 0, over = 0, ties = 0;
+
+            blurs(n, kind & 4 ? 4 : 1, bits16, at, b, c, shown);
+            CHECK(nv2a_vk_scale_is() == (int)n);
+            for (i = 0; i < 128; i++) {
+                if (bits16) {                       /* a step, where a dither's tie fell */
+                    first += abs((int)(b[i] >> 11) - (int)(b1[i] >> 11)) > 1
+                          || abs((int)(b[i] >> 5 & 63) - (int)(b1[i] >> 5 & 63)) > 1
+                          || abs((int)(b[i] & 31) - (int)(b1[i] & 31)) > 1;
+                    ties += b[i] != b1[i];
+                } else
+                    first += !close_to(b[i], b1[i], 1);
+                second += !close_to(c[i], c1[i], bits16 ? 9 : 1);
+            }
+            for (i = 0; i < W; i++)
+                over += !close_to(shown[i], shown1[i], 6);  /* bends between the pixels' middles */
+            if (first || second || over)
+                printf("scale %u, kind %u: %u, %u and %u pixels differ\n", n, kind, first,
+                       second, over);
+            CHECK(!first && !second && !over && ties < 8);
+        }
+    }
+    nv2a_vk_samples(1);
+    nv2a_vk_scale(1);
+    main_surface();
+    flip();
+}
+
 /* Two letters of a font, side by side, one texel to a pixel, `wide` pixels each: a white
  * stroke in column 3 of each, and past the second's column 7 the font's next, all white.
  * What the second's last pixel takes of that, 0 to 255, and the stroke's. */
@@ -6299,6 +6407,7 @@ static void test_all(void)
     RUN(test_scale);
     RUN(test_scale_most);
     RUN(test_flat_edges);
+    RUN(test_title_blur);
     RUN(test_many);
     RUN(test_part_clear);
 }

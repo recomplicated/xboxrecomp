@@ -96,7 +96,7 @@ if(XBOXRECOMP_NV2A_VK)
     foreach(t test_alpha test_dither test_fade test_texture test_border test_combiners
               test_color_sum test_two_sided test_stages test_depth_textures test_depth_kinds
               test_w_buffer test_fog test_polygon_offset test_near_surfaces test_depth_corners test_lines_and_points test_many
-              test_formats test_scale test_fixed_states test_vertex_paths)
+              test_formats test_scale test_title_blur test_fixed_states test_vertex_paths)
         add_test(NAME nv2a-vk-shrunk.${t} COMMAND nv2a-vk-draw-test ${t})
         set_tests_properties(nv2a-vk-shrunk.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
             FAIL_REGULAR_EXPRESSION "could not be made smaller" ENVIRONMENT
@@ -117,7 +117,7 @@ if(XBOXRECOMP_NV2A_VK)
     # was drawn.
     set(tiles ${runs})
     list(FILTER tiles INCLUDE REGEX
-        "test_(whole_clears|clear|depth|float_depth|stencil|sizes|drawn.*|blit.*|late.*|touch.*|many|part_clear|w_buffer|title_over_depth|equal_depths|reports?|report_quiet|scale|present|refused|polygon_offset|depth_corners)$")
+        "test_(whole_clears|clear|depth|float_depth|stencil|sizes|drawn.*|blit.*|late.*|touch.*|many|part_clear|w_buffer|title_over_depth|equal_depths|reports?|report_quiet|scale|title_blur|present|refused|polygon_offset|depth_corners)$")
     foreach(t IN LISTS tiles)
         add_test(NAME nv2a-vk-tiles.${t} COMMAND nv2a-vk-draw-test ${t})
         set_tests_properties(nv2a-vk-tiles.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
@@ -128,7 +128,7 @@ if(XBOXRECOMP_NV2A_VK)
     foreach(t test_blits test_blit_on_card test_blit_through_memory test_title_over_depth
               test_cpu_writes test_drawn test_late test_touch test_texture test_formats test_sizes
               test_many test_clear test_part_clear test_depth_textures test_upscaled_drawn
-              test_upscaled_linear test_scale test_refused)
+              test_upscaled_linear test_scale test_title_blur test_refused)
         add_test(NAME nv2a-vk-written.${t} COMMAND nv2a-vk-draw-test ${t})
         set_tests_properties(nv2a-vk-written.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
             FAIL_REGULAR_EXPRESSION "cannot be noted" ENVIRONMENT
@@ -148,7 +148,7 @@ if(XBOXRECOMP_NV2A_VK)
     # The code for every card's quirks at once, on this one. The tests ask TILES what to expect.
     foreach(t test_alpha test_stencil test_depth test_clear test_many test_part_clear test_two_sided
               test_programs test_fixed_states test_depth_textures test_polygon_offset
-              test_scale test_reports test_depth_writers)
+              test_scale test_title_blur test_reports test_depth_writers)
         add_test(NAME nv2a-vk-quirks.${t} COMMAND nv2a-vk-draw-test ${t})
         set_tests_properties(nv2a-vk-quirks.${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit}
             ENVIRONMENT

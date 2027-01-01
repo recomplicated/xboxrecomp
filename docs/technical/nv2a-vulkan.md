@@ -715,6 +715,37 @@ or quad (no pixel drawn twice), one sample to a pixel. Anything else blends as
 the card does. The console's dithering of a fade leaves some pixels at the
 lowest level; its pattern is not known.
 
+### Blurs at a larger scale
+
+A title makes a glow in small pictures: the scene shrunk to a half or a quarter, then read
+at four points one to three texels apart, once across and once down. At its own size the
+linear filter fills what is between the points. At a scale of 3 a texel is a third as large,
+the gaps stay, and a light becomes several copies of itself. So these passes are drawn as at
+the title's size, in the larger picture: every pixel of one of the title's is the same
+(`find_blur()`, `title_texels()`; `RECOMP_NV2A_VK_TITLE_BLUR=0` to compare).
+
+- *Which:* six vertices or fewer, without a depth test, into a picture narrower than the one
+  last shown, that read one drawn surface in three stages or more, or one four times as wide
+  and high, or the picture of another such pass. What reads such a picture afterwards, of
+  any size, filters between texels as large as the title's.
+- *Where it is read:* at the centre of the title's pixel. That is the middle of ours, but for
+  a flat picture with its corners on the centres of pixels, which `emit()` moves so that its
+  first row is not lost: there it is the first of ours. It says which in the depth it
+  gives, as nothing tests it. A quarter of a texel off is enough to lose a white line to a
+  threshold just below white.
+- *What is read of the scene:* one of our pixels for each of the title's, next to the middle
+  at an even scale. Their mean would take a thin light below the threshold.
+- *Dithering* goes by the title's pixels too, or one pixel in four would always have the
+  same step of the pattern and the picture a tint.
+- *Left as it was:* a picture shrunk less than that in one read, which may be a copy of the
+  screen to draw with. Splinter Cell's glow starts with one, 640 to 512, and so is near its
+  look at 1x but not the same.
+
+Measured as the mean difference to 1x where it changes a picture, both smoothed, at 3x: in
+Burnout 3 3.4 to 1.2 of 255, in Fable 6.0 to 1.7, in OutRun 2 2.9 to 0.9, nearer in all 16
+captures, and at 2x and 4x. On an RTX 3080 held at 450 MHz it adds 0.1 to 0.3 ms to Burnout
+3's 2.4 to 3.0 ms a frame, and 0.1 to 0.6 to Splinter Cell's 2.8 to 7.5.
+
 ### Textures made larger
 
 Experimental, off by default (`texture_upscale`, `RECOMP_NV2A_VK_TEXTURE_UPSCALE=on`);

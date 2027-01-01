@@ -7,7 +7,9 @@ struct Stage {
     uint flags;         // 1: alpha kill, 2: the image has four border texels
                         // on each side, 4: depths, 8: four compared, 16: what
                         // is there is 1 over each, 32: read within limits
-                        // (nv2a_vk_edges.h)
+                        // (nv2a_vk_edges.h), 64: as at the title's size, 128: and
+                        // drawn so, bits 8-11: the scale then, 4096: of
+                        // what was drawn so
     vec2 scale;         // coordinates to normalised ones
     vec2 lum;           // bump luminance: scale, offset; or what a depth is
                         // taken times, both of them
@@ -35,6 +37,7 @@ struct Draw {
                         // 1 << 27: added here to the faded surface (faded())
                         // 1 << 28: each sample shaded, but as the pixel
                         // 1 << 29: push.projections is set
+                        // 1 << 30: as at the title's size (title_texels())
     uint alpha_func;    // 0: no test, else the GL compare function
     uint alpha_ref;
     uint fog_color;

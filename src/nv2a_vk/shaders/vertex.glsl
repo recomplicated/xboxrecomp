@@ -97,8 +97,11 @@ void emit(vec4 pos, vec4 d0, vec4 d1, vec4 b0, vec4 b1, float size, float fog, v
     // of one that is drawn, or the first row and column are left out. With
     // several samples, through the edge of one: none is covered in part.
     bool many = (draws[push.index].flags >> 12 & 3u) != 0u;
-    if ((larger != 0u || many) && pos.w == 1.0)
-        p = mix(p, p - 0.5 + (many ? 0.0 : 0.5 / float(larger)), equal(fract(p), vec2(0.5)));
+    bvec2 moved = bvec2(false);
+    if ((larger != 0u || many) && pos.w == 1.0) {
+        moved = equal(fract(p), vec2(0.5));
+        p = mix(p, p - 0.5 + (many ? 0.0 : 0.5 / float(larger)), moved);
+    }
 
 #ifdef RECIPROCAL
     // What the GPU interpolates is as linear across a triangle as 1 / w: that is
@@ -132,6 +135,9 @@ void emit(vec4 pos, vec4 d0, vec4 d1, vec4 b0, vec4 b1, float size, float fog, v
     if (was >= 0.0 && was <= pos.w)
         z = clamp(z, 0.0, pos.w);
 #endif
+    // A blur tests no depths: its own say which of the two were moved (title_texels()).
+    if ((draws[push.index].flags & 1u << 30) != 0u)
+        z = (0.125 + (moved.x ? 0.25 : 0.0) + (moved.y ? 0.5 : 0.0)) * pos.w;
 
     gl_Position = vec4((p.x * s.x - 1.0) * pos.w, (p.y * s.y - 1.0) * pos.w, z, pos.w);
     // Larger than 0: a driver may drop a point of no size, or NaN.

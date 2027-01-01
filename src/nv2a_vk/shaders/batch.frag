@@ -174,6 +174,37 @@ vec4 shadow(Stage s, vec2 uv, float ref)
     return vec4(mix(row.x, row.y, f.y));
 }
 
+// What was drawn, read as at the title's size: of each of its texels one of ours, in or by
+// the middle (a mean would dim a thin light), and a linear filter between those. With 128
+// what is drawn is as at the title's size too: all in one of its pixels read the same.
+vec4 title_texels(Stage s, vec2 uv)
+{
+    float k = float((s.flags >> 8) & 0xFu);
+    vec2 size = vec2(textureSize(sampler2D(images2d[s.image], samplers[s.smp]), 0));
+
+    if ((s.flags & 128u) != 0u) {
+        // The title's pixel's centre: ours in the middle, or the first if emit() moved it.
+        uint moved = uint(gl_FragCoord.z * 4.0);
+        float first = (draws[push.index].flags >> 12 & 3u) != 0u ? 0.0 : 0.5;
+        vec2 centre = mix(vec2(k * 0.5), vec2(first), bvec2((moved & 1u) != 0u, moved > 1u));
+        vec2 off = floor(gl_FragCoord.xy / k) * k + centre - gl_FragCoord.xy;
+        uv += dFdx(uv) * off.x + dFdy(uv) * off.y;
+    }
+    vec2 at = uv * size / k - 0.5, f = fract(at);
+    if ((s.flags & 4096u) != 0u)        // all of a texel is the same: where two meet
+        return textureLod(sampler2D(images2d[s.image], samplers[s.smp]),
+                          ((floor(at) + 1.0) * k + f - 0.5) / size, 0.0);
+    vec2 first = (floor(at) * k + floor(k * 0.5) + 0.5) / size, next = first + k / size;
+
+    return mix(mix(textureLod(sampler2D(images2d[s.image], samplers[s.smp]), first, 0.0),
+                   textureLod(sampler2D(images2d[s.image], samplers[s.smp]),
+                              vec2(next.x, first.y), 0.0), f.x),
+               mix(textureLod(sampler2D(images2d[s.image], samplers[s.smp]),
+                              vec2(first.x, next.y), 0.0),
+                   textureLod(sampler2D(images2d[s.image], samplers[s.smp]), next, 0.0), f.x),
+               f.y);
+}
+
 vec4 sample_stage(uint st, vec3 c)
 {
     Stage s = draws[push.index].stage[st];
@@ -192,6 +223,8 @@ vec4 sample_stage(uint st, vec3 c)
             uv += (1.0 - s.scale) * 0.5;    // of 0..1, the border left over
         if ((s.flags & 4u) != 0u)
             v = shadow(s, uv, c.z);
+        else if ((s.flags & 64u) != 0u)
+            v = title_texels(s, uv);
         else
             v = texture(sampler2D(images2d[s.image], samplers[s.smp]), uv FINER);
         break;
@@ -598,6 +631,9 @@ bool alpha_passes(float a)
 vec3 dither(vec3 c)
 {
     uvec2 p = uvec2(gl_FragCoord.xy);
+    uint all = draws[push.index].flags;
+    if ((all & 1u << 30) != 0u)
+        p /= all >> 16 & 0xFFu;
     uint q = p.x ^ p.y;
     uint n = (q & 1u) << 3 | (p.y & 1u) << 2 | (q & 2u) | ((p.y >> 1) & 1u);
     vec3 most = vec3(31.0, (state_flags() & 32u) != 0u ? 63.0 : 31.0, 31.0);
