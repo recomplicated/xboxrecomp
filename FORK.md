@@ -78,7 +78,7 @@ Picked from open upstream pull requests, also with `-x`:
 | Commit | Upstream | PR | Change |
 |---|---|---|---|
 | 316eb059 | 676a1171 | #491 (open) | apu: a 3D voice's right ear reaches the right speakers. Halo, the same 118 s before and after: bins 6 and 7 were 99.85% equal, now never |
-| c1b75944 | 58a15594 | #481 (open) | apu: HRTF taps are read as sign-magnitude bytes. Under test, not pinned: in Halo the far ear's bass comes out about 9 dB louder than the near ear's, as the PR warns; the per-ear normalisation in `hrtf_filter_set_target_params` is the suspect |
+| c1b75944 | 58a15594 | #481 (open) | apu: HRTF taps are read as sign-magnitude bytes. Replaced by 710bc928: on a console the byte is a sign, an exponent and a fraction |
 
 Ours, made with the picks (they sit among them, before the table below):
 
@@ -647,6 +647,9 @@ message (tag `integration-2026-12-10`). Not listed: this file's own commits.
 | ed09aa59 | nv2a_vk: upscaled textures are no longer called experimental | fork-only (the fork's menus) |
 | d318e3e7 | nv2a_vk: settings.ini says whether there is any antialiasing | fork-only (the fork's menus) |
 | 07731aff | nv2a_vk: a new player gets fullscreen, 2x and 8x anisotropy, and no FXAA | fork-only (the fork's menus) |
+| 710bc928 | apu: 3D voices are filtered as an Xbox filters them | not sent (candidate: corrects #481 and the taps' scaling; console evidence in ogxbox-audio-lab, hrtf v2) |
+| 13b42bf3 | apu: mixbins saturate after every voice, and a volume ramp starts at the old gain | not sent (candidate) |
+| 037bf1a0 | apu: a 3D voice's other sends are not filtered | not sent (candidate) |
 
 ## Work in flight
 
