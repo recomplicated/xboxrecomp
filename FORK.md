@@ -2,7 +2,7 @@
 
 [sp00nznet/xboxrecomp](https://github.com/sp00nznet/xboxrecomp) with the
 changes its recompiled games need. Since 2026-12-10 it no longer follows
-upstream's releases: `integration` stands on upstream v0.18.0, takes later
+upstream's releases: `main` stands on upstream v0.18.0, takes later
 upstream commits one at a time, by choice, and keeps its own versions of
 what upstream merged from it. This file is fork-only and never goes
 upstream.
@@ -11,21 +11,21 @@ upstream.
 
 | Branch | What it is |
 |---|---|
-| `main` | Upstream's `main`, unchanged. Nothing is committed here; it only fast-forwards. It is where picks are read from; `integration` is no longer rebased onto it. |
-| `integration` | Upstream v0.18.0 (37b61d58), then the upstream commits picked since (below), then ours. The games pin commits on it (`TOOLKIT_COMMIT`), below this file's commit. Rebuilt 2026-12-10 this way: tip before, tag `integration-2026-12-10`; the same tree squashed, tag `integration-2026-12-10-squashed`. Rebuilt 2026-11-28 from v0.18.0 before that (tag `integration-2026-11-28`). |
-| `pr/<name>` | One upstream pull request each, cut from `main`, often with a test the integration commit lacks. Rebased and force-pushed freely. |
-| `integration-<date or version>` (tags) | The integration branch's tip before each rewrite, so a game pinned to an older commit can still fetch it. |
+| `main` | Upstream v0.18.0 (37b61d58), then the upstream commits picked since (below), then ours. The games pin commits on it (`TOOLKIT_COMMIT`). Rebuilt 2026-12-10 this way: tip before, tag `integration-2026-12-10`; the same tree squashed, tag `integration-2026-12-10-squashed`. Rebuilt 2026-11-28 from v0.18.0 before that (tag `integration-2026-11-28`). Called `integration` until 2027-01-01. |
+| `integration` | The old name of `main`, left where it was on 2027-01-01 for build instructions that still clone it. Nothing is committed here. |
+| `pr/<name>` | One upstream pull request each, cut from upstream's `main` (`origin/main` in a clone whose `origin` is upstream), often with a test our commit lacks. Rebased and force-pushed freely. |
+| `integration-<date or version>` (tags) | This branch's tip before each rewrite made while it was called `integration` (a later one would be `main-<date>`), so a game pinned to an older commit can still fetch it. |
 
 ## Working rules
 
-- New work starts on `integration` (or a topic branch on `integration^`),
+- New work starts on `main` (or a topic branch from it),
   where the games can test it. One concern per commit, so it cherry-picks
-  cleanly onto a `pr/<name>` branch from `main`.
+  cleanly onto a `pr/<name>` branch from upstream's `main`.
 - Upstream is not merged as a whole. Each later upstream commit is read
   on its own, and one worth having is cherry-picked with `-x` onto
-  `integration^` (or ported by hand when it does not apply, saying so in
-  its message), with this file replayed on top. The picked list below
-  records it. `tools/fork/rebuild-integration.sh`, which rebased onto
+  `main` (or ported by hand when it does not apply, saying so in
+  its message). The picked list below records it.
+  `tools/fork/rebuild-integration.sh`, which rebased onto upstream's
   `main`, is retired.
 - Before force-pushing a rewritten branch, push its tag: older pins must
   stay reachable on GitHub.
@@ -36,10 +36,11 @@ upstream.
   pull request upstream needs. It runs every
   test project and pytest, not only the two the root build covers. A renderer or kernel call a test does not
   stub breaks only that test's link, and nothing else notices.
-- Games pin `integration^` (or the tip of a branch under "Work in
-  flight" that says so), never this
-  file's commit: it is amended and replayed on top at every change, so its
-  hash never lasts. Moving this file then needs no tag and no re-pin.
+- Games pin a commit on `main` (or the tip of a branch under "Work in
+  flight" that says so). This file changes in ordinary commits, after the
+  commits it lists; one that changes only this file needs no re-pin.
+- Nothing published on `main` is amended or force-pushed, except a
+  rewrite whose old tip was tagged and pushed first.
 - Keep the tables below current: a row per commit, updated when a PR
   opens, merges or closes. A commit of ours that upstream merges keeps its
   row: this branch keeps its own version.
@@ -104,9 +105,9 @@ Ours on top of the picks, 2026-12-10, oldest first. "Merged in v0.19.0"
 was taken upstream and stays here as our own commit (upstream's copy may
 differ and is not picked); "closed" was turned down; "not sent" is meant
 for upstream but has no PR; "fork-only" stays here. "Applies to `main`
-alone" was checked 2026-11-30 against v0.18.0. Squashed 2026-12-10: a
+alone" means upstream's `main`, and was checked 2026-11-30 against v0.18.0. Squashed 2026-12-10: a
 commit that folds in others names them, with their old hashes, in its
-message (tag `integration-2026-12-10`). Not listed: this file's commit.
+message (tag `integration-2026-12-10`). Not listed: this file's own commits.
 
 | Commit | Change | Status |
 |---|---|---|
