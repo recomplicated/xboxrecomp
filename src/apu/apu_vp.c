@@ -255,6 +255,8 @@ static void set_notify_status(MCPXAPUState *d, uint32_t v, int notifier,
  * Filter helpers
  * ============================================================ */
 
+#define MIXBIN_MAX (8388607.0f / 8388608.0f)
+
 static void voice_reset_filters(MCPXAPUState *d, uint16_t v)
 {
     assert(v < MCPX_HW_MAX_VOICES);
@@ -2189,14 +2191,18 @@ static void voice_process(MCPXAPUState *d,
          * toward them rather than jumping. Stepping to each frame's level
          * every 32 samples turned a voice whose volume the title changes
          * every frame (an engine that follows the revs) into a buzz at the
-         * frame rate. Ramp from the gain the last frame ended on. */
+         * frame rate. Ramp from the gain the last frame ended on: an Xbox
+         * plays the first sample at the old gain, then a 32nd of the way
+         * more each sample. */
         MCPXAPUVoiceFilter *f = &d->vp.filters[v];
         float g0 = f->gain_valid ? f->gain_prev[b] : g;
         float step = (g - g0) / NUM_SAMPLES_PER_FRAME;
         f->gain_prev[b] = g;
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-            mixbins[bin[b]][i] +=
-                (g0 + step * (i + 1)) * samples[i][ch % output_channels];
+            /* A bin is 24 bits wide and saturates after every voice. */
+            float sum = mixbins[bin[b]][i]
+                        + (g0 + step * i) * samples[i][ch % output_channels];
+            mixbins[bin[b]][i] = fminf(fmaxf(sum, -1.0f), MIXBIN_MAX);
         }
     }
     d->vp.filters[v].gain_valid = true;

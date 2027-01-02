@@ -215,7 +215,7 @@ static void gain_ramps_across_a_frame(void)
     set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLA, vola_full);
     voice_process(&d, mixbins, d.vp.sample_buf, v, 0);
     for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
-        if (mixbins[1][i] != 1.0f) {
+        if (fabsf(mixbins[1][i] - 1.0f) > 1e-6f) {
             CHECK(0, "frame 1 sample %d is %f, expected the voice's level 1.0",
                   i, mixbins[1][i]);
             break;
@@ -225,7 +225,7 @@ static void gain_ramps_across_a_frame(void)
     set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLA, vola_silent);
     voice_process(&d, mixbins, d.vp.sample_buf, v, 0);
     for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-        float expect = 1.0f - (float)(i + 1) / NUM_SAMPLES_PER_FRAME;
+        float expect = 1.0f - (float)i / NUM_SAMPLES_PER_FRAME;
         if (fabsf(mixbins[1][i] - expect) > 1e-6f) {
             CHECK(0, "frame 2 sample %d is %f, expected the ramp's %f",
                   i, mixbins[1][i], expect);
@@ -374,6 +374,33 @@ static void hrtf_filter_matches_console(void)
     CHECK(f.itd_cur < 20.0f, "delay there after 20 frames");
     hrtf_run(&f, 0, 1, out);
     CHECK(f.itd_cur == 20.0f, "delay after 21 frames %f", f.itd_cur);
+}
+
+/* Three voices into one bin: 1, 1, then -1. Each sum is clamped, so what is
+ * left is about 0, not 1. */
+static void mixbins_saturate_after_each_voice(void)
+{
+    static MCPXAPUState d;
+    static float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
+
+    memset(s_ram, 0, RAM_SIZE);
+    memset(&d, 0, sizeof(d));
+    memset(mixbins, 0, sizeof(mixbins));
+    d.regs[NV_PAPU_VPVADDR] = VOICE_BASE;
+    for (uint16_t v = 100; v < 103; v++) {
+        set_voice_reg(v, NV_PAVS_VOICE_CFG_FMT,
+                      NV_PAVS_VOICE_CFG_FMT_MULTIPASS | (20u << 16));
+        set_voice_reg(v, NV_PAVS_VOICE_PAR_STATE, NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
+        set_voice_reg(v, NV_PAVS_VOICE_CFG_VBIN, 1);
+        set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLA,
+                      0xFFFFFFFFu & ~NV_PAVS_VOICE_TAR_VOLA_VOLUME0);
+        set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLB, 0xFFFFFFFFu);
+        set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLC, 0xFFFFFFFFu);
+        for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
+            mixbins[20][i] = v == 102 ? -1.0f : 1.0f;
+        voice_process(&d, mixbins, d.vp.sample_buf, v, 0);
+    }
+    CHECK(fabsf(mixbins[1][5]) < 1e-6f, "1 + 1 - 1 left %f, expected 0", mixbins[1][5]);
 }
 
 /* voice_set_mask from two threads on two fields of one word, as the frame
@@ -1184,6 +1211,7 @@ int main(void)
     mono_hrtf_keeps_binaural_channels();
     hrir_taps_match_console();
     hrtf_filter_matches_console();
+    mixbins_saturate_after_each_voice();
     voice_fields_survive_concurrent_writes();
     idle_traps_take_turns();
     ssl_empty_list_passes_on();
