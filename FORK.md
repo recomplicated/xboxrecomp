@@ -650,6 +650,7 @@ message (tag `integration-2026-12-10`). Not listed: this file's own commits.
 | 710bc928 | apu: 3D voices are filtered as an Xbox filters them | not sent (candidate: corrects #481 and the taps' scaling; console evidence in ogxbox-audio-lab, hrtf v2) |
 | 13b42bf3 | apu: mixbins saturate after every voice, and a volume ramp starts at the old gain | not sent (candidate) |
 | 037bf1a0 | apu: a 3D voice's other sends are not filtered | not sent (candidate) |
+| 46438520 | apu: a 3D voice without a filter plays into its own bins | not sent (candidate; console evidence in ogxbox-audio-lab, hrtf v3 and v4) |
 
 ## Work in flight
 
