@@ -378,17 +378,22 @@ static bool is_voice_locked(MCPXAPUState *d, uint16_t v)
  * HRIR coefficient setter
  * ============================================================ */
 
-/* A tap is a sign-magnitude byte: bit 7 the sign, bits 0-6 the magnitude in
- * 1/128. Read as two's complement every negative tap turned into
- * -(128 - magnitude), so the smallest ones became the largest and a title's
- * impulse responses never decayed. */
+/* A tap is a small floating-point number, as an Xbox plays all 256 (the
+ * audio lab's hrtf v2): bit 7 the sign, bits 6-4 an exponent, bits 3-0 a
+ * fraction. Exponent 0 is the fraction in 1/2048; above it 16 is added and
+ * every step doubles, up to 124/128. */
+static float hrir_tap(uint8_t value)
+{
+    int e = (value >> 4) & 7, m = value & 15;
+    float a = (float)(e ? (16 + m) << (e - 1) : m) / 2048.0f;
+    return (value & 0x80) ? -a : a;
+}
+
 static void set_hrir_coeff_tar(MCPXAPUState *d, int channel, int coeff_idx,
                                uint8_t value)
 {
     int entry = d->vp.hrtf.current_entry;
-    float magnitude = (value & 0x7F) / 128.0f;
-    d->vp.hrtf.entries[entry].hrir[channel][coeff_idx] =
-        (value & 0x80) ? -magnitude : magnitude;
+    d->vp.hrtf.entries[entry].hrir[channel][coeff_idx] = hrir_tap(value);
 }
 
 /* ============================================================
@@ -2166,7 +2171,6 @@ static void voice_process(MCPXAPUState *d,
     /* Mix into bins */
     for (int b = 0; b < 8; b++) {
         float g = ea_value;
-        float hr;
         /* Which of the voice's two channels this slot takes. The slots
          * alternate left, right, except a 3D voice's first four, the HRTF
          * submixes. DirectSound programs those front left, back left, front
@@ -2175,12 +2179,11 @@ static void voice_process(MCPXAPUState *d,
          * Alternating here gave both front speakers the left ear, and every
          * 3D sound came out in the middle. */
         int ch = b;
-        if ((v < MCPX_HW_MAX_3D_VOICES) && (b < 4)) {
-            hr = (float)(1 << d->vp.hrtf_headroom);
+        if ((v < MCPX_HW_MAX_3D_VOICES) && (b < 4))
             ch = b >> 1;
-        } else {
-            hr = (float)(1 << d->vp.submix_headroom[bin[b]]);
-        }
+        /* The bin's own headroom, for a 3D voice's submixes too: an Xbox
+         * plays them the same with SET_HRTF_HEADROOM at 0, 1, 2 and 7. */
+        float hr = (float)(1 << d->vp.submix_headroom[bin[b]]);
         g *= attenuate(vol[b]) / hr;
         /* The volumes are target registers: the hardware moves the level
          * toward them rather than jumping. Stepping to each frame's level

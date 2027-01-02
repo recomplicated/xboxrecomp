@@ -197,7 +197,7 @@ static inline float run_svf(sv_filter *sv, float in) {
 #define HRTF_NUM_TAPS           31
 #define HRTF_MAX_DELAY_SAMPLES  42
 #define HRTF_BUFLEN             (HRTF_NUM_TAPS + HRTF_MAX_DELAY_SAMPLES)
-#define HRTF_PARAM_SMOOTH_ALPHA 0.01f
+#define HRTF_DELAY_STEP         (511.0f / 512.0f)   /* the most in a frame */
 
 typedef struct {
     int buf_pos;
@@ -208,6 +208,7 @@ typedef struct {
     } ch[2];
     float itd_cur;
     float itd_tar;
+    bool started;       /* a new voice takes its filter and delay at once */
 } HrtfFilter;
 
 static inline void hrtf_filter_init(HrtfFilter *f) {
@@ -216,54 +217,57 @@ static inline void hrtf_filter_init(HrtfFilter *f) {
 
 static inline void hrtf_filter_clear_history(HrtfFilter *f) {
     f->buf_pos = 0;
+    f->started = false;
     memset(f->ch[0].buf, 0, sizeof(f->ch[0].buf));
     memset(f->ch[1].buf, 0, sizeof(f->ch[1].buf));
 }
 
+/* As an Xbox does it (v1.4, the audio lab's hrtf v2): the taps are used as
+ * they are, whatever they add up to, and a delay of 42 samples or more is
+ * none at all. */
 static inline void
 hrtf_filter_set_target_params(HrtfFilter *f, float hrir_coeff[2][HRTF_NUM_TAPS],
                               float itd) {
-    f->itd_tar = fmaxf(-(float)HRTF_MAX_DELAY_SAMPLES,
-                        fminf(itd, (float)HRTF_MAX_DELAY_SAMPLES));
-    for (int ch = 0; ch < 2; ch++) {
-        float *coeff = f->ch[ch].hrir_coeff_tar;
-        memcpy(coeff, hrir_coeff[ch], sizeof(f->ch[ch].hrir_coeff_tar));
-        float s = 0.0f;
-        for (int k = 0; k < HRTF_NUM_TAPS; k++) {
-            s += fabsf(coeff[k]);
-        }
-        if (s == 0.0f || s == 1.0f) break;
-        for (int k = 0; k < HRTF_NUM_TAPS; k++) {
-            coeff[k] /= s;
-        }
-    }
+    f->itd_tar = fabsf(itd) < HRTF_MAX_DELAY_SAMPLES ? itd : 0.0f;
+    for (int ch = 0; ch < 2; ch++)
+        memcpy(f->ch[ch].hrir_coeff_tar, hrir_coeff[ch],
+               sizeof(f->ch[ch].hrir_coeff_tar));
 }
 
-static inline float hrtf_filter_smooth_param(float cur, float tar) {
-    return cur + HRTF_PARAM_SMOOTH_ALPHA * (tar - cur);
-}
-
-static inline void hrtf_filter_step_parameters(HrtfFilter *f) {
-    for (int ch = 0; ch < 2; ch++) {
-        float *cc = f->ch[ch].hrir_coeff_cur;
-        float *ct = f->ch[ch].hrir_coeff_tar;
-        for (int k = 0; k < HRTF_NUM_TAPS; k++) {
-            cc[k] = hrtf_filter_smooth_param(cc[k], ct[k]);
-        }
-    }
-    f->itd_cur = hrtf_filter_smooth_param(f->itd_cur, f->itd_tar);
-}
-
+/* One frame. New taps come in on a straight line over the frame, its first
+ * sample still the old ones; the delay moves at most HRTF_DELAY_STEP, through
+ * zero when it changes ears. The console's delay also stands still for a
+ * sample wherever it passes a whole one, which is not done here. */
 static inline void hrtf_filter_process(HrtfFilter *f,
                                        float in[][2],
                                        float out[][2]) {
+    float step[2][HRTF_NUM_TAPS];
+    bool moving[2];
+
+    if (!f->started) {
+        for (int ch = 0; ch < 2; ch++)
+            memcpy(f->ch[ch].hrir_coeff_cur, f->ch[ch].hrir_coeff_tar,
+                   sizeof(f->ch[ch].hrir_coeff_cur));
+        f->itd_cur = f->itd_tar;
+        f->started = true;
+    }
+    for (int ch = 0; ch < 2; ch++) {
+        moving[ch] = memcmp(f->ch[ch].hrir_coeff_cur, f->ch[ch].hrir_coeff_tar,
+                            sizeof(f->ch[ch].hrir_coeff_cur)) != 0;
+        for (int k = 0; moving[ch] && k < HRTF_NUM_TAPS; k++)
+            step[ch][k] = (f->ch[ch].hrir_coeff_tar[k] - f->ch[ch].hrir_coeff_cur[k])
+                          / HRTF_SAMPLES_PER_FRAME;
+    }
+    float itd_end = f->itd_cur + fminf(fmaxf(f->itd_tar - f->itd_cur, -HRTF_DELAY_STEP),
+                                       HRTF_DELAY_STEP);
+    float itd_step = (itd_end - f->itd_cur) / HRTF_SAMPLES_PER_FRAME;
+
     for (int n = 0; n < HRTF_SAMPLES_PER_FRAME; n++) {
-        hrtf_filter_step_parameters(f);
         for (int ch = 0; ch < 2; ch++) {
             float *buf = f->ch[ch].buf;
             float *coeff = f->ch[ch].hrir_coeff_cur;
             buf[f->buf_pos] = in[n][ch];
-            float d = f->itd_cur * (ch == 0 ? +1.0f : -1.0f);
+            float d = (f->itd_cur + itd_step * n) * (ch == 0 ? +1.0f : -1.0f);
             if (d < 0.0f) d = 0.0f;
             int di = (int)d;
             float dfrac = d - di;
@@ -278,9 +282,16 @@ static inline void hrtf_filter_process(HrtfFilter *f,
                 acc += coeff[k] * s;
             }
             out[n][ch] = acc;
+            if (moving[ch])
+                for (int k = 0; k < HRTF_NUM_TAPS; k++)
+                    coeff[k] += step[ch][k];
         }
         f->buf_pos = (f->buf_pos + 1) % HRTF_BUFLEN;
     }
+    for (int ch = 0; ch < 2; ch++)
+        memcpy(f->ch[ch].hrir_coeff_cur, f->ch[ch].hrir_coeff_tar,
+               sizeof(f->ch[ch].hrir_coeff_cur));
+    f->itd_cur = itd_end;
 }
 
 /* ============================================================

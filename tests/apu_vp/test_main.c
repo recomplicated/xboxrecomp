@@ -287,13 +287,15 @@ static void mono_hrtf_keeps_binaural_channels(void)
 }
 
 /* A title loads HRTF entry 5: two taps per ear in each SET_HRIR word, the
- * last tap and the delay in SET_HRIR_X. */
-static void hrir_taps_are_sign_magnitude(void)
+ * last tap and the delay in SET_HRIR_X. What an Xbox plays for a byte, in
+ * 1/2048 (the audio lab's hrtf v2 heard all 256). */
+static void hrir_taps_match_console(void)
 {
     static MCPXAPUState d;
-    static const struct { uint8_t raw; int magnitude; } tap[] = {
-        { 0x01, 1 }, { 0x7F, 127 }, { 0x81, -1 }, { 0xC0, -64 },
-        { 0xFF, -127 }, { 0x80, 0 }, { 0x00, 0 },
+    static const struct { uint8_t raw; int level; } tap[] = {
+        { 0x00, 0 }, { 0x80, 0 }, { 0x01, 1 }, { 0x81, -1 }, { 0x0F, 15 },
+        { 0x10, 16 }, { 0x1F, 31 }, { 0x20, 32 }, { 0x2D, 58 }, { 0x3F, 124 },
+        { 0x40, 128 }, { 0xC0, -128 }, { 0x75, 1344 }, { 0x7F, 1984 }, { 0xFF, -1984 },
     };
 
     memset(s_ram, 0, RAM_SIZE);
@@ -301,7 +303,7 @@ static void hrir_taps_are_sign_magnitude(void)
     d.regs[NV_PAPU_VPVADDR] = VOICE_BASE;
     mcpx_apu_vp_write(&d, NV1BA0_PIO_SET_CURRENT_HRTF_ENTRY, 5, 4);
     for (unsigned i = 0; i < sizeof(tap) / sizeof(tap[0]); i++) {
-        const float expect = tap[i].magnitude / 128.0f;
+        const float expect = tap[i].level / 2048.0f;
         const float (*h)[HRTF_NUM_TAPS] = d.vp.hrtf.entries[5].hrir;
 
         mcpx_apu_vp_write(&d, NV1BA0_PIO_SET_HRIR + 4, tap[i].raw * 0x01010101u, 4);
@@ -311,6 +313,67 @@ static void hrir_taps_are_sign_magnitude(void)
                   "tap byte 0x%02X, ear %d: %f %f %f, expected %f", tap[i].raw,
                   ch, h[ch][2], h[ch][3], h[ch][30], expect);
     }
+}
+
+/* Runs a constant 1.0 or one impulse at the first sample through f. */
+static void hrtf_run(HrtfFilter *f, int impulse, int frames, float out[][2])
+{
+    for (int n = 0; n < frames; n++) {
+        float in[NUM_SAMPLES_PER_FRAME][2] = {{0}};
+
+        for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
+            in[i][0] = in[i][1] = !impulse || (n == 0 && i == 0) ? 1.0f : 0.0f;
+        hrtf_filter_process(f, in, out + n * NUM_SAMPLES_PER_FRAME);
+    }
+}
+
+static void hrtf_filter_matches_console(void)
+{
+    static HrtfFilter f;
+    static float out[NUM_SAMPLES_PER_FRAME * 24][2];
+    float h[2][HRTF_NUM_TAPS] = {{0}};
+
+    /* A new voice: taps as they are, in place at once, the left ear late. */
+    h[0][0] = 0.25f; h[0][1] = 0.5f; h[1][0] = 0.125f;
+    hrtf_filter_init(&f);
+    hrtf_filter_set_target_params(&f, h, 20.0f);
+    hrtf_run(&f, 1, 2, out);
+    CHECK(out[20][0] == 0.25f && out[21][0] == 0.5f && out[0][1] == 0.125f
+          && out[0][0] == 0.0f && out[20][1] == 0.0f,
+          "new voice: left %f %f at 20, right %f at 0", out[20][0], out[21][0], out[0][1]);
+
+    /* 42 samples or more: no delay, in either ear. */
+    for (int s = -1; s <= 1; s += 2) {
+        hrtf_filter_init(&f);
+        hrtf_filter_set_target_params(&f, h, 42.0f * s);
+        hrtf_run(&f, 1, 2, out);
+        CHECK(out[0][0] == 0.25f && out[0][1] == 0.125f,
+              "delay %d: %f %f at 0", 42 * s, out[0][0], out[0][1]);
+    }
+
+    /* New taps on a constant: a line over one frame, from the old level. */
+    hrtf_filter_init(&f);
+    hrtf_filter_set_target_params(&f, h, 0.0f);
+    hrtf_run(&f, 0, 2, out);
+    h[0][1] = 0.0f;
+    hrtf_filter_set_target_params(&f, h, 0.0f);
+    hrtf_run(&f, 0, 2, out);
+    for (int i = 0; i < 2 * NUM_SAMPLES_PER_FRAME; i++) {
+        float want = 0.25f + (i < 32 ? 0.5f * (32 - i) / 32 : 0.0f);
+        if (fabsf(out[i][0] - want) > 1e-5f) {
+            CHECK(0, "changed taps, sample %d: %f, expected %f", i, out[i][0], want);
+            break;
+        }
+    }
+
+    /* The delay 0 to 20: 511/512 of a sample a frame, so 21 frames. */
+    hrtf_filter_set_target_params(&f, h, 20.0f);
+    hrtf_run(&f, 0, 1, out);
+    CHECK(f.itd_cur == 511.0f / 512.0f, "delay after a frame %f", f.itd_cur);
+    hrtf_run(&f, 0, 19, out);
+    CHECK(f.itd_cur < 20.0f, "delay there after 20 frames");
+    hrtf_run(&f, 0, 1, out);
+    CHECK(f.itd_cur == 20.0f, "delay after 21 frames %f", f.itd_cur);
 }
 
 /* voice_set_mask from two threads on two fields of one word, as the frame
@@ -1119,7 +1182,8 @@ int main(void)
     adpcm_whole_field_fits();
     gain_ramps_across_a_frame();
     mono_hrtf_keeps_binaural_channels();
-    hrir_taps_are_sign_magnitude();
+    hrir_taps_match_console();
+    hrtf_filter_matches_console();
     voice_fields_survive_concurrent_writes();
     idle_traps_take_turns();
     ssl_empty_list_passes_on();
@@ -1148,7 +1212,7 @@ int main(void)
     puts("PASS: every ADPCM block count the descriptor can name decodes, "
          "VOICE_LOCK waits only for its own voice, and volume "
          "changes ramp across a frame; mono HRTF keeps both output channels; "
-         "HRTF taps are read as sign-magnitude; "
+         "HRTF taps, delay and levels are the console's; "
          "voice fields survive concurrent writes; "
          "idle-voice traps take turns; "
          "a stream voice passes through an empty segment list; "
