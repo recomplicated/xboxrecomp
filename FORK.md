@@ -78,6 +78,7 @@ Picked from open upstream pull requests, also with `-x`:
 | Commit | Upstream | PR | Change |
 |---|---|---|---|
 | 316eb059 | 676a1171 | #491 (open) | apu: a 3D voice's right ear reaches the right speakers. Halo, the same 118 s before and after: bins 6 and 7 were 99.85% equal, now never |
+| c1b75944 | 58a15594 | #481 (open) | apu: HRTF taps are read as sign-magnitude bytes. Under test, not pinned: in Halo the far ear's bass comes out about 9 dB louder than the near ear's, as the PR warns; the per-ear normalisation in `hrtf_filter_set_target_params` is the suspect |
 
 Ours, made with the picks (they sit among them, before the table below):
 
