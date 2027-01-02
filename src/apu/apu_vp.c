@@ -2079,7 +2079,14 @@ static void voice_process(MCPXAPUState *d,
     bin[6] = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT, NV_PAVS_VOICE_CFG_FMT_V6BIN);
     bin[7] = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT, NV_PAVS_VOICE_CFG_FMT_V7BIN);
 
-    if (v < MCPX_HW_MAX_3D_VOICES) {
+    /* A 3D voice with a filter plays its first four slots into the HRTF
+     * submixes, whatever bins it names itself; one without a filter plays
+     * into its own, like a 2D voice (console, the audio lab's hrtf v3, v4). */
+    bool filtered = v < MCPX_HW_MAX_3D_VOICES &&
+                    voice_get_mask(d, v, NV_PAVS_VOICE_CFG_HRTF_TARGET,
+                                   NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE)
+                        != HRTF_NULL_HANDLE;
+    if (filtered) {
         bin[0] = d->vp.hrtf_submix[0];
         bin[1] = d->vp.hrtf_submix[1];
         bin[2] = d->vp.hrtf_submix[2];
@@ -2151,15 +2158,10 @@ static void voice_process(MCPXAPUState *d,
     float ears[NUM_SAMPLES_PER_FRAME][2];
     const float (*submix)[2] = (const float (*)[2])samples;
     int submix_channels = output_channels;
-    if (v < MCPX_HW_MAX_3D_VOICES && g_config.audio.hrtf && hrtf_on) {
-        uint16_t hrtf_handle =
-            (uint16_t)voice_get_mask(d, v, NV_PAVS_VOICE_CFG_HRTF_TARGET,
-                                     NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE);
-        if (hrtf_handle != HRTF_NULL_HANDLE) {
-            hrtf_filter_process(&d->vp.filters[v].hrtf, samples, ears);
-            submix = (const float (*)[2])ears;
-            submix_channels = 2;
-        }
+    if (filtered && g_config.audio.hrtf && hrtf_on) {
+        hrtf_filter_process(&d->vp.filters[v].hrtf, samples, ears);
+        submix = (const float (*)[2])ears;
+        submix_channels = 2;
     }
 
     if (apu_stats_on()) {
@@ -2178,7 +2180,7 @@ static void voice_process(MCPXAPUState *d,
     for (int b = 0; b < 8; b++) {
         float g = ea_value;
         /* Which of the voice's two channels this slot takes. The slots
-         * alternate left, right, except a 3D voice's first four, the HRTF
+         * alternate left, right, except a filtered 3D voice's first four, the HRTF
          * submixes. DirectSound programs those front left, back left, front
          * right, back right (0x09070806 in SET_HRTF_SUBMIXES), so the first
          * two are the left ear's and the next two the right ear's.
@@ -2186,7 +2188,7 @@ static void voice_process(MCPXAPUState *d,
          * 3D sound came out in the middle. */
         const float (*from)[2] = (const float (*)[2])samples;
         int ch = b % output_channels;
-        if ((v < MCPX_HW_MAX_3D_VOICES) && (b < 4)) {
+        if (filtered && b < 4) {
             /* Only these are filtered: an Xbox sends the other slots, a
              * reverb's for one, the voice as it was. */
             from = submix;

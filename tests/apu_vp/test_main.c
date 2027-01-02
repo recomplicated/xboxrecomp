@@ -289,6 +289,48 @@ static void mono_hrtf_keeps_binaural_channels(void)
     }
 }
 
+/* A 3D voice names bins 0-3 itself, the submixes are 6, 8, 7, 9: with a
+ * filter it plays into the submixes only, without one into its own only. */
+static void hrtf_voice_without_filter_uses_its_own_bins(void)
+{
+    static MCPXAPUState d;
+    static float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
+    const uint16_t v = 0;
+
+    for (int filtered = 0; filtered < 2; filtered++) {
+        memset(s_ram, 0, RAM_SIZE);
+        memset(&d, 0, sizeof(d));
+        memset(mixbins, 0, sizeof(mixbins));
+        d.regs[NV_PAPU_VPVADDR] = VOICE_BASE;
+        fe_method(&d, NV1BA0_PIO_SET_HRTF_SUBMIXES, 0x09070806);
+        set_voice_reg(v, NV_PAVS_VOICE_CFG_FMT,
+                      NV_PAVS_VOICE_CFG_FMT_MULTIPASS | (20u << 16));
+        set_voice_reg(v, NV_PAVS_VOICE_PAR_STATE, NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
+        set_voice_reg(v, NV_PAVS_VOICE_CFG_HRTF_TARGET, filtered ? 0 : HRTF_NULL_HANDLE);
+        set_voice_reg(v, NV_PAVS_VOICE_CFG_VBIN, 0u | 1u << 5 | 2u << 10 | 3u << 16);
+        set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLA,
+                      0xFFFFFFFFu & ~NV_PAVS_VOICE_TAR_VOLA_VOLUME0
+                                  & ~NV_PAVS_VOICE_TAR_VOLA_VOLUME1);
+        set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLB,
+                      0xFFFFFFFFu & ~NV_PAVS_VOICE_TAR_VOLB_VOLUME2
+                                  & ~NV_PAVS_VOICE_TAR_VOLB_VOLUME3);
+        set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLC, 0xFFFFFFFFu);
+        for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
+            mixbins[20][i] = 0.5f;
+        for (int ch = 0; ch < 2; ch++)
+            d.vp.filters[v].hrtf.ch[ch].hrir_coeff_tar[0] = 1.0f;
+
+        voice_process(&d, mixbins, d.vp.sample_buf, v, 0);
+        for (int b = 0; b < 4; b++) {
+            float own = mixbins[b][5], sub = mixbins[6 + b][5];
+            CHECK(fabsf(own - (filtered ? 0.0f : 0.5f)) < 1e-6f &&
+                  fabsf(sub - (filtered ? 0.5f : 0.0f)) < 1e-6f,
+                  "%s filter: own bin %d has %f, submix %d has %f",
+                  filtered ? "with a" : "no", b, own, 6 + b, sub);
+        }
+    }
+}
+
 /* A title loads HRTF entry 5: two taps per ear in each SET_HRIR word, the
  * last tap and the delay in SET_HRIR_X. What an Xbox plays for a byte, in
  * 1/2048 (the audio lab's hrtf v2 heard all 256). */
@@ -1212,6 +1254,7 @@ int main(void)
     adpcm_whole_field_fits();
     gain_ramps_across_a_frame();
     mono_hrtf_keeps_binaural_channels();
+    hrtf_voice_without_filter_uses_its_own_bins();
     hrir_taps_match_console();
     hrtf_filter_matches_console();
     mixbins_saturate_after_each_voice();
