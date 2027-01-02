@@ -73,6 +73,12 @@ message names its upstream commit), in upstream's order.
 | 657b8247 | dc94e85d | #352 | templates: optional --toml path that emits a game.toml |
 | 187aa348 | 48ac37f6 | #352 | tools/new_game: a quoted name stays valid TOML; bad arguments leave no copy |
 
+Picked from open upstream pull requests, also with `-x`:
+
+| Commit | Upstream | PR | Change |
+|---|---|---|---|
+| 316eb059 | 676a1171 | #491 (open) | apu: a 3D voice's right ear reaches the right speakers. Halo, the same 118 s before and after: bins 6 and 7 were 99.85% equal, now never |
+
 Ours, made with the picks (they sit among them, before the table below):
 
 | Commit | Change | Status |
