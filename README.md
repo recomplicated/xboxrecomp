@@ -20,6 +20,43 @@ on, or find out what people are stuck on before you duplicate the effort.
 
 **Title-agnostic.** The runtime, kernel layer, D3D8 abstraction, NV2A translator, and the Python pipeline (parser → disasm → func_id → abi_analysis → recomp) all derive per-title layout and behavior from the XBE itself. *Burnout 3: Takedown* was the reference title the toolkit was built against, so many docs use its metrics as examples — see `docs/technical/candidate-games.md` for ports in progress.
 
+## This fork
+
+A fork of [sp00nznet/xboxrecomp](https://github.com/sp00nznet/xboxrecomp), based
+on v0.18.0. It picks later upstream commits one at a time; [FORK.md](FORK.md)
+lists every commit. What it does differently:
+
+- **One guest CPU:** threads, interrupts and DPCs share one virtual CPU under a
+  console-like scheduler. This is the only threading model.
+- **One memory model:** every kind of guest memory has its own physical
+  addresses, freed memory is given back, and there are no RAM mirrors.
+- **GPU timing:** one pushbuffer walk. Flips, fences and vblanks complete through
+  the console's own registers and interrupts, without the old workarounds.
+- **Vulkan renderer:** draws from the pushbuffer, with up to 5x resolution,
+  antialiasing, widescreen and upscaled textures.
+- **Sound:** DirectSound's DSP effects are translated to C, with voice pitch,
+  filters and envelopes as on the console, in stereo or 5.1.
+- **Kernel:** file, event, timer and thread calls return what a real Xbox
+  returns, checked with test programs run on one.
+- **Translator:** the disassembler and translator are also in Rust, with the same
+  output as the Python. C++ exceptions reach their catch blocks.
+- **For players:** in-game settings menu, performance panel, keyboard layouts,
+  rumble mapping and mods.
+- **For debugging:** frame capture with offline replay, and logs of what made a
+  frame late.
+- **Android:** early support for the renderer, sound and gamepads.
+
+Games tested on it:
+
+| Game | State |
+|---|---|
+| [Burnout](https://github.com/recomplicated/first-degree-burns), [Burnout 2](https://github.com/recomplicated/second-degree-burns) | Playable |
+| [Burnout 3](https://github.com/recomplicated/third-degree-burns), [Burnout Revenge](https://github.com/recomplicated/fourth-degree-burns) | Playable, released |
+| Dead or Alive Xtreme Beach Volleyball, Fable, Halo, MechAssault, OutRun 2 | Playable |
+| Splinter Cell | Playable; Training and Tbilisi tested |
+| Fable: The Lost Chapters | Starts a new game; little tested beyond that |
+| Metal Slug 3 | Early: menus and the start of Mission 1 |
+
 ### Recent Changes
 
 **Current version: v0.18.0 — _"Wrong Grain"_ (November 2026).**
