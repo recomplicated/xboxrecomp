@@ -261,26 +261,29 @@ static void mono_hrtf_keeps_binaural_channels(void)
     set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLB,
                   0xFFFFFFFFu & ~NV_PAVS_VOICE_TAR_VOLB_VOLUME2
                               & ~NV_PAVS_VOICE_TAR_VOLB_VOLUME3);
-    set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLC, 0xFFFFFFFFu);
+    /* slot 4, unfiltered, to bin 3 */
+    set_voice_reg(v, NV_PAVS_VOICE_CFG_VBIN, 3u << 21);
+    set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLC,
+                  0xFFFFFFFFu & ~NV_PAVS_VOICE_TAR_VOLC_VOLUME4);
     for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
-        mixbins[20][i] = 1.0f;
+        mixbins[20][i] = 0.5f;
 
     hrtf = &d.vp.filters[v].hrtf;
-    hrtf->ch[0].hrir_coeff_cur[0] = 1.0f;
     hrtf->ch[0].hrir_coeff_tar[0] = 1.0f;
-    hrtf->ch[1].hrir_coeff_cur[0] = -1.0f;
     hrtf->ch[1].hrir_coeff_tar[0] = -1.0f;
 
     voice_process(&d, mixbins, d.vp.sample_buf, v, 0);
     for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-        if (fabsf(mixbins[6][i] - 1.0f) > 1e-6f ||
-            fabsf(mixbins[7][i] + 1.0f) > 1e-6f ||
-            fabsf(mixbins[8][i] - 1.0f) > 1e-6f ||
-            fabsf(mixbins[9][i] + 1.0f) > 1e-6f) {
+        if (fabsf(mixbins[6][i] - 0.5f) > 1e-6f ||
+            fabsf(mixbins[7][i] + 0.5f) > 1e-6f ||
+            fabsf(mixbins[8][i] - 0.5f) > 1e-6f ||
+            fabsf(mixbins[9][i] + 0.5f) > 1e-6f ||
+            fabsf(mixbins[3][i] - 0.5f) > 1e-6f) {
             CHECK(0,
                   "mono HRTF sample %d routed left/right as %f/%f in front and "
-                  "%f/%f behind, expected 1/-1 in both",
-                  i, mixbins[6][i], mixbins[7][i], mixbins[8][i], mixbins[9][i]);
+                  "%f/%f behind, expected 0.5/-0.5 in both; unfiltered %f, expected 0.5",
+                  i, mixbins[6][i], mixbins[7][i], mixbins[8][i], mixbins[9][i],
+                  mixbins[3][i]);
             break;
         }
     }

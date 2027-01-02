@@ -2148,13 +2148,17 @@ static void voice_process(MCPXAPUState *d,
         const char *e = getenv("RECOMP_APU_HRTF");
         hrtf_on = !(e && e[0] == '0');
     }
+    float ears[NUM_SAMPLES_PER_FRAME][2];
+    const float (*submix)[2] = (const float (*)[2])samples;
+    int submix_channels = output_channels;
     if (v < MCPX_HW_MAX_3D_VOICES && g_config.audio.hrtf && hrtf_on) {
         uint16_t hrtf_handle =
             (uint16_t)voice_get_mask(d, v, NV_PAVS_VOICE_CFG_HRTF_TARGET,
                                      NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE);
         if (hrtf_handle != HRTF_NULL_HANDLE) {
-            hrtf_filter_process(&d->vp.filters[v].hrtf, samples, samples);
-            output_channels = 2;
+            hrtf_filter_process(&d->vp.filters[v].hrtf, samples, ears);
+            submix = (const float (*)[2])ears;
+            submix_channels = 2;
         }
     }
 
@@ -2180,9 +2184,14 @@ static void voice_process(MCPXAPUState *d,
          * two are the left ear's and the next two the right ear's.
          * Alternating here gave both front speakers the left ear, and every
          * 3D sound came out in the middle. */
-        int ch = b;
-        if ((v < MCPX_HW_MAX_3D_VOICES) && (b < 4))
-            ch = b >> 1;
+        const float (*from)[2] = (const float (*)[2])samples;
+        int ch = b % output_channels;
+        if ((v < MCPX_HW_MAX_3D_VOICES) && (b < 4)) {
+            /* Only these are filtered: an Xbox sends the other slots, a
+             * reverb's for one, the voice as it was. */
+            from = submix;
+            ch = (b >> 1) % submix_channels;
+        }
         /* The bin's own headroom, for a 3D voice's submixes too: an Xbox
          * plays them the same with SET_HRTF_HEADROOM at 0, 1, 2 and 7. */
         float hr = (float)(1 << d->vp.submix_headroom[bin[b]]);
@@ -2201,7 +2210,7 @@ static void voice_process(MCPXAPUState *d,
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
             /* A bin is 24 bits wide and saturates after every voice. */
             float sum = mixbins[bin[b]][i]
-                        + (g0 + step * i) * samples[i][ch % output_channels];
+                        + (g0 + step * i) * from[i][ch];
             mixbins[bin[b]][i] = fminf(fmaxf(sum, -1.0f), MIXBIN_MAX);
         }
     }
